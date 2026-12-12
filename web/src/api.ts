@@ -28,8 +28,38 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 
 const p = (project: string) => `/api/projects/${encodeURIComponent(project)}`;
 
+export interface DoiResult {
+  doi: string;
+  key: string;
+  title: string;
+  bibtex: string;
+}
+
+const json = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
 export const api = {
-  status: () => req<{ tectonic: string | null; projectsDir: string }>('/api/status'),
+  status: () =>
+    req<{ tectonic: string | null; projectsDir: string; templates: { id: string; label: string }[] }>('/api/status'),
+  createProject: (name: string, template: string) => req<{ name: string }>('/api/projects', json('POST', { name, template })),
+  setMain: (project: string, main: string) => req<{ main: string }>(`${p(project)}/config`, json('PUT', { main })),
+  createFile: (project: string, path: string, content = '') =>
+    req<{ ok: true }>(`${p(project)}/file?path=${encodeURIComponent(path)}`, json('PUT', { content, create: true })),
+  rename: (project: string, from: string, to: string) => req<{ ok: true }>(`${p(project)}/rename`, json('POST', { from, to })),
+  remove: (project: string, path: string) =>
+    req<{ ok: true; trashedAs: string }>(`${p(project)}/file?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
+  upload: (project: string, path: string, file: Blob) =>
+    req<{ ok: true }>(`${p(project)}/upload?path=${encodeURIComponent(path)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    }),
+  rawUrl: (project: string, path: string, version = 0) =>
+    `${p(project)}/file?path=${encodeURIComponent(path)}&v=${version}`,
+  doi: (doi: string, existingKeys: string[]) => req<DoiResult>('/api/doi', json('POST', { doi, existingKeys })),
   projects: () => req<string[]>('/api/projects'),
   files: (project: string) => req<{ files: FileEntry[]; main: string | null }>(`${p(project)}/files`),
   read: (project: string, path: string) =>

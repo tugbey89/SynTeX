@@ -1,17 +1,40 @@
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { createReadStream, existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { dirname, extname, join, relative, sep } from 'node:path';
+import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { compile, findTectonic, tectonicVersion } from './compiler.ts';
-import { BUILD_SUBDIR, HttpError, PROJECTS_DIR, WEB_DIST, projectDir, safeJoin } from './paths.ts';
+import { fetchDoi } from './doi.ts';
+import {
+  BUILD_SUBDIR,
+  HttpError,
+  PROJECTS_DIR,
+  WEB_DIST,
+  isValidProjectName,
+  projectDir,
+  safeJoin,
+} from './paths.ts';
+import { TEMPLATES } from './templates.ts';
 
 const PORT = Number(process.env.SYNTEX_PORT ?? 3001);
 const HOST = '127.0.0.1'; // yalnızca bu bilgisayardan erişilebilir
 
 const TEXT_EXT = new Set(['.tex', '.bib', '.cls', '.sty', '.bst', '.txt', '.md', '.csv', '.json']);
+const MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf',
+};
 
-const app = Fastify({ logger: { level: 'warn' }, bodyLimit: 20 * 1024 * 1024 });
+const app = Fastify({ logger: { level: 'warn' }, bodyLimit: 50 * 1024 * 1024 });
+
+// Yüklemeler ham bayt olarak gelir.
+app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) =>
+  done(null, body),
+);
 
 app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
   const status = err instanceof HttpError ? err.status : (err.statusCode ?? 500);
@@ -29,7 +52,7 @@ async function listFiles(dir: string, base = dir): Promise<FileEntry[]> {
   const entries = await readdir(dir, { withFileTypes: true });
   const out: FileEntry[] = [];
   for (const e of entries) {
-    if (e.name.startsWith('.')) continue; // .syntex, .git vb.
+    if (e.name.startsWith('.')) continue; // .syntex, .keep, .git vb.
     const full = join(dir, e.name);
     if (e.isDirectory()) out.push(...(await listFiles(full, base)));
     else if (e.isFile()) {
@@ -44,47 +67,159 @@ async function listFiles(dir: string, base = dir): Promise<FileEntry[]> {
   return out.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+// --- Proje ayarları (.syntex/config.json) ---------------------------------
+
+interface ProjectConfig {
+  main?: string;
+}
+
+async function readConfig(dir: string): Promise<ProjectConfig> {
+  try {
+    return JSON.parse(await readFile(join(dir, '.syntex', 'config.json'), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+async function writeConfig(dir: string, cfg: ProjectConfig) {
+  await mkdir(join(dir, '.syntex'), { recursive: true });
+  await writeFile(join(dir, '.syntex', 'config.json'), JSON.stringify(cfg, null, 2));
+}
+
+function requirePath(path: string | undefined): string {
+  if (!path || !path.trim()) throw new HttpError(400, 'path gerekli');
+  return path.trim();
+}
+
 type P = { Params: { project: string } };
 type PF = P & { Querystring: { path?: string } };
 
+// --- Genel ---------------------------------------------------------------
+
 app.get('/api/status', async () => {
   const bin = findTectonic();
-  return { tectonic: bin ? tectonicVersion(bin) : null, projectsDir: PROJECTS_DIR };
+  return {
+    tectonic: bin ? tectonicVersion(bin) : null,
+    projectsDir: PROJECTS_DIR,
+    templates: Object.entries(TEMPLATES).map(([id, t]) => ({ id, label: t.label })),
+  };
 });
+
+app.post<{ Body: { doi?: string; existingKeys?: string[] } }>('/api/doi', async (req) => {
+  return fetchDoi(req.body?.doi ?? '', req.body?.existingKeys ?? []);
+});
+
+// --- Projeler ------------------------------------------------------------
 
 app.get('/api/projects', async () => {
   await mkdir(PROJECTS_DIR, { recursive: true });
   const entries = await readdir(PROJECTS_DIR, { withFileTypes: true });
-  return entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name);
+  return entries
+    .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+    .map((e) => e.name)
+    .sort((a, b) => a.localeCompare(b));
+});
+
+app.post<{ Body: { name?: string; template?: string } }>('/api/projects', async (req) => {
+  const name = (req.body?.name ?? '').trim();
+  if (!isValidProjectName(name)) {
+    throw new HttpError(400, 'Proje adı harf veya rakamla başlamalı; yalnızca harf, rakam, boşluk, . _ - içerebilir');
+  }
+  const dir = resolve(PROJECTS_DIR, name);
+  if (existsSync(dir)) throw new HttpError(409, `"${name}" adında bir proje zaten var`);
+  const tpl = TEMPLATES[req.body?.template ?? 'article'];
+  if (!tpl) throw new HttpError(400, 'Bilinmeyen şablon');
+  for (const [path, content] of Object.entries(tpl.files)) {
+    const full = safeJoin(dir, path);
+    await mkdir(dirname(full), { recursive: true });
+    await writeFile(full, content, 'utf8');
+  }
+  return { name };
 });
 
 app.get<P>('/api/projects/:project/files', async (req) => {
   const dir = projectDir(req.params.project);
   const files = await listFiles(dir);
-  const main = files.find((f) => f.path === 'main.tex')?.path ?? files.find((f) => f.path.endsWith('.tex'))?.path ?? null;
+  const cfg = await readConfig(dir);
+  const main =
+    (cfg.main && files.some((f) => f.path === cfg.main) ? cfg.main : null) ??
+    files.find((f) => f.path === 'main.tex')?.path ??
+    files.find((f) => f.path.endsWith('.tex'))?.path ??
+    null;
   return { files, main };
 });
 
+app.put<P & { Body: ProjectConfig }>('/api/projects/:project/config', async (req) => {
+  const dir = projectDir(req.params.project);
+  const cfg = await readConfig(dir);
+  if (req.body?.main !== undefined) {
+    if (!req.body.main.endsWith('.tex')) throw new HttpError(400, 'Ana dosya .tex olmalı');
+    if (!existsSync(safeJoin(dir, req.body.main))) throw new HttpError(404, 'Dosya bulunamadı');
+    cfg.main = req.body.main;
+  }
+  await writeConfig(dir, cfg);
+  return cfg;
+});
+
+// --- Dosyalar ------------------------------------------------------------
+
 app.get<PF>('/api/projects/:project/file', async (req, reply) => {
   const dir = projectDir(req.params.project);
-  if (!req.query.path) throw new HttpError(400, 'path gerekli');
-  const full = safeJoin(dir, req.query.path);
+  const full = safeJoin(dir, requirePath(req.query.path));
   if (!existsSync(full)) throw new HttpError(404, 'Dosya bulunamadı');
-  if (TEXT_EXT.has(extname(full).toLowerCase())) {
-    return { content: await readFile(full, 'utf8') };
-  }
+  const ext = extname(full).toLowerCase();
+  if (TEXT_EXT.has(ext)) return { content: await readFile(full, 'utf8') };
+  reply.type(MIME[ext] ?? 'application/octet-stream').header('Cache-Control', 'no-cache');
   return reply.send(createReadStream(full));
 });
 
-app.put<PF & { Body: { content: string } }>('/api/projects/:project/file', async (req) => {
+app.put<PF & { Body: { content: string; create?: boolean } }>('/api/projects/:project/file', async (req) => {
   const dir = projectDir(req.params.project);
-  if (!req.query.path) throw new HttpError(400, 'path gerekli');
   if (typeof req.body?.content !== 'string') throw new HttpError(400, 'content gerekli');
-  const full = safeJoin(dir, req.query.path);
+  const full = safeJoin(dir, requirePath(req.query.path));
+  if (req.body.create && existsSync(full)) throw new HttpError(409, 'Bu adda bir dosya zaten var');
   await mkdir(dirname(full), { recursive: true });
   await writeFile(full, req.body.content, 'utf8');
   return { ok: true };
 });
+
+app.post<PF & { Body: Buffer }>('/api/projects/:project/upload', async (req) => {
+  const dir = projectDir(req.params.project);
+  if (!Buffer.isBuffer(req.body)) throw new HttpError(400, 'Dosya içeriği gerekli');
+  const full = safeJoin(dir, requirePath(req.query.path));
+  await mkdir(dirname(full), { recursive: true });
+  await writeFile(full, req.body);
+  return { ok: true, size: req.body.length };
+});
+
+app.post<P & { Body: { from?: string; to?: string } }>('/api/projects/:project/rename', async (req) => {
+  const dir = projectDir(req.params.project);
+  const from = safeJoin(dir, requirePath(req.body?.from));
+  const to = safeJoin(dir, requirePath(req.body?.to));
+  if (!existsSync(from)) throw new HttpError(404, 'Dosya bulunamadı');
+  if (existsSync(to)) throw new HttpError(409, 'Hedefte aynı adda bir dosya var');
+  await mkdir(dirname(to), { recursive: true });
+  await rename(from, to);
+  const cfg = await readConfig(dir);
+  if (cfg.main === req.body.from) await writeConfig(dir, { ...cfg, main: req.body.to!.trim() });
+  return { ok: true };
+});
+
+/** Silinen dosyalar kalıcı olarak silinmez, .syntex/trash klasörüne taşınır. */
+app.delete<PF>('/api/projects/:project/file', async (req) => {
+  const dir = projectDir(req.params.project);
+  const rel = requirePath(req.query.path);
+  const full = safeJoin(dir, rel);
+  if (!existsSync(full)) throw new HttpError(404, 'Dosya bulunamadı');
+  const trash = join(dir, '.syntex', 'trash');
+  await mkdir(trash, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const target = join(trash, `${stamp}_${rel.replace(/\//g, '__')}`);
+  await rename(full, target);
+  return { ok: true, trashedAs: relative(dir, target) };
+});
+
+// --- Derleme -------------------------------------------------------------
 
 app.post<P & { Body: { main?: string } }>('/api/projects/:project/compile', async (req) => {
   const dir = projectDir(req.params.project);
@@ -95,8 +230,8 @@ app.post<P & { Body: { main?: string } }>('/api/projects/:project/compile', asyn
 
 app.get<P & { Querystring: { main?: string } }>('/api/projects/:project/pdf', async (req, reply) => {
   const dir = projectDir(req.params.project);
-  const main = (req.query.main ?? 'main.tex').replace(/\.tex$/, '.pdf');
-  const full = safeJoin(join(dir, BUILD_SUBDIR), main.split('/').pop()!);
+  const pdfName = basename(req.query.main ?? 'main.tex').replace(/\.tex$/, '.pdf');
+  const full = safeJoin(join(dir, BUILD_SUBDIR), pdfName);
   if (!existsSync(full)) throw new HttpError(404, 'Henüz PDF yok, önce derle');
   reply.header('Content-Type', 'application/pdf').header('Cache-Control', 'no-store');
   return reply.send(createReadStream(full));

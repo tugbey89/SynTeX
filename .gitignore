@@ -1,5 +1,6 @@
 node_modules/
 dist/
 bin/
-projects/*/.syntex/
+projects/*/.syntex/build/
+projects/*/.syntex/trash/
 .env

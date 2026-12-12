@@ -11,8 +11,12 @@ export const BUILD_SUBDIR = '.syntex/build';
 
 const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u;
 
+export function isValidProjectName(name: string): boolean {
+  return NAME_RE.test(name) && name.length <= 80 && !name.includes('..');
+}
+
 export function projectDir(name: string): string {
-  if (!NAME_RE.test(name)) throw new HttpError(400, 'Geçersiz proje adı');
+  if (!isValidProjectName(name)) throw new HttpError(400, 'Geçersiz proje adı');
   const dir = resolve(PROJECTS_DIR, name);
   if (!existsSync(dir)) throw new HttpError(404, `Proje bulunamadı: ${name}`);
   return dir;

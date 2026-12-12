@@ -104,19 +104,31 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
 /** "error: main.tex:12: Undefined control sequence" biçimindeki satırları ayrıştırır. */
 export function parseTectonicOutput(text: string): Diagnostic[] {
   const out: Diagnostic[] = [];
+  let prevWasFileless = false;
   for (const raw of text.split('\n')) {
     const line = raw.trim();
-    const m = /^(error|warning):\s+(?:(.+?):(\d+):\s+)?(.*)$/.exec(line);
-    if (!m) continue;
+    const m = /^(error|warning):\s+(?:(.+?):(\d+):\s*)?(.*)$/.exec(line);
+    if (!m) {
+      prevWasFileless = false;
+      continue;
+    }
     const [, sev, file, ln, msg] = m;
     // Tectonic'in "halted on potentially-recoverable error" gibi özet satırları
     if (/^(the (Xe)?TeX engine had an|halted on|something bad happened inside)/i.test(msg)) continue;
+    const last = out[out.length - 1];
+    // Çok satırlı uyarılar her satırda "warning:" ile başlar; bunları tek mesajda birleştir.
+    if (!file && prevWasFileless && last && last.severity === sev) {
+      if (msg) last.message += ` ${msg}`;
+      continue;
+    }
+    if (!msg) continue;
     out.push({
       severity: sev as Severity,
       file: file ? file.replace(/^\.\//, '') : null,
       line: ln ? Number(ln) : null,
       message: msg,
     });
+    prevWasFileless = !file;
   }
   return out;
 }

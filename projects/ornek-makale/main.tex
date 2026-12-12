@@ -1,7 +1,12 @@
 \documentclass[11pt]{article}
 
-\usepackage[utf8]{inputenc}
-\usepackage[T1]{fontenc}
+\usepackage{iftex}
+\ifXeTeX
+  \usepackage{fontspec}   % Tectonic/XeTeX: Unicode fontlar (ş, ğ, ı...)
+\else
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc} % pdfLaTeX (dergi gönderim sistemleri)
+\fi
 \usepackage{amsmath,amssymb}
 \usepackage{graphicx}
 \usepackage{booktabs}

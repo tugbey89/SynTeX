@@ -1,0 +1,169 @@
+/**
+ * Basit BibTeX ayrıştırıcı ve biçimlendirici. Sunucu ve arayüz ortak kullanır.
+ * Tam bir BibTeX gerçeklemesi değil: @string makrolarını açmaz, ama makalelerdeki
+ * olağan girdileri (iç içe süslü parantez, tırnak, çıplak sayı/ay) doğru okur.
+ */
+
+export interface BibField {
+  /** Dış süslü parantez veya tırnaklar atılmış değer. */
+  value: string;
+  /** Değer çıplak mıydı (ör. `year = 2020`, `month = may`)? */
+  bare: boolean;
+}
+
+export interface BibEntry {
+  type: string;
+  key: string;
+  fields: Record<string, BibField>;
+}
+
+const SKIP_TYPES = new Set(['comment', 'string', 'preamble']);
+
+export function parseBib(text: string): BibEntry[] {
+  const entries: BibEntry[] = [];
+  let i = 0;
+  while (true) {
+    const at = text.indexOf('@', i);
+    if (at < 0) break;
+    const head = /^@\s*([A-Za-z]+)\s*([{(])/.exec(text.slice(at, at + 60));
+    if (!head) {
+      i = at + 1;
+      continue;
+    }
+    const type = head[1].toLowerCase();
+    const close = head[2] === '{' ? '}' : ')';
+    let p = at + head[0].length;
+    if (SKIP_TYPES.has(type)) {
+      i = skipBalanced(text, p - 1);
+      continue;
+    }
+    const comma = text.indexOf(',', p);
+    const end = text.indexOf(close, p);
+    if (comma < 0 || (end >= 0 && end < comma)) {
+      i = p;
+      continue;
+    }
+    const key = text.slice(p, comma).trim();
+    p = comma + 1;
+    const fields: Record<string, BibField> = {};
+
+    while (p < text.length) {
+      while (p < text.length && /[\s,]/.test(text[p])) p++;
+      if (text[p] === close || p >= text.length) {
+        p++;
+        break;
+      }
+      const eq = text.indexOf('=', p);
+      if (eq < 0) break;
+      const name = text.slice(p, eq).trim().toLowerCase();
+      p = eq + 1;
+      while (/\s/.test(text[p])) p++;
+      const start = p;
+      let depth = 0;
+      let inQuote = false;
+      for (; p < text.length; p++) {
+        const c = text[p];
+        if (c === '\\') {
+          p++;
+          continue;
+        }
+        if (c === '{') depth++;
+        else if (c === '}') {
+          if (depth === 0) break; // girdinin kapanışı
+          depth--;
+        } else if (c === '"' && depth === 0) inQuote = !inQuote;
+        else if ((c === ',' || c === close) && depth === 0 && !inQuote) break;
+      }
+      const raw = text.slice(start, p).trim();
+      if (name) fields[name] = unwrap(raw);
+    }
+    entries.push({ type, key, fields });
+    i = p;
+  }
+  return entries;
+}
+
+function skipBalanced(text: string, openIdx: number): number {
+  let depth = 0;
+  for (let p = openIdx; p < text.length; p++) {
+    if (text[p] === '{' || text[p] === '(') depth++;
+    else if (text[p] === '}' || text[p] === ')') {
+      depth--;
+      if (depth === 0) return p + 1;
+    }
+  }
+  return text.length;
+}
+
+function unwrap(raw: string): BibField {
+  if ((raw.startsWith('{') && raw.endsWith('}')) || (raw.startsWith('"') && raw.endsWith('"'))) {
+    return { value: raw.slice(1, -1).trim(), bare: false };
+  }
+  return { value: raw, bare: true };
+}
+
+const FIELD_ORDER = [
+  'author', 'editor', 'title', 'journal', 'booktitle', 'year', 'month', 'volume', 'number',
+  'pages', 'publisher', 'address', 'edition', 'doi', 'url', 'issn', 'isbn', 'note',
+];
+
+export function formatEntry(e: BibEntry): string {
+  const names = Object.keys(e.fields).sort((a, b) => {
+    const ia = FIELD_ORDER.indexOf(a);
+    const ib = FIELD_ORDER.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+  });
+  const width = Math.max(...names.map((n) => n.length), 0);
+  const lines = names.map((n) => {
+    const f = e.fields[n];
+    const val = f.bare && /^[A-Za-z0-9]+$/.test(f.value) ? f.value : `{${f.value}}`;
+    return `  ${n.padEnd(width)} = ${val}`;
+  });
+  return `@${e.type}{${e.key},\n${lines.join(',\n')}\n}`;
+}
+
+/** Türkçe ve aksanlı harfleri ASCII'ye indirger: "Çağlar" → "caglar". */
+export function asciiFold(s: string): string {
+  return s
+    .replace(/ı/g, 'i')
+    .replace(/İ/g, 'I')
+    .replace(/ß/g, 'ss')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/\\[a-zA-Z]+\s*|[{}\\'"`^~]/g, '');
+}
+
+const STOP_WORDS = new Set([
+  'a', 'an', 'the', 'on', 'of', 'in', 'for', 'and', 'to', 'with', 'by', 'at', 'from', 'is', 'are',
+  'can', 'be', 'bir', 've', 'ile', 'icin', 'bu',
+]);
+
+/** "soyad + yıl + başlığın ilk anlamlı kelimesi" biçiminde benzersiz anahtar üretir. */
+export function makeKey(fields: Record<string, BibField>, existing: Iterable<string>): string {
+  const taken = new Set([...existing].map((k) => k.toLowerCase()));
+  const author = fields.author?.value ?? fields.editor?.value ?? '';
+  const first = author.split(/\s+and\s+/i)[0] ?? '';
+  const last = first.includes(',') ? first.split(',')[0] : (first.trim().split(/\s+/).pop() ?? '');
+  const name = asciiFold(last).toLowerCase().replace(/[^a-z]/g, '') || 'anon';
+  const year = (fields.year?.value ?? '').replace(/\D/g, '').slice(0, 4);
+  const word =
+    asciiFold(fields.title?.value ?? '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .find((w) => w.length > 2 && !STOP_WORDS.has(w)) ?? '';
+  const base = `${name}${year}${word}`;
+  let key = base;
+  for (let n = 0; taken.has(key.toLowerCase()); n++) {
+    key = base + String.fromCharCode(97 + (n % 26)) + (n >= 26 ? Math.floor(n / 26) : '');
+  }
+  return key;
+}
+
+export function normalizeDoi(input: string): string | null {
+  const doi = input
+    .trim()
+    .replace(/^doi:\s*/i, '')
+    .replace(/^https?:\/\/(dx\.)?doi\.org\//i, '')
+    .trim();
+  return /^10\.\d{4,9}\/\S+$/.test(doi) ? doi : null;
+}
