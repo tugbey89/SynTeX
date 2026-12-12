@@ -5,3 +5,4 @@ projects/*/.syntex/build/
 projects/*/.syntex/trash/
 .env
 projects/.trash/
+desktop/release/

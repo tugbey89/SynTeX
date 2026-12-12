@@ -1,0 +1,22 @@
+{
+  "name": "@syntex/desktop",
+  "productName": "SynTeX",
+  "private": true,
+  "version": "0.1.0",
+  "description": "AI destekli, yerel çalışan LaTeX editörü",
+  "author": "SynTeX",
+  "type": "module",
+  "main": "dist/main.mjs",
+  "scripts": {
+    "bundle": "node build.mjs",
+    "start": "node build.mjs && electron .",
+    "typecheck": "tsc --noEmit",
+    "dist": "node build.mjs && electron-builder --config electron-builder.yml"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2"
+  },
+  "desktopName": "syntex.desktop"
+}

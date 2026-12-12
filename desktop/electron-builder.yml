@@ -1,0 +1,22 @@
+appId: app.syntex.desktop
+productName: SynTeX
+directories:
+  output: release
+files:
+  - dist/**
+  - '!dist/**/*.map'
+  - package.json
+extraResources:
+  - from: ../web/dist
+    to: web
+  - from: ../bin
+    to: bin
+    filter: ['tectonic', 'tectonic.exe']
+linux:
+  target: [AppImage]
+  category: Office
+  maintainer: SynTeX <syntex@localhost>
+  synopsis: AI destekli LaTeX editörü
+  executableName: syntex
+  syncDesktopName: true
+  artifactName: ${productName}-${version}-${arch}.${ext}

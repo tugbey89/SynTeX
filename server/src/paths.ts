@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const PROJECTS_DIR = process.env.SYNTEX_PROJECTS ?? resolve(ROOT, 'projects');
-export const WEB_DIST = resolve(ROOT, 'web', 'dist');
+export const WEB_DIST = process.env.SYNTEX_WEB_DIST ?? resolve(ROOT, 'web', 'dist');
 
 /** Derleme çıktılarının (PDF, log, synctex) tutulduğu gizli klasör. */
 export const BUILD_SUBDIR = '.syntex/build';

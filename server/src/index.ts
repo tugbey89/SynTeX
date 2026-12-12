@@ -366,7 +366,22 @@ if (existsSync(WEB_DIST)) {
   await app.register(fastifyStatic, { root: WEB_DIST });
 }
 
-await app.listen({ port: PORT, host: HOST });
-console.log(`SynTeX sunucusu: http://${HOST}:${PORT}`);
-console.log(`Projeler klasörü: ${PROJECTS_DIR}`);
-console.log(findTectonic() ? 'Tectonic bulundu.' : 'UYARI: Tectonic bulunamadı, derleme çalışmayacak.');
+export interface StartOptions {
+  /** 0 verilirse işletim sistemi boş bir port seçer (masaüstü uygulaması böyle çalışır). */
+  port?: number;
+  host?: string;
+}
+
+/** Sunucuyu başlatır ve dinlediği adresi döndürür (örn. http://127.0.0.1:3001). */
+export async function startServer({ port = PORT, host = HOST }: StartOptions = {}): Promise<string> {
+  await app.listen({ port, host });
+  const addr = app.server.address();
+  const actualPort = typeof addr === 'object' && addr ? addr.port : port;
+  return `http://${host}:${actualPort}`;
+}
+
+export async function stopServer() {
+  await app.close();
+}
+
+export { PROJECTS_DIR };

@@ -103,15 +103,46 @@ tar -xzf /tmp/tectonic.tar.gz -C bin/
 
 ## Çalıştırma
 
+### Masaüstü uygulaması
+
+```bash
+npm run desktop
+```
+
+Arayüzü derler ve SynTeX'i kendi penceresinde açar. Sunucu uygulamanın içinde çalışır, ayrıca bir şey başlatmak gerekmez.
+
+- **Projeler** belgeler klasöründeki `SynTeX` klasöründe durur (bu bilgisayarda `~/Documents/SynTeX`).
+  Geliştirme sürümü ilk açılışta depodaki `projects/` klasörünü oraya **kopyalar**; depodaki kopya olduğu gibi kalır
+  ve sonrasında ikisi eşitlenmez. Başka bir klasör için `SYNTEX_PROJECTS` ortam değişkenini ayarla.
+  **Dosya → Projeler klasörünü aç** klasörü dosya yöneticisinde açar.
+- DOI ve dergi rehberi bağlantıları sistem tarayıcısında, **PDF'i aç** ayrı bir pencerede açılır.
+- Kaydedilmemiş değişiklik varken pencereyi kapatırsan onay sorulur. Pencere boyutu ve konumu hatırlanır.
+- Uygulama menüden başlatıldığında kabuk ortam değişkenlerini (`.bashrc` içindeki `ANTHROPIC_API_KEY` gibi) görmez:
+  AI için `ant auth login` ya da uygulamadaki **AI** düğmesini kullan.
+
+**Paketleme (Linux):**
+
+```bash
+npm run dist:linux
+```
+
+`desktop/release/SynTeX-<sürüm>-x86_64.AppImage` dosyasını üretir (~140 MB). Tectonic `bin/tectonic` klasöründen pakete
+eklenir, bu yüzden kurulacak bilgisayarda ayrıca gerekmez; paketlemeden önce `bin/tectonic` dosyasının var olduğundan emin ol.
+
+### Tarayıcıda (geliştirme)
+
 ```bash
 npm run dev
 ```
 
-Ardından tarayıcıda http://127.0.0.1:5173 adresini aç. Testler için `npm test`. Sunucu yalnızca bu bilgisayardan erişilebilir (`127.0.0.1`).
+Ardından tarayıcıda http://127.0.0.1:5173 adresini aç. Bu modda projeler depodaki `projects/` klasöründedir.
+Testler için `npm test`, tür denetimi için `npm run typecheck`. Sunucu yalnızca bu bilgisayardan erişilebilir (`127.0.0.1`).
 
 ## Yapı
 
 ```
+desktop/  Electron kabuğu: sunucuyu kendi sürecinde başlatır (src/main.ts), esbuild ile paketler (build.mjs),
+          electron-builder ayarları (electron-builder.yml)
 server/   Fastify sunucusu: proje/dosya işlemleri, yükleme, DOI sorgusu, Tectonic ile derleme,
           dergi dönüştürme (src/convert: ayrıştırıcı, dergi profilleri, kural denetimi),
           Claude API (src/ai: hata düzeltme, yazım asistanı, içerik denetimi), SyncTeX (src/synctex.ts)
@@ -126,4 +157,4 @@ projects/ Makale projeleri (derleme çıktıları her projenin .syntex/ klasör�
 2. ~~Proje ve kaynakça yönetimi: yeni proje/dosya oluşturma, görsel yükleme, DOI'den BibTeX~~
 3. ~~Dergi dönüştürme: PRB, ACS Nano, Nano Letters~~ (sonra: diğer dergiler)
 4. ~~AI özellikleri: yazım asistanı, hata düzeltme, dergi kurallarının denetimi~~
-5. Cilalama: ~~SyncTeX (PDF ↔ kaynak)~~, masaüstü paketi
+5. Cilalama: ~~SyncTeX (PDF ↔ kaynak)~~, ~~masaüstü paketi (Linux AppImage)~~ (sonra: .deb, Windows/macOS)
