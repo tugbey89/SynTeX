@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 // Environment variables must be set before the modules load (paths.ts reads them on import).
-const root = realpathSync(mkdtempSync(join(tmpdir(), 'syntex-links-')));
+// realpathSync.native, like fs.realpath, gives Windows long names (runneradmin, not RUNNER~1).
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'syntex-links-')));
 process.env.SYNTEX_PROJECTS = join(root, 'projects');
 process.env.SYNTEX_LINKS = join(root, 'config', 'links.json');
 mkdirSync(join(root, 'projects', 'first-paper'), { recursive: true });
