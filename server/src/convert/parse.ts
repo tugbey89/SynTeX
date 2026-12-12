@@ -1,3 +1,4 @@
+import { LOOK_BEGIN, LOOK_END } from './look.ts';
 import {
   findCommands,
   findEnvs,
@@ -49,9 +50,10 @@ export interface Draft {
 const META_CMDS = ['title', 'author', 'affiliation', 'affil', 'alsoaffiliation', 'email', 'keywords', 'date', 'thanks'];
 const EMAIL_RE = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/;
 
-export function parseDraft(text: string): Draft {
-  const m = maskComments(text);
+export function parseDraft(source: string): Draft {
   const notes: string[] = [];
+  const text = restoreHeadings(source, notes);
+  const m = maskComments(text);
   const bd = m.indexOf('\\begin{document}');
   const ed = m.lastIndexOf('\\end{document}');
   if (bd < 0 || ed < 0) throw new Error('No \\begin{document} … \\end{document} found in the main file');
@@ -68,10 +70,18 @@ export function parseDraft(text: string): Draft {
   const enc = /\\ifXeTeX[\s\S]*?\\fi\b/.exec(preamble);
   if (enc && /fontspec|fontenc|inputenc/.test(enc[0])) preambleSpans.push({ start: enc.index, end: enc.index + enc[0].length });
 
+  // The journal look's block (masthead, colours, heading styles) is regenerated too.
+  const lookStart = text.indexOf(LOOK_BEGIN);
+  const lookEnd = lookStart >= 0 && lookStart < bd ? text.indexOf(LOOK_END, lookStart) : -1;
+  const look = lookEnd >= 0 ? { start: lookStart, end: lookEnd + LOOK_END.length } : null;
+  if (look) preambleSpans.push(look);
+  const inLook = (c: { start: number; end: number }) => !!look && c.start >= look.start && c.end <= look.end;
+
   const packages: Package[] = [];
   for (const c of findCommands(preamble, ['usepackage', 'RequirePackage'])) {
     preambleSpans.push(c);
     if (enc && c.start >= enc.index && c.end <= enc.index + enc[0].length) continue;
+    if (inLook(c)) continue;
     for (const name of c.arg.split(',').map((s) => s.trim()).filter(Boolean)) {
       packages.push({ name, options: c.opt?.trim() || undefined });
     }
@@ -81,17 +91,20 @@ export function parseDraft(text: string): Draft {
   const firstSection = /\\(section|subsection|chapter)\*?\s*[{[]/.exec(m.slice(docStart, ed));
   const abstracts = findEnvs(m, 'abstract', docStart, ed);
   const tocs = findEnvs(m, 'tocentry', docStart, ed);
-  let frontEnd = firstSection ? docStart + firstSection.index : docStart;
-  if (!firstSection) {
-    const ends = [...abstracts, ...tocs].map((e) => e.end);
-    const mt = m.slice(docStart, ed).search(/\\maketitle\b/);
-    if (mt >= 0) ends.push(docStart + mt + '\\maketitle'.length);
-    frontEnd = Math.max(docStart, ...ends);
-  }
+  const headStart = firstSection ? docStart + firstSection.index : ed;
+  // The front matter ends after the abstract, TOC entry or \maketitle, whichever comes last. Text
+  // between them and the first heading is body (an unheaded introduction, or a whole body whose
+  // headings were removed, when the first heading is a statement section at the very end).
+  const ends = [abstracts[0], tocs[0]].filter((e) => e && e.end <= headStart).map((e) => e!.end);
+  const mt = m.slice(docStart, headStart).search(/\\maketitle\b/);
+  if (mt >= 0) ends.push(docStart + mt + '\\maketitle'.length);
+  const frontEnd = ends.length ? Math.max(...ends) : firstSection ? headStart : docStart;
 
   const metaCmds = [
-    ...findCommands(m, META_CMDS, 0, bd),
+    ...findCommands(m, META_CMDS, 0, bd).filter((c) => !inLook(c)),
     ...findCommands(m, META_CMDS, docStart, frontEnd),
+    // \keywords{…} may follow \maketitle
+    ...findCommands(m, ['keywords'], frontEnd, headStart),
   ].filter((c) => c.name !== 'thanks'); // \thanks inside author names is handled separately
   const docSpans: { start: number; end: number }[] = metaCmds.filter((c) => c.start >= docStart);
   for (const c of metaCmds) if (c.start < bd) preambleSpans.push(c);
@@ -106,7 +119,7 @@ export function parseDraft(text: string): Draft {
   const tocEntry = tocs[0] ? tidy(tocs[0].inner) : '';
   if (tocs[0]) docSpans.push(tocs[0]);
 
-  const front = m.slice(docStart, frontEnd);
+  const front = m.slice(docStart, headStart);
   for (const mt of front.matchAll(/\\maketitle\b/g)) {
     docSpans.push({ start: docStart + mt.index!, end: docStart + mt.index! + mt[0].length });
   }
@@ -145,7 +158,7 @@ export function parseDraft(text: string): Draft {
     if (!h) return '';
     const start = frontEnd + h.index;
     const after = start + h[0].length;
-    const next = m.slice(after, bodyEnd).search(/\\section\b|\\appendix\b|\\begin\{thebibliography\}/);
+    const next = m.slice(after, bodyEnd).search(/\\section\b|\\appendix\b|\\begin\{thebibliography\}|\\bibliographystyle\b/);
     const end = next >= 0 ? after + next : bodyEnd;
     bodySpans.push({ start, end });
     return tidy(text.slice(after, end));
@@ -186,6 +199,37 @@ export function parseDraft(text: string): Draft {
     bibFiles,
     notes,
   };
+}
+
+const REMOVED = '% [SynTeX] Section heading removed: ';
+
+/**
+ * Brings back headings that an earlier conversion (Nano Letters, APL, JPC Letters) turned into
+ * comments, so converting on to a journal with headings keeps them. Comments written as
+ * "\subsection{Title}\label{…}" keep their level; older ones ("Title \label{…}") become \section.
+ */
+function restoreHeadings(text: string, notes: string[]): string {
+  let count = 0;
+  let old = 0;
+  const out = text.replace(new RegExp(`^([ \\t]*)${escape(REMOVED)}(.*?)[ \\t]*$`, 'gm'), (_all, ind: string, rest: string) => {
+    count++;
+    if (/^\\(?:sub)*section\*?\{/.test(rest)) return `${ind}${rest}`;
+    old++;
+    const label = /\s*(\\label\{[^}]*\})$/.exec(rest);
+    const title = label ? rest.slice(0, label.index) : rest;
+    return `${ind}\\section{${title.trim()}}${label ? label[1] : ''}`;
+  });
+  if (count) {
+    notes.push(
+      `Restored ${count} section ${count === 1 ? 'heading' : 'headings'} that an earlier conversion had turned into comments.` +
+        (old ? ` ${old} of them didn't record their level and became \\section; check for former subsections.` : ''),
+    );
+  }
+  return out;
+}
+
+function escape(s: string) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function splitKeywords(s: string): string[] {

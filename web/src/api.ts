@@ -48,13 +48,23 @@ export interface Journal {
   name: string;
   publisher: string;
   articleType: string;
-  options: ('tocImage' | 'removeHeadings')[];
+  options: ('tocImage' | 'removeHeadings' | 'journalLook')[];
   sources: string[];
+}
+
+export interface FileVersion {
+  id: string;
+  kind: 'auto' | 'manual' | 'original' | 'restore';
+  time: number;
+  size: number;
+  lines: number;
 }
 
 export interface ConvertOptions {
   tocImage?: string;
   removeHeadings?: boolean;
+  timesFont?: boolean;
+  journalLook?: boolean;
 }
 
 export type CheckLevel = 'error' | 'warning' | 'info' | 'ok';
@@ -79,6 +89,24 @@ export interface ConvertPreview {
 }
 
 export type AiSource = 'settings' | 'env' | 'profile' | null;
+
+export type AiTask = 'fix' | 'rewrite' | 'review';
+export type AiProvider = 'anthropic' | 'openai' | 'gemini';
+
+export interface AiModel {
+  id: string;
+  provider: AiProvider;
+  name: string;
+  price: string;
+  note: string;
+}
+
+export interface AiStatus {
+  providers: Record<AiProvider, AiSource>;
+  models: Record<AiTask, string>;
+  catalog: AiModel[];
+  defaultModel: string;
+}
 
 export interface FixEdit {
   startLine: number;
@@ -158,8 +186,11 @@ export const api = {
     req<{ result: { file: string; line: number } | null }>(
       `${p(project)}/synctex/inverse?${new URLSearchParams({ main, page: String(page), x: x.toFixed(2), y: y.toFixed(2) })}`,
     ),
-  aiStatus: () => req<{ source: AiSource; model: string }>('/api/ai/status'),
-  aiSetKey: (key: string | null) => req<{ source: AiSource }>('/api/ai/key', json('PUT', { key })),
+  aiStatus: () => req<AiStatus>('/api/ai/status'),
+  aiSetModels: (models: Partial<Record<AiTask, string>>) =>
+    req<{ models: Record<AiTask, string> }>('/api/ai/models', json('PUT', models)),
+  aiSetKey: (provider: AiProvider, key: string | null) =>
+    req<{ providers: Record<AiProvider, AiSource> }>('/api/ai/key', json('PUT', { provider, key })),
   aiFix: (body: { path: string; content: string; diagnostics: Diagnostic[]; log?: string }) =>
     req<{ explanation: string; edits: FixEdit[] }>('/api/ai/fix', json('POST', body)),
   aiRewrite: (
@@ -187,6 +218,12 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ main }),
     }),
+  history: (project: string, path: string) =>
+    req<{ versions: FileVersion[] }>(`${p(project)}/history?path=${encodeURIComponent(path)}`).then((r) => r.versions),
+  historyVersion: (project: string, path: string, id: string) =>
+    req<{ content: string }>(`${p(project)}/history/version?${new URLSearchParams({ path, id })}`).then((r) => r.content),
+  saveVersion: (project: string, path: string, content: string, kind: 'manual' | 'restore') =>
+    req<{ id: string | null }>(`${p(project)}/history?path=${encodeURIComponent(path)}`, json('POST', { content, kind })),
   pdfUrl: (project: string, main: string, version: number) =>
     `${p(project)}/pdf?main=${encodeURIComponent(main)}&v=${version}`,
 };

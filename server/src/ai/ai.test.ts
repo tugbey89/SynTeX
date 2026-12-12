@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { diffWords } from '../../../shared/diff.ts';
 import { compareLatex } from './features.ts';
@@ -34,4 +37,126 @@ test('word diff: changes separated only by spaces merge into one block', () => {
   assert.deepEqual(ops.map((o) => o.op), ['del', 'ins', 'eq']);
   assert.equal(ops[0].text, 'Bu calismada sonuc onemli');
   assert.equal(ops[1].text, 'In this work the result is important');
+});
+
+test('model seçimi: işleme göre model, Haiku\'da yedek model yok, geçersiz model reddedilir', async () => {
+  // Never touch the user's real settings file
+  process.env.SYNTEX_SETTINGS = join(mkdtempSync(join(tmpdir(), 'syntex-')), 'settings.json');
+  const { getModels, setModels, requestParams, DEFAULT_MODEL } = await import('./client.ts');
+  assert.deepEqual(await getModels(), { fix: DEFAULT_MODEL, rewrite: DEFAULT_MODEL, review: DEFAULT_MODEL });
+  await setModels({ rewrite: 'claude-haiku-5-5', review: 'claude-fable-5-2' });
+  const rw = await requestParams('rewrite');
+  assert.equal(rw.model, 'claude-haiku-5-5');
+  assert.deepEqual(rw.fallback, {});
+  const rv = await requestParams('review');
+  assert.equal(rv.effort, 'high');
+  assert.equal((rv.fallback as { fallbacks?: string }).fallbacks, 'default');
+  const fx = await requestParams('fix');
+  assert.equal(fx.model, DEFAULT_MODEL);
+  assert.equal(fx.effort, 'medium');
+  await assert.rejects(setModels({ fix: 'gpt-4' }), /Unknown model/);
+  await setModels({ fix: 'gpt-6-luna' });
+  assert.equal((await requestParams('fix')).provider, 'openai');
+  assert.deepEqual((await requestParams('fix')).fallback, {});
+  await assert.rejects(setModels({ other: 'claude-opus-5-5' } as Record<string, string>), /Unknown AI task/);
+});
+
+test('OpenAI and Gemini: request shape, streamed text, JSON answers and errors', async (t) => {
+  process.env.SYNTEX_SETTINGS = join(mkdtempSync(join(tmpdir(), 'syntex-')), 'settings.json');
+  const { createServer } = await import('node:http');
+  const { z } = await import('zod');
+  const { setModels, setApiKey } = await import('./client.ts');
+  const { endpoints, generateJson, streamText, jsonSchema } = await import('./llm.ts');
+
+  const seen: { url: string; headers: Record<string, unknown>; body: any }[] = [];
+  let reply: (url: string) => { status?: number; sse?: unknown[]; json?: unknown } = () => ({ sse: [] });
+  const server = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      seen.push({ url: req.url!, headers: req.headers, body: JSON.parse(raw) });
+      const r = reply(req.url!);
+      if (r.json) {
+        res.writeHead(r.status ?? 400, { 'content-type': 'application/json' }).end(JSON.stringify(r.json));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      // Split events across chunks to exercise the SSE parser
+      const text = r.sse!.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('');
+      res.write(text.slice(0, 7));
+      res.end(text.slice(7));
+    });
+  });
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  endpoints.openai = `${base}/openai`;
+  endpoints.gemini = `${base}/gemini`;
+
+  await assert.rejects(setApiKey('openai', 'sk-ant-api03-xxxxxxxxxxxxxxxxxxxxxxxx'), /OpenAI API key/);
+  await setApiKey('openai', 'sk-proj-abcdefghijklmnopqrstuvwxyz');
+  await setApiKey('gemini', 'AIzaSyabcdefghijklmnopqrstuvwxyz0123456');
+  const Schema = z.object({ explanation: z.string(), n: z.number().int() });
+
+  // OpenAI: Responses API, strict JSON schema, reasoning effort from the task
+  await setModels({ fix: 'gpt-6.2-sol', rewrite: 'gemini-4-hydrogen', review: 'gemini-4-carbon' });
+  reply = () => ({
+    sse: [
+      { type: 'response.created' },
+      { type: 'response.output_text.delta', delta: '{"explanation":"ok",' },
+      { type: 'response.output_text.delta', delta: '"n":3}' },
+      { type: 'response.completed' },
+    ],
+  });
+  assert.deepEqual(await generateJson('fix', { system: 'S', user: 'U' }, Schema), { explanation: 'ok', n: 3 });
+  const o = seen.at(-1)!;
+  assert.equal(o.url, '/openai/responses');
+  assert.equal(o.headers.authorization, 'Bearer sk-proj-abcdefghijklmnopqrstuvwxyz');
+  assert.equal(o.body.model, 'gpt-6.2-sol');
+  assert.equal(o.body.instructions, 'S');
+  assert.deepEqual(o.body.reasoning, { effort: 'medium' });
+  assert.equal(o.body.text.format.type, 'json_schema');
+  assert.equal(o.body.text.format.strict, true);
+  assert.equal(o.body.text.format.schema.additionalProperties, false);
+  assert.equal(o.body.text.format.schema.$schema, undefined);
+  assert.equal(o.body.text.format.schema.properties.n.maximum, undefined);
+
+  reply = () => ({ sse: [{ type: 'response.incomplete', response: { incomplete_details: { reason: 'max_output_tokens' } } }] });
+  await assert.rejects(generateJson('fix', { system: 'S', user: 'U' }, Schema), /length limit/);
+  reply = () => ({ status: 401, json: { error: { message: 'Incorrect API key provided' } } });
+  await assert.rejects(generateJson('fix', { system: 'S', user: 'U' }, Schema), /Invalid API key for the OpenAI API/);
+
+  // Gemini: streamed text, thought parts skipped, key in header
+  reply = () => ({
+    sse: [
+      { candidates: [{ content: { parts: [{ text: 'thinking', thought: true }] } }] },
+      { candidates: [{ content: { parts: [{ text: 'Hello ' }] } }] },
+      { candidates: [{ content: { parts: [{ text: 'world' }] }, finishReason: 'STOP' }] },
+    ],
+  });
+  let out = '';
+  for await (const d of streamText('rewrite', { system: 'S', user: 'U' })) out += d;
+  assert.equal(out, 'Hello world');
+  const g = seen.at(-1)!;
+  assert.equal(g.url, '/gemini/models/gemini-4-hydrogen:streamGenerateContent?alt=sse');
+  assert.equal(g.headers['x-goog-api-key'], 'AIzaSyabcdefghijklmnopqrstuvwxyz0123456');
+  assert.deepEqual(g.body.systemInstruction, { parts: [{ text: 'S' }] });
+  assert.equal(g.body.generationConfig.responseMimeType, undefined);
+
+  // Gemini JSON: schema without additionalProperties; wrong shape is rejected
+  reply = () => ({ sse: [{ candidates: [{ content: { parts: [{ text: '{"explanation":"x","n":"no"}' }] }, finishReason: 'STOP' }] }] });
+  await assert.rejects(generateJson('review', { system: 'S', user: 'U' }, Schema), /wrong shape/);
+  assert.equal(seen.at(-1)!.body.generationConfig.responseMimeType, 'application/json');
+  assert.equal(seen.at(-1)!.body.generationConfig.responseJsonSchema.additionalProperties, undefined);
+  reply = () => ({ sse: [{ promptFeedback: { blockReason: 'SAFETY' } }] });
+  await assert.rejects(generateJson('review', { system: 'S', user: 'U' }, Schema), /declined/);
+  reply = () => ({ status: 400, json: [{ error: { message: 'API key not valid. Please pass a valid API key.' } }] });
+  await assert.rejects(generateJson('review', { system: 'S', user: 'U' }, Schema), /Invalid API key for the Gemini API/);
+
+  // Not connected: a clear message naming the provider
+  await setApiKey('gemini', null);
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.GOOGLE_API_KEY;
+  await assert.rejects(generateJson('review', { system: 'S', user: 'U' }, Schema), /Gemini API not connected/);
+  assert.equal(jsonSchema(Schema, 'gemini').$schema, undefined);
 });

@@ -74,8 +74,11 @@ function citeKeys(tex: string): string[] {
   return keys;
 }
 
-export function outputName(source: string, j: JournalProfile): string {
-  return `${source.replace(/-(prb|prb-letter|acsnano|nanolett|taslak)$/, '')}-${j.suffix}`;
+/** "<project>-<suffix>", or "<project>-<suffix>-look" for the journal look, so it doesn't replace the submission version. */
+export function outputName(source: string, j: JournalProfile, look = false): string {
+  // Longest suffixes first, so "prb-letter" wins over "prb"
+  const known = [...JOURNALS.map((x) => x.suffix), 'nanolett', 'taslak'].sort((a, b) => b.length - a.length);
+  return `${source.replace(new RegExp(`-(${known.join('|')})(-look)?$`), '')}-${j.suffix}${look ? '-look' : ''}`;
 }
 
 export async function analyse(dir: string, mainFile: string, j: JournalProfile, options: ConvertOptions) {
@@ -112,7 +115,7 @@ export async function previewConversion(
   const j = getJournal(journalId);
   const { draft, stats, checks } = await analyse(dir, mainFile, j, options);
   const { notes } = j.render(draft, options);
-  const out = outputName(project, j);
+  const out = outputName(project, j, !!options.journalLook);
   return {
     journal: { id: j.id, name: j.name, articleType: j.articleType, sources: j.sources },
     draft: {
@@ -158,7 +161,7 @@ export async function convertProject(
   const { draft, checks } = await analyse(dir, mainFile, j, options);
   const { tex, notes } = j.render(draft, options);
 
-  const name = outputName(project, j);
+  const name = outputName(project, j, !!options.journalLook);
   if (!isValidProjectName(name)) throw new HttpError(400, `Invalid output project name: ${name}`);
   const target = resolve(PROJECTS_DIR, name);
   if (target === dir) throw new HttpError(400, 'Source and target project are the same');

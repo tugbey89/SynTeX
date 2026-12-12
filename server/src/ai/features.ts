@@ -1,9 +1,8 @@
-import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import { z } from 'zod';
 import type { Check } from '../convert/journals.ts';
 import type { Draft } from '../convert/parse.ts';
 import { HttpError } from '../paths.ts';
-import { FALLBACK, MODEL, checkStop, getClient } from './client.ts';
+import { generateJson, streamText } from './llm.ts';
 
 const MAX_SOURCE_CHARS = 400_000;
 
@@ -17,7 +16,7 @@ export interface FixInput {
 }
 
 const FixSchema = z.object({
-  explanation: z.string().describe('The cause of the error and the fix made, in English, 1-3 sentences.'),
+  explanation: z.string().describe('The cause of the problem and the fix made, in English, 1-3 sentences.'),
   edits: z.array(
     z.object({
       start_line: z.number().int().describe('First line to replace (1-based, inclusive).'),
@@ -34,13 +33,15 @@ export interface FixEdit {
   replacement: string;
 }
 
-const FIX_SYSTEM = `You fix LaTeX compilation errors in academic manuscripts compiled with Tectonic (XeTeX engine).
-You receive one source file with line numbers and the compiler diagnostics.
-- Make the smallest change that fixes the reported errors. Do not rewrite, reformat or "improve" anything else.
-- Never change the scientific content, numbers, citations keys or labels unless the error is caused by them.
+const FIX_SYSTEM = `You fix LaTeX compilation errors and warnings in academic manuscripts compiled with Tectonic (XeTeX engine).
+You receive one source file with line numbers and the compiler diagnostics to address (errors, warnings or both).
+- Make the smallest change that fixes the reported problems. Do not rewrite, reformat or "improve" anything else.
+- Never change the scientific content, numbers, citations keys or labels unless the problem is caused by them.
 - Each edit replaces whole lines start_line..end_line (inclusive) with the replacement text. Edits must not overlap.
 - Line numbers in diagnostics can point after the real cause (e.g. a missing brace earlier); look upward.
-- If the error cannot be fixed in this file (missing package, missing image file, error in another file), return no edits and explain what the user should do.
+- Typical warning fixes: overfull/underfull boxes (allow a break with \\allowbreak or \\linebreak, add hyphenation hints with \\-, wrap long URLs or code in \\url{}, scale a too-wide figure or table to \\linewidth); undefined references or citations (fix a misspelt key only if the intended key is clear from the file); deprecated commands.
+- Some warnings are harmless or have no source-level fix (e.g. a float placement note, "warnings were issued" summaries, a missing file elsewhere). Then return no edits and explain briefly whether it can be ignored or what the user should do.
+- If the problem cannot be fixed in this file (missing package, missing image file, problem in another file), return no edits and explain what the user should do.
 - Write the explanation in English.`;
 
 export async function fixCompileError(input: FixInput): Promise<{ explanation: string; edits: FixEdit[] }> {
@@ -52,26 +53,16 @@ export async function fixCompileError(input: FixInput): Promise<{ explanation: s
     .join('\n');
   const logTail = input.log ? input.log.split('\n').slice(-60).join('\n') : '';
 
-  const client = await getClient();
-  const stream = client.beta.messages.stream({
-    model: MODEL,
-    max_tokens: 64000,
-    ...FALLBACK,
-    output_config: { effort: 'medium', format: betaZodOutputFormat(FixSchema) },
-    system: FIX_SYSTEM,
-    messages: [
-      {
-        role: 'user',
-        content: `File: ${input.path}\n\n<source>\n${numbered}\n</source>\n\n<diagnostics>\n${diags}\n</diagnostics>${
-          logTail ? `\n\n<compiler_output_tail>\n${logTail}\n</compiler_output_tail>` : ''
-        }`,
-      },
-    ],
-  });
-  const msg = await stream.finalMessage();
-  checkStop(msg);
-  const out = msg.parsed_output;
-  if (!out) throw new HttpError(502, 'Claude didn\'t return a valid fix.');
+  const out = await generateJson(
+    'fix',
+    {
+      system: FIX_SYSTEM,
+      user: `File: ${input.path}\n\n<source>\n${numbered}\n</source>\n\n<diagnostics>\n${diags}\n</diagnostics>${
+        logTail ? `\n\n<compiler_output_tail>\n${logTail}\n</compiler_output_tail>` : ''
+      }`,
+    },
+    FixSchema,
+  );
 
   // Validate line ranges; drop invalid or overlapping edits.
   const edits = [...out.edits]
@@ -129,31 +120,17 @@ export async function* rewrite(input: RewriteInput): AsyncGenerator<RewriteEvent
       : REWRITE_ACTIONS[input.action as keyof typeof REWRITE_ACTIONS];
   if (!task) throw new HttpError(400, 'Describe what to do.');
 
-  const client = await getClient();
   const ctx = (tag: string, s?: string) => (s?.trim() ? `<${tag}>\n${s.slice(-3000)}\n</${tag}>\n\n` : '');
-  const stream = client.beta.messages.stream({
-    model: MODEL,
-    max_tokens: 64000,
-    ...FALLBACK,
-    output_config: { effort: 'medium' },
+  const stream = streamText('rewrite', {
     system: REWRITE_SYSTEM,
-    messages: [
-      {
-        role: 'user',
-        content: `${ctx('before', input.before)}<passage>\n${input.text}\n</passage>\n\n${ctx('after', input.after?.slice(0, 3000))}<task>\n${task}\n</task>`,
-      },
-    ],
+    user: `${ctx('before', input.before)}<passage>\n${input.text}\n</passage>\n\n${ctx('after', input.after?.slice(0, 3000))}<task>\n${task}\n</task>`,
   });
 
   let text = '';
-  for await (const ev of stream) {
-    if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta') {
-      text += ev.delta.text;
-      yield { t: 'delta', text: ev.delta.text };
-    }
+  for await (const delta of stream) {
+    text += delta;
+    yield { t: 'delta', text: delta };
   }
-  const msg = await stream.finalMessage();
-  checkStop(msg);
   const cleaned = stripFences(text);
   yield { t: 'done', text: cleaned, warnings: compareLatex(input.text, cleaned) };
 }
@@ -228,22 +205,12 @@ export async function reviewForJournal(
   if (doc.length > MAX_SOURCE_CHARS) throw new HttpError(413, 'The paper is too long for AI review.');
   const autoChecks = checks.map((c) => `[${c.level}] ${c.message}`).join('\n');
 
-  const client = await getClient();
-  const stream = client.beta.messages.stream({
-    model: MODEL,
-    max_tokens: 64000,
-    ...FALLBACK,
-    output_config: { effort: 'high', format: betaZodOutputFormat(ReviewSchema) },
-    system: REVIEW_SYSTEM,
-    messages: [
-      {
-        role: 'user',
-        content: `<target_journal>\n${journal.name} — ${journal.articleType}\n${journal.reviewFocus}\n</target_journal>\n\n<automatic_checks>\n${autoChecks}\n</automatic_checks>\n\n<manuscript>\n${doc}\n</manuscript>`,
-      },
-    ],
-  });
-  const msg = await stream.finalMessage();
-  checkStop(msg);
-  if (!msg.parsed_output) throw new HttpError(502, 'Claude didn\'t return a valid review.');
-  return msg.parsed_output;
+  return generateJson(
+    'review',
+    {
+      system: REVIEW_SYSTEM,
+      user: `<target_journal>\n${journal.name} — ${journal.articleType}\n${journal.reviewFocus}\n</target_journal>\n\n<automatic_checks>\n${autoChecks}\n</automatic_checks>\n\n<manuscript>\n${doc}\n</manuscript>`,
+    },
+    ReviewSchema,
+  );
 }

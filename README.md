@@ -10,6 +10,14 @@ to different journal formats in one click.
 - **Ctrl+S** saves and compiles; optional auto-compile as you type
 - PDF preview in a side panel (pdf.js): zoom, and the scroll position is kept on recompile
 - Compile errors and warnings are listed; clicking one jumps to the line, and failing lines are marked in the editor
+- Comments are shown in grey italics. **% Hide comments** (above the editor, remembered) folds runs of comment lines
+  into one "⋯ N comment lines hidden" bar and end-of-line comments into "%…"; the line with the cursor always stays
+  visible and the file itself is unchanged. Click a bar to show them again. **Ctrl+/** comments or uncomments lines.
+- **History** (above the editor): every save keeps a version of the file in the project's `.syntex/history/` folder
+  (saves within 5 minutes are merged; the newest 150 automatic versions are kept). The first save also keeps the file as
+  it was before ("original"), and **Save version now** keeps a version that is never merged or pruned. Pick a version to
+  see what restoring it would change, line by line; **Restore this version** puts it in the editor (Ctrl+Z undoes it),
+  saves and recompiles, and keeps the replaced text as a "before restore" version.
 
 **Projects and references (step 2)**
 - Create new projects from a template (with Unicode support, so non-English names and text work)
@@ -34,12 +42,33 @@ to different journal formats in one click.
   | Physical Review B (Regular Article / Letter) | `revtex4-2` | author–affiliation blocks, `\maketitle` after the abstract, `acknowledgments` environment; keywords are removed (APS has you pick PhySH terms at submission) |
   | ACS Nano (Article) | `achemso`, `ancac3` | TOC graphic, lowercase `\keywords`, introduction heading removed, `suppinfo` / `acknowledgement` |
   | Nano Letters (Letter) | `achemso`, `nalefd` | optionally turns section headings into comments (statement sections are kept) |
+  | Physical Review Letters (Letter) | `revtex4-2`, `prl` | as PRB; length checked against 3750 word equivalents |
+  | Applied Physics Letters (Letter) | `revtex4-2`, `aip,apl` | optionally removes section headings; 3000-word and five-figure checks; AIP "Supplementary Material" section |
+  | Applied Physics Reviews (Original Research) | `revtex4-2`, `aip,jap` | REVTeX has no APR option, so the general AIP style is used |
+  | J. Phys. Chem. Lett. (Letter) | `achemso`, `jpclcd` | optionally removes headings but keeps "Experimental Methods"; 150-word abstract, 1500–4000 words, 3–5 figures |
+  | J. Phys. Chem. C (Article) | `achemso`, `jpccck` | labeled sections, 100–200-word abstract |
+  | ACS Applied Materials & Interfaces (Article) | `achemso`, `aamick` | 300-word abstract, separate Introduction |
+  | Chemistry of Materials (Article) | `achemso`, `cmatex` | Experimental Section before the Results |
+  | Nanoscale, J. Mater. Chem. A, J. Mater. Chem. C, PCCP (Full paper) | `article` + `rsc.bst` | RSC's template is optional and not on CTAN; superscript references and placeholders for the required Conflicts of interest and Data availability statements |
+  | Carbon (Research paper) | `elsarticle` | front matter, Highlights placeholders, graphical abstract, `\sep` keywords, `elsarticle-num` references |
   | General draft | `article` + `authblk` | journal-independent, convertible structure |
 
 - Journal requirements are checked before converting: abstract length (ACS Nano 250, Nano Letters 150 words), keyword
   count (ACS Nano 5–7), word equivalents for PRB Letters per the APS length guide (4500), Nano Letters text length and
   figure count, required sections (Methods last), TOC graphic, Data Availability Statement, citations in the abstract,
   citations missing from the `.bib` file, and references without titles.
+- **Times-like font** (checkbox in the conversion dialog, remembered): no journal class sets a body font, so by
+  default the PDF uses LaTeX's Latin Modern. With the option on, text is set in TeX Gyre Termes (sans: Heros) and math
+  in newtx under Tectonic/XeTeX, and `newtxtext`/`newtxmath` under pdfLaTeX; clashing packages such as `amssymb` or
+  `mathptmx` are removed. Journals re-typeset accepted papers in their own fonts, so this only changes how the
+  submission PDF looks.
+- **Journal look** (checkbox, every journal except the general draft): a preview styled after the journal's published
+  page, measured from published papers: two columns, Times-like text with sans-serif headings, and the publisher's
+  masthead colours and running heads (AIP red band with the journal URL, ACS blue rules, "Article"/"Letter" tag and grey
+  abstract box with "■ INTRODUCTION" headings, RSC grey-blue "PAPER" band, APS "PHYSICAL REVIEW B" running head on the
+  REVTeX reprint layout, Elsevier masthead box). Single-column figures sized with `\textwidth` get `\columnwidth`. It is
+  written to a separate `<project>-<journal>-look` project so the submission version stays; logos, DOIs and volume
+  details aren't reproduced. Use it to read or share a preprint, not to submit.
 - The source project isn't changed: the result is written to a new project such as `<project>-prb`, `<project>-acsnano`,
   `<project>-nanolett` or `<project>-draft`. If a project with that name exists, the old one is moved to `projects/.trash`
   after you confirm.
@@ -47,15 +76,27 @@ to different journal formats in one click.
   REVTeX/achemso (`\author` + `\affiliation` + `\email`) and standard `\author{… \thanks{…} \and …}`.
   The corresponding author's email is taken from `\email{}` or `\thanks{}`.
 
-> Journal requirements come from the APS and ACS author guidelines ([PRB](https://journals.aps.org/prb/authors),
-> [APS length guide](https://journals.aps.org/authors/length-guide),
+> Journal requirements come from the publishers' author guidelines (APS: [PRB](https://journals.aps.org/prb/authors),
+> [PRL](https://journals.aps.org/prl/authors), [length guide](https://journals.aps.org/authors/length-guide); AIP:
+> [author instructions](https://pubs.aip.org/pages/author-instructions); ACS: author guidelines for
 > [ACS Nano](https://researcher-resources.acs.org/publish/author_guidelines?coden=ancac3),
-> [Nano Letters](https://researcher-resources.acs.org/publish/author_guidelines?coden=nalefd)).
-> Guidelines can change; check before you submit.
+> [Nano Letters](https://researcher-resources.acs.org/publish/author_guidelines?coden=nalefd),
+> [JPC Letters](https://researcher-resources.acs.org/publish/author_guidelines?coden=jpclcd),
+> [JPC C](https://researcher-resources.acs.org/publish/author_guidelines?coden=jpccck),
+> [ACS AMI](https://researcher-resources.acs.org/publish/author_guidelines?coden=aamick),
+> [Chem. Mater.](https://researcher-resources.acs.org/publish/author_guidelines?coden=cmatex); RSC:
+> [Nanoscale](https://www.rsc.org/publishing/publish-with-us/publish-a-journal-article/nanoscale),
+> [JMC A](https://www.rsc.org/publishing/publish-with-us/publish-a-journal-article/journal-of-materials-chemistry-a),
+> [JMC C](https://www.rsc.org/publishing/publish-with-us/publish-a-journal-article/journal-of-materials-chemistry-c),
+> [PCCP](https://www.rsc.org/publishing/publish-with-us/publish-a-journal-article/pccp)).
+> Carbon's [guide for authors](https://www.sciencedirect.com/journal/carbon/publish/guide-for-authors) couldn't be read
+> automatically, so its checks are warnings based on Elsevier's general rules. Guidelines can change; check before you submit.
 
-**AI features (step 4, Claude API)**
-- **✨ Fix with AI**: appears in the log panel when compiling fails. Claude reads the failing file and the compiler output
-  and proposes the smallest fix, shown as a line-by-line diff; if you accept, it's applied in the editor (undo with Ctrl+Z).
+**AI features (step 4: Claude, OpenAI or Gemini)**
+- **✨ Fix with AI**: "Fix errors with AI" appears in the log panel when compiling fails, and every error or warning row
+  has its own **✨ Fix** button (e.g. for overfull boxes or undefined references). Claude reads the file and the compiler
+  output and proposes the smallest fix, shown as a line-by-line diff; if you accept, it's applied in the editor (undo with
+  Ctrl+Z). For harmless warnings it says so instead of changing anything.
 - **✨ Writing assistant** (<kbd>Ctrl+Shift+A</kbd>): improves the academic tone of the selected text (or the paragraph at
   the cursor), fixes grammar, shortens, translates into English, or follows your own instruction. The response streams in
   and the result is shown as a word-level diff. Lost or added `\cite`, `\ref`, `\label` and math are flagged.
@@ -63,13 +104,29 @@ to different journal formats in one click.
   abstract stands alone, emphasis on novelty and significance, unsupported claims, missing method details) and returns
   quoted findings ordered by importance. Counting and formatting rules are already checked automatically, so they aren't
   repeated.
-- Model: Claude Opus 5.5. If a request is caught by a safety classifier, the API's server-side fallback
-  (`fallbacks: "default"`) reruns it with a suitable model.
+- **Model per task**: in the **AI** settings choose the model for fixing, the writing assistant and the journal review
+  separately (prices per million tokens, input / output):
 
-> **Connecting AI:** The easiest way is to run `ant auth login` in a terminal and sign in with your Claude Console account
-> in the browser (no key needed). Alternatively, set the `ANTHROPIC_API_KEY` environment variable or enter a key with the
-> app's **AI** button; the key is then stored in `~/.config/syntex/settings.json`, readable only by you. AI requests send
-> the selected text or paper content to Anthropic and are billed to your API account.
+  | Model | Price | Good for |
+  |---|---|---|
+  | Claude Fable 5.2 | $8 / $40 | most capable; demanding journal reviews |
+  | Claude Opus 5.5 (default) | $4 / $20 | balanced; fixing errors and reviews |
+  | Claude Sonnet 5.5 | $2 / $10 | faster and cheaper; the writing assistant |
+  | Claude Haiku 5.5 | $0.10 / $0.50 | very cheap; grammar and shortening |
+  | GPT-6.3 Astra / GPT-6.2 Sol / GPT-6.1 Terra / GPT-6 Luna | $8 / $40 · $2 / $10 · $1 / $5 · $0.10 / $0.50 | OpenAI (Responses API) |
+  | Gemini 4 Carbon / 4 Neon / 4 Hydrogen / 3.8 Flash | $4 / $20 · $3 / $15 · $1.50 / $7.50 · $0.75 / $3.75 | Google Gemini API |
+
+  OpenAI and Gemini are called over plain HTTPS (no extra packages) and return the same structured fixes and reviews
+  through JSON schemas.
+
+  If a request is caught by a safety classifier, the API's server-side fallback (`fallbacks: "default"`) reruns it with
+  a suitable model. Haiku 5.5 doesn't support this, so a refused request there simply returns an error.
+
+> **Connecting AI:** Open the app's **AI** settings and add a key for any of the three providers; you only need the
+> ones whose models you choose. For Claude the easiest way is `ant auth login` in a terminal (no key needed); the
+> `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) environment variables also work. Keys
+> entered in the app are stored in `~/.config/syntex/settings.json`, readable only by you. AI requests send the selected
+> text or paper content to the provider of the chosen model and are billed to your account there.
 
 **PDF ↔ source navigation (step 5, SyncTeX)**
 - **Double-click** anywhere in the PDF preview: the editor opens the file and line that produced it, and briefly
@@ -208,6 +265,6 @@ projects/ Paper projects (build output in each project's .syntex/ folder)
 
 1. ~~MVP: editor, compiling, PDF preview~~
 2. ~~Projects and references: new projects/files, image uploads, BibTeX from DOI~~
-3. ~~Journal conversion: PRB, ACS Nano, Nano Letters~~ (later: more journals)
+3. ~~Journal conversion: APS, AIP, ACS, RSC and Elsevier journals~~
 4. ~~AI features: writing assistant, error fixes, journal requirement review~~
 5. Polish: ~~SyncTeX (PDF ↔ source)~~, ~~desktop package (Linux AppImage)~~ (later: .deb, Windows/macOS)

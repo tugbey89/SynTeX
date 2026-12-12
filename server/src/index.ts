@@ -4,7 +4,7 @@ import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
-import { MODEL, aiError, credentialSource, setApiKey } from './ai/client.ts';
+import { DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, setApiKey, setModels, type Provider } from './ai/client.ts';
 import { fixCompileError, reviewForJournal, rewrite, type FixInput, type RewriteEvent, type RewriteInput } from './ai/features.ts';
 import { compile, findTectonic, tectonicVersion } from './compiler.ts';
 import { analyse, convertProject, getJournal, previewConversion } from './convert/index.ts';
@@ -21,6 +21,7 @@ import {
   safeJoin,
   samePath,
 } from './paths.ts';
+import { keepOriginal, listVersions, moveHistory, readVersion, recordVersion } from './history.ts';
 import { linkFolder, listProjects, unlinkProject } from './links.ts';
 import { forwardSearch, inverseSearch, loadSynctex } from './synctex.ts';
 import { TEMPLATES } from './templates.ts';
@@ -214,8 +215,42 @@ app.put<PF & { Body: { content: string; create?: boolean } }>('/api/projects/:pr
   if (req.body.create && existsSync(full)) throw new HttpError(409, 'A file with this name already exists');
   if (!existsSync(full)) checkNewPath(rel);
   await mkdir(dirname(full), { recursive: true });
+  await history(() => keepOriginal(dir, rel, full));
   await writeFile(full, req.body.content, 'utf8');
+  await history(() => recordVersion(dir, rel, req.body.content));
   return { ok: true };
+});
+
+/** History is a safety net: a failure there must not fail the save. */
+async function history(fn: () => Promise<unknown>) {
+  try {
+    await fn();
+  } catch (e) {
+    app.log.warn(e, 'file history');
+  }
+}
+
+// --- File history ------------------------------------------------------------
+
+app.get<PF>('/api/projects/:project/history', async (req) => {
+  const dir = projectDir(req.params.project);
+  return { versions: await listVersions(dir, requirePath(req.query.path)) };
+});
+
+app.get<PF & { Querystring: { id?: string } }>('/api/projects/:project/history/version', async (req) => {
+  const dir = projectDir(req.params.project);
+  return { content: await readVersion(dir, requirePath(req.query.path), req.query.id ?? '') };
+});
+
+/** Saves a version on request ("manual") or the text a restore is about to replace ("restore"). */
+app.post<PF & { Body: { content?: string; kind?: string } }>('/api/projects/:project/history', async (req) => {
+  const dir = projectDir(req.params.project);
+  const rel = requirePath(req.query.path);
+  if (typeof req.body?.content !== 'string') throw new HttpError(400, 'content is required');
+  const kind = req.body.kind === 'restore' ? 'restore' : 'manual';
+  const full = safeJoin(dir, rel);
+  await keepOriginal(dir, rel, full);
+  return { id: await recordVersion(dir, rel, req.body.content, kind) };
 });
 
 app.post<PF & { Body: Buffer }>('/api/projects/:project/upload', async (req) => {
@@ -240,6 +275,7 @@ app.post<P & { Body: { from?: string; to?: string } }>('/api/projects/:project/r
   if (existsSync(to) && !samePath(from, to)) throw new HttpError(409, 'A file with that name already exists at the target');
   await mkdir(dirname(to), { recursive: true });
   await rename(from, to);
+  await history(() => moveHistory(dir, requirePath(req.body.from), toRel));
   const cfg = await readConfig(dir);
   if (cfg.main === req.body.from) await writeConfig(dir, { ...cfg, main: req.body.to!.trim() });
   return { ok: true };
@@ -288,11 +324,23 @@ app.post<P & { Body: ConvertBody }>('/api/projects/:project/convert', async (req
 
 // --- AI (Claude API) ---------------------------------------------------------
 
-app.get('/api/ai/status', async () => ({ source: await credentialSource(), model: MODEL }));
+app.get('/api/ai/status', async () => ({
+  providers: await credentialSources(),
+  models: await getModels(),
+  catalog: MODELS.map(({ id, provider, name, price, note }) => ({ id, provider, name, price, note })),
+  defaultModel: DEFAULT_MODEL,
+}));
 
-app.put<{ Body: { key?: string | null } }>('/api/ai/key', async (req) => {
-  await setApiKey(req.body?.key ?? null);
-  return { source: await credentialSource() };
+app.put<{ Body: Record<string, string> }>('/api/ai/models', async (req) => {
+  await setModels(req.body ?? {});
+  return { models: await getModels() };
+});
+
+app.put<{ Body: { provider?: Provider; key?: string | null } }>('/api/ai/key', async (req) => {
+  const provider = req.body?.provider ?? 'anthropic';
+  if (!PROVIDERS.includes(provider)) throw new HttpError(400, `Unknown AI provider: ${provider}`);
+  await setApiKey(provider, req.body?.key ?? null);
+  return { providers: await credentialSources() };
 });
 
 app.post<{ Body: FixInput }>('/api/ai/fix', async (req) => {

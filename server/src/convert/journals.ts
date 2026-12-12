@@ -1,5 +1,6 @@
 import type { BibEntry } from '../../../shared/bibtex.ts';
 import { findCommands, maskComments, tidy, wordStats, type WordStats } from './latex.ts';
+import { LOOK_DROP, apsLookBlock, columnFloats, elsevierLookBlock, renderArticleLook, type Look } from './look.ts';
 import type { Draft } from './parse.ts';
 
 export interface ConvertOptions {
@@ -7,6 +8,10 @@ export interface ConvertOptions {
   tocImage?: string;
   /** Nano Letters: remove section headings */
   removeHeadings?: boolean;
+  /** Times-like text and math fonts (TeX Gyre Termes / newtx) instead of Latin Modern */
+  timesFont?: boolean;
+  /** Preview layout styled after the published journal page (columns, fonts, masthead colours); implies timesFont */
+  journalLook?: boolean;
 }
 
 export type CheckLevel = 'error' | 'warning' | 'info' | 'ok';
@@ -53,6 +58,31 @@ const ENCODING_BLOCK = String.raw`\usepackage{iftex}
   \usepackage[T1]{fontenc} % pdfLaTeX (journal submission systems)
 \fi`;
 
+/**
+ * Times-like fonts. Kept in one \ifXeTeX block so that a converted file parses back cleanly.
+ * XeTeX: TeX Gyre Termes (text, with ş, ğ, ı) and Heros (sans) by file name, which works in
+ * Tectonic and TeX Live alike, plus newtx math; pdfLaTeX: newtxtext/newtxmath.
+ */
+const TIMES_BLOCK = String.raw`\usepackage{iftex}
+\ifXeTeX
+  \usepackage{newtxmath}  % Times-like math (loads amsmath)
+  \usepackage[no-math]{fontspec}
+  \setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+  \setsansfont{texgyreheros}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+  % Digits, \sin, \mathrm, \mathbf and \mathit in math: newtx's Times instead of Latin Modern
+  \DeclareSymbolFont{operators}{OT1}{ntxtlf}{m}{n}
+  \SetSymbolFont{operators}{bold}{OT1}{ntxtlf}{b}{n}
+  \SetMathAlphabet{\mathbf}{normal}{OT1}{ntxtlf}{b}{n}
+  \SetMathAlphabet{\mathit}{normal}{OT1}{ntxtlf}{m}{it}
+\else
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc} % pdfLaTeX (journal submission systems)
+  \usepackage{newtxtext,newtxmath}
+\fi`;
+
+/** Font packages that clash with the Times block (newtxmath already provides the amssymb symbols). */
+const TIMES_DROP = ['amssymb', 'mathptmx', 'times', 'txfonts', 'pxfonts', 'newtxtext', 'newtxmath', 'lmodern', 'helvet', 'mathpazo', 'libertine', 'unicode-math'];
+
 const ALWAYS_DROP = new Set(['iftex', 'inputenc', 'fontenc', 'fontspec', 'authblk']);
 
 function packageLines(d: Draft, drop: string[], notes: string[]): string {
@@ -74,12 +104,45 @@ function packageLines(d: Draft, drop: string[], notes: string[]): string {
   return lines.join('\n');
 }
 
-function preamble(d: Draft, drop: string[], notes: string[]): string {
-  return [ENCODING_BLOCK, packageLines(d, drop, notes), d.extraPreamble].filter(Boolean).join('\n');
+function preamble(d: Draft, drop: string[], notes: string[], o: ConvertOptions = {}): string {
+  if (!o.timesFont) return [ENCODING_BLOCK, packageLines(d, drop, notes), d.extraPreamble].filter(Boolean).join('\n');
+  const clashing = [...new Set(d.packages.map((p) => p.name).filter((n) => TIMES_DROP.includes(n)))];
+  if (clashing.length) {
+    notes.push(`Times font: removed ${clashing.map((n) => `\\usepackage{${n}}`).join(', ')} (newtx provides these symbols or they would override the font).`);
+  }
+  notes.push('Times-like font: TeX Gyre Termes for text and newtx for math (newtxtext/newtxmath when the journal compiles with pdfLaTeX).');
+  // Dropped quietly: the note above already lists them
+  const quiet = { ...d, packages: d.packages.filter((p) => !TIMES_DROP.includes(p.name)) };
+  return [TIMES_BLOCK, packageLines(quiet, drop, notes), d.extraPreamble].filter(Boolean).join('\n');
 }
 
 function bibliography(d: Draft): string {
   return d.bibFiles.length ? `\\bibliography{${d.bibFiles.join(',')}}` : '';
+}
+
+function lookNote(look: Look): string {
+  return `Journal look: a two-column preview styled after the published ${look.journal.replace(/\\&/g, '&')} page (fonts, masthead colours, running heads, heading styles). Use it to read or share a preprint; to submit, convert again without this option. Logos, DOI and volume details aren't reproduced.`;
+}
+
+/** Inserts a look block into a class-based template, right before \begin{document}. */
+function withLookBlock(tex: string, block: string): string {
+  return tex.replace(/\n\\begin\{document\}/, `\n${block}\n\n\\begin{document}`);
+}
+
+/** AIP, ACS and RSC looks: an article-based two-column layout built from the draft. */
+function renderLook(d: Draft, o: ConvertOptions, look: Look, body: string, notes: string[], keywords: string[] = []) {
+  notes.push(lookNote(look));
+  const draft = { ...d, packages: d.packages.filter((p) => !LOOK_DROP.includes(p.name)) };
+  const tex = renderArticleLook({
+    d,
+    look,
+    preamble: preamble(draft, [], notes, { ...o, timesFont: true }),
+    body: columnFloats(body, notes),
+    keywords,
+    tocImage: o.tocImage,
+    bibliography: bibliography(d),
+  });
+  return { tex: tidy(tex) + '\n', notes };
 }
 
 /** Removes the "Introduction" heading at the start of the body (ACS: no introduction heading). */
@@ -98,19 +161,21 @@ function dropIntroHeading(body: string, notes: string[]): string {
 const STATEMENT_HEADING = /data\s+availab|veri\s+eri[sş]|acknowledg|funding|author\s+contrib|competing|conflict|abbreviation/i;
 
 /** Turns section headings into comments (Nano Letters: text without subheadings). Leaves statement sections alone. */
-function commentOutHeadings(body: string, notes: string[]): string {
+function commentOutHeadings(body: string, notes: string[], journal = 'Nano Letters', keep?: RegExp): string {
   let count = 0;
   const removedLabels: string[] = [];
   const out = body.replace(
-    /^([ \t]*)\\(section|subsection|subsubsection)\*?\s*\{([^}]*)\}[ \t]*(\\label\{([^}]*)\})?/gm,
-    (all: string, ind: string, _lvl: string, title: string, label?: string, labelName?: string) => {
-      if (STATEMENT_HEADING.test(title)) return all;
+    /^([ \t]*)\\(section|subsection|subsubsection)(\*?)\s*\{([^}]*)\}[ \t]*(\\label\{([^}]*)\})?([^\n]*)/gm,
+    (all: string, ind: string, lvl: string, star: string, title: string, label: string | undefined, labelName: string | undefined, rest: string) => {
+      if (STATEMENT_HEADING.test(title) || keep?.test(title)) return all;
       count++;
       if (labelName) removedLabels.push(labelName);
-      return `${ind}% [SynTeX] Section heading removed: ${title}${label ? ` ${label}` : ''}`;
+      // Text after the heading on the same line stays text, on the next line
+      const after = rest.trim() ? `\n${ind}${rest.trimStart()}` : '';
+      return `${ind}% [SynTeX] Section heading removed: \\${lvl}${star}{${title}}${label ?? ''}${after}`;
     },
   );
-  if (count) notes.push(`Turned ${count} section ${count === 1 ? 'heading' : 'headings'} into comments (Nano Letters doesn't use subheadings). Statement sections were kept.`);
+  if (count) notes.push(`Turned ${count} section ${count === 1 ? 'heading' : 'headings'} into comments (${journal} doesn't use subheadings). Statement sections${keep ? ' and the methods heading' : ''} were kept.`);
   const broken = removedLabels.filter((l) => new RegExp(`\\\\(?:ref|autoref|cref|Cref|nameref)\\{${escapeRe(l)}\\}`).test(out));
   if (broken.length) notes.push(`Warning: the text references these section labels, but their headings were removed: ${broken.join(', ')}. Fix these references.`);
   return out;
@@ -172,7 +237,20 @@ const hasHeading = (ctx: CheckContext, re: RegExp) => ctx.headings.some((h) => r
 
 // --- APS: Physical Review B ------------------------------------------------------
 
-function renderRevtex(d: Draft, journalOpt: string): { tex: string; notes: string[] } {
+const REVTEX_LOOKS: Record<string, Look> = {
+  prb: { family: 'aps', journal: 'Physical Review B' },
+  prl: { family: 'aps', journal: 'Physical Review Letters' },
+  apl: { family: 'aip', journal: 'Applied Physics Letters', url: 'pubs.aip.org/aip/apl', tag: 'Article' },
+};
+
+function renderRevtex(
+  d: Draft,
+  o: ConvertOptions,
+  journalOpt: string,
+  publisher: 'aps' | 'aip' = 'aps',
+  transform: (body: string, notes: string[]) => string = (b) => b,
+  look: Look | undefined = REVTEX_LOOKS[journalOpt],
+): { tex: string; notes: string[] } {
   const notes: string[] = [];
   const authorLines = d.authors
     .map((a) => {
@@ -182,9 +260,18 @@ function renderRevtex(d: Draft, journalOpt: string): { tex: string; notes: strin
       return lines.join('\n');
     })
     .join('\n');
-  if (d.keywords.length) notes.push('Removed keywords: APS has you choose keywords (PhySH) in the submission system.');
+  if (d.keywords.length) {
+    notes.push(
+      publisher === 'aps'
+        ? 'Removed keywords: APS has you choose keywords (PhySH) in the submission system.'
+        : 'Removed keywords: AIP journals take keywords in the submission system, not in the manuscript.',
+    );
+  }
   let suppNote = '';
-  if (d.supportingInfo) {
+  if (d.supportingInfo && publisher === 'aip') {
+    suppNote = `\n\\section*{Supplementary Material}\n% [SynTeX] AIP wants a short paragraph describing the supplementary material here; upload the material itself as a separate SI.pdf.\n${d.supportingInfo}\n`;
+    notes.push('Put the Supporting Information under "Supplementary Material"; AIP wants the material itself as a separate file (SI.pdf).');
+  } else if (d.supportingInfo) {
     suppNote = `\n% [SynTeX] Supporting information (at APS, "Supplemental Material" is uploaded as a separate file;\n% cite it in the text as "See Supplemental Material at [URL will be inserted by publisher] for ..."):\n${d.supportingInfo
       .split('\n')
       .map((l) => `% ${l}`)
@@ -192,9 +279,13 @@ function renderRevtex(d: Draft, journalOpt: string): { tex: string; notes: strin
     notes.push('Moved Supporting Information to the end as comments; APS wants it as a separate file.');
   }
 
-  const tex = `\\documentclass[aps,${journalOpt},reprint,superscriptaddress]{revtex4-2}
+  let body = transform(d.body, notes);
+  const useLook = o.journalLook && look;
+  if (useLook && look.family === 'aip') return renderLook(d, o, look, body, notes);
+  if (useLook) body = columnFloats(body, notes);
+  let tex = `\\documentclass[${publisher},${journalOpt},reprint,superscriptaddress]{revtex4-2}
 
-${preamble(d, ['natbib', 'geometry', 'cite', 'titlesec', 'fancyhdr', 'caption', 'abstract'], notes)}
+${preamble(d, ['natbib', 'geometry', 'cite', 'titlesec', 'fancyhdr', 'caption', 'abstract'], notes, useLook ? { ...o, timesFont: true } : o)}
 
 \\begin{document}
 
@@ -210,12 +301,16 @@ ${d.abstract}
 
 \\maketitle
 
-${d.body}
-${d.acknowledgments ? `\n\\begin{acknowledgments}\n${d.acknowledgments}\n\\end{acknowledgments}\n` : ''}${suppNote}
+${body}
+${publisher === 'aip' ? suppNote : ''}${d.acknowledgments ? `\n\\begin{acknowledgments}\n${d.acknowledgments}\n\\end{acknowledgments}\n` : ''}${publisher === 'aps' ? suppNote : ''}
 ${bibliography(d)}
 ${d.backMatter}
 \\end{document}
 `;
+  if (useLook) {
+    tex = withLookBlock(tex, apsLookBlock(look, d.authors[0]?.name ?? ''));
+    notes.push(lookNote(look));
+  }
   return { tex: tidy(tex) + '\n', notes };
 }
 
@@ -263,7 +358,7 @@ const prb: JournalProfile = {
 - APS requires a Data Availability Statement.`,
   sources: PRB_SOURCES,
   options: [],
-  render: (d) => renderRevtex(d, 'prb'),
+  render: (d, o) => renderRevtex(d, o, 'prb'),
   check: (ctx) => [...commonChecks(ctx), ...apsChecks(ctx), { level: 'info', message: 'Regular Articles have no length limit.' }],
 };
 
@@ -295,8 +390,22 @@ const prbLetter: JournalProfile = {
 
 // --- ACS: ACS Nano, Nano Letters (achemso) ------------------------------------------
 
+const ACS_LOOKS: Record<string, { journal: string; url: string }> = {
+  ancac3: { journal: 'ACS Nano', url: 'www.acsnano.org' },
+  nalefd: { journal: 'Nano Letters', url: 'pubs.acs.org/NanoLett' },
+  jpclcd: { journal: 'The Journal of Physical Chemistry Letters', url: 'pubs.acs.org/JPCL' },
+  jpccck: { journal: 'The Journal of Physical Chemistry C', url: 'pubs.acs.org/JPCC' },
+  aamick: { journal: 'ACS Applied Materials & Interfaces', url: 'www.acsami.org' },
+  cmatex: { journal: 'Chemistry of Materials', url: 'pubs.acs.org/cm' },
+};
+
 function renderAchemso(d: Draft, o: ConvertOptions, journal: string, manuscript: string, transform: (body: string, notes: string[]) => string, keywords: string[]) {
   const notes: string[] = [];
+  const acsLook = ACS_LOOKS[journal];
+  if (o.journalLook && acsLook) {
+    const look: Look = { family: 'acs', journal: acsLook.journal.replace(/&/g, '\\&'), url: acsLook.url, tag: manuscript === 'letter' ? 'Letter' : 'Article' };
+    return renderLook(d, o, look, transform(d.body, notes), notes, keywords);
+  }
   const authorLines = d.authors
     .map((a) => {
       const lines = [`\\author{${a.name}}`];
@@ -315,7 +424,7 @@ function renderAchemso(d: Draft, o: ConvertOptions, journal: string, manuscript:
   const body = transform(d.body, notes);
   const tex = `\\documentclass[journal=${journal},manuscript=${manuscript}]{achemso}
 
-${preamble(d, ['natbib', 'geometry', 'cite', 'titlesec', 'fancyhdr', 'caption', 'abstract'], notes)}
+${preamble(d, ['natbib', 'geometry', 'cite', 'titlesec', 'fancyhdr', 'caption', 'abstract'], notes, o)}
 
 ${authorLines}
 
@@ -341,11 +450,11 @@ ${d.backMatter}
   return { tex: tidy(tex) + '\n', notes };
 }
 
-function tocCheck(ctx: CheckContext, required: boolean): Check {
+function tocCheck(ctx: CheckContext, required: boolean, journal = 'ACS Nano', size?: string): Check {
   if (ctx.options.tocImage || ctx.draft.tocEntry) return { level: 'ok', message: 'Table of contents (TOC) graphic present.' };
   return {
     level: required ? 'warning' : 'info',
-    message: `No table of contents (TOC) graphic selected; a placeholder will be added. ${required ? 'ACS Nano requires one for articles.' : 'ACS journals ask for a TOC graphic.'}`,
+    message: `No table of contents (TOC) graphic selected; a placeholder will be added. ${required ? `${journal} requires one${size ? ` (${size})` : ''}.` : 'ACS journals ask for a TOC graphic.'}`,
   };
 }
 
@@ -448,6 +557,541 @@ const nanoLetters: JournalProfile = {
   },
 };
 
+// --- APS: Physical Review Letters ------------------------------------------------
+
+const prl: JournalProfile = {
+  id: 'prl',
+  name: 'Physical Review Letters',
+  publisher: 'APS',
+  articleType: 'Letter',
+  suffix: 'prl',
+  reviewFocus: `Physical Review Letters (APS), Letter (max. 3750 words, about four journal pages, plus up to two pages of End Matter).
+- Editors hold Letters to a very high standard of novelty, importance, interest and presentation; PRL papers should "combine impact, innovation, and interest": substantially advance a field, open a new area, or solve a critical outstanding problem. Judge whether the manuscript makes this case explicitly and early.
+- The paper must be accessible to physicists outside the subfield; flag jargon and an opening that does not state the broad significance.
+- Claims must be supported by the data shown; flag overstated novelty and conclusions that need material only in the Supplemental Material.
+- Text must be concise; flag material that could move to End Matter or the Supplemental Material.
+- APS requires a Data Availability Statement.`,
+  sources: ['https://journals.aps.org/prl/authors', 'https://journals.aps.org/authors/length-guide'],
+  options: [],
+  render: (d, o) => renderRevtex(d, o, 'prl'),
+  check: (ctx) => {
+    const len = apsLength(ctx.stats);
+    return [
+      ...commonChecks(ctx),
+      ...apsChecks(ctx),
+      len.total > 3750
+        ? { level: 'error', message: `Length ≈ ${len.total} word equivalents, PRL limit 3750 (${len.detail}).` }
+        : { level: 'ok', message: `Length ≈ ${len.total} word equivalents, limit 3750 (${len.detail}).` },
+      { level: 'info', message: 'Up to two pages of End Matter (appendices) don\'t count toward the limit. PRL also asks for a 100-word justification of the Letter at submission.' },
+    ];
+  },
+};
+
+// --- AIP: Applied Physics Letters, Applied Physics Reviews (REVTeX aip) -------------
+
+/** Statement sections every AIP article needs (Author Declarations, Data Availability). */
+function aipChecks(ctx: CheckContext): Check[] {
+  const out: Check[] = [limitCheck(ctx.abstractWords, 250, 'Abstract (one paragraph)')];
+  out.push(
+    hasHeading(ctx, /data\s+availab|veri\s+eri[sş]/i)
+      ? { level: 'ok', message: 'Data Availability statement present.' }
+      : { level: 'warning', message: 'No Data Availability statement found; AIP requires one after the acknowledgments.' },
+  );
+  out.push(
+    hasHeading(ctx, /author\s+declaration|conflict|competing/i)
+      ? { level: 'ok', message: 'Author Declarations / Conflict of Interest section present.' }
+      : { level: 'warning', message: 'No "Author Declarations" section found. AIP requires a Conflict of Interest statement (even if there is none) and a CRediT author contributions statement.' },
+  );
+  out.push({ level: 'info', message: 'AIP figure widths: single column up to 8.5 cm (3.37 in), double column up to 17 cm (6.69 in). Alt text is required for every figure and table.' });
+  return out;
+}
+
+const apl: JournalProfile = {
+  id: 'apl',
+  name: 'Applied Physics Letters',
+  publisher: 'AIP',
+  articleType: 'Letter',
+  suffix: 'apl',
+  reviewFocus: `Applied Physics Letters (AIP), Letter. Concise reports of original research in all areas of applied physics that justify rapid publication.
+- At most 3000 words including figure and table captions; up to five figures; no section headings.
+- The first paragraph should state the motivation, central result and conclusion in non-technical language.
+- Judge whether the applied-physics significance and the novelty over prior work are explicit and justify rapid publication.
+- Flag claims not supported by the figures, missing device/measurement details needed for reproducibility, and text that could be cut.
+- AIP requires Author Declarations (conflict of interest, CRediT contributions) and a Data Availability statement.`,
+  sources: ['https://pubs.aip.org/pages/author-instructions'],
+  options: ['removeHeadings'],
+  render: (d, o) => renderRevtex(d, o, 'apl', 'aip', (b, n) => (o.removeHeadings ? commentOutHeadings(b, n, 'Applied Physics Letters') : b)),
+  check: (ctx) => {
+    const s = ctx.stats;
+    const words = s.text + s.captions;
+    const out: Check[] = [...commonChecks(ctx), ...aipChecks(ctx)];
+    out.push(
+      words > 3000
+        ? { level: 'error', message: `Text and captions ≈ ${words} words; APL limit 3000 (longer papers are normally rejected).` }
+        : { level: 'ok', message: `Text and captions ≈ ${words} words (limit 3000).` },
+    );
+    out.push(
+      s.figures > 5
+        ? { level: 'warning', message: `${s.figures} figures; APL encourages up to five.` }
+        : { level: 'ok', message: `${s.figures} figures (up to five encouraged).` },
+    );
+    const contentHeadings = ctx.headings.filter((h) => !STATEMENT_HEADING.test(h) && !/author\s+declaration/i.test(h));
+    if (contentHeadings.length && !ctx.options.removeHeadings) {
+      out.push({ level: 'warning', message: `${contentHeadings.length} section headings; section headings aren't permitted in APL Letters. You can use the "Remove section headings" option.` });
+    }
+    return out;
+  },
+};
+
+const apr: JournalProfile = {
+  id: 'apr',
+  name: 'Applied Physics Reviews',
+  publisher: 'AIP',
+  articleType: 'Original Research',
+  suffix: 'apr',
+  reviewFocus: `Applied Physics Reviews (AIP), Original Research article: "an important and novel research study of high quality and general interest to the applied physics community".
+- The bar is high (a high-impact journal); judge whether the knowledge gap, the novelty and the importance are stated clearly and are convincing for a broad applied-physics readership.
+- The first paragraph should state the motivation, central result and conclusion in non-technical language.
+- Flag overstated or unsupported claims, missing methods or reproducibility details, and weak comparison with the state of the art.
+- AIP requires Author Declarations (conflict of interest, CRediT contributions) and a Data Availability statement.`,
+  sources: ['https://pubs.aip.org/aip/apr/pages/about', 'https://pubs.aip.org/pages/author-instructions'],
+  options: [],
+  render: (d, o) => {
+    const r = renderRevtex(d, o, 'jap', 'aip', undefined, {
+      family: 'aip',
+      journal: 'Applied Physics Reviews',
+      url: 'pubs.aip.org/aip/are',
+      tag: 'Article',
+    });
+    if (!o.journalLook) r.notes.push('REVTeX has no Applied Physics Reviews option, so the general AIP (Journal of Applied Physics) style is used; AIP typesets accepted papers in its own style anyway.');
+    return r;
+  },
+  check: (ctx) => [
+    ...commonChecks(ctx),
+    ...aipChecks(ctx),
+    { level: 'info', message: 'No length limit. A cover letter is required: the knowledge gap, novelty, importance, appeal to the broad readership and a list of your related work.' },
+    { level: 'info', message: 'Most APR Review articles are invited; an unsolicited review needs an editorial summary form first.' },
+  ],
+};
+
+// --- ACS: The Journal of Physical Chemistry Letters / C, ACS AMI, Chem. Mater. ---------
+
+const METHODS_HEADING = /method|experimental|computational|theory|yöntem/i;
+
+const jpcl: JournalProfile = {
+  id: 'jpcl',
+  name: 'The Journal of Physical Chemistry Letters',
+  publisher: 'ACS',
+  articleType: 'Letter',
+  suffix: 'jpcl',
+  reviewFocus: `The Journal of Physical Chemistry Letters (ACS), Letter. Reports of "a significant scientific advance and/or physical insight such that rapid publication is essential".
+- Abstract 100-150 words, self-contained, no references. Preferred length 1500-4000 words with 3-5 figures, schemes and illustrations in total.
+- The introduction is one to two paragraphs without a heading; the main text has no section headings, with "Experimental Methods" at the end.
+- Essentially data reports, device performance evaluations and literature reviews are in general not suitable; theory papers must give significant new physical insight or a new method of general interest. Judge the urgency and physical insight explicitly.
+- Avoid "first", "novel", "facile", "one-pot" in the title; flag overstated or unsupported claims.`,
+  sources: ['https://researcher-resources.acs.org/publish/author_guidelines?coden=jpclcd'],
+  options: ['tocImage', 'removeHeadings'],
+  render: (d, o) =>
+    renderAchemso(
+      d,
+      o,
+      'jpclcd',
+      'letter',
+      (b, n) => (o.removeHeadings ? commentOutHeadings(b, n, 'JPC Letters', METHODS_HEADING) : b),
+      d.keywords,
+    ),
+  check: (ctx) => {
+    const s = ctx.stats;
+    const words = s.text + s.captions;
+    const out = [...commonChecks(ctx), limitCheck(ctx.abstractWords, 150, 'Abstract')];
+    out.push(
+      words > 4000
+        ? { level: 'warning', message: `Text ≈ ${words} words; JPC Letters' preferred maximum is 4000 (1500–4000).` }
+        : words < 1500
+          ? { level: 'info', message: `Text ≈ ${words} words; the preferred range is 1500–4000.` }
+          : { level: 'ok', message: `Text ≈ ${words} words (preferred 1500–4000).` },
+    );
+    out.push(
+      s.figures > 5
+        ? { level: 'warning', message: `${s.figures} figures; JPC Letters prefers 3–5 figures, schemes and illustrations in total.` }
+        : { level: 'ok', message: `${s.figures} figures (3–5 preferred, including schemes).` },
+    );
+    const contentHeadings = ctx.headings.filter((h) => !STATEMENT_HEADING.test(h) && !METHODS_HEADING.test(h));
+    if (contentHeadings.length && !ctx.options.removeHeadings) {
+      out.push({ level: 'warning', message: `${contentHeadings.length} section headings; JPC Letters' main text has no headings except "Experimental Methods" at the end. You can use the "Remove section headings" option.` });
+    }
+    out.push(tocCheck(ctx, true, 'JPC Letters', '3.25 × 1.75 in (8.25 × 4.45 cm)'), figureNotesAcs(), ACS_COI);
+    return out;
+  },
+};
+
+/** Expected section order for ACS full articles: returns warnings for missing sections. */
+function sectionPresence(ctx: CheckContext, journal: string, wanted: [RegExp, string][]): Check[] {
+  return wanted.map(([re, name]) =>
+    hasHeading(ctx, re) ? { level: 'ok', message: `"${name}" section present.` } : { level: 'warning', message: `No "${name}" section found (${journal} expects one).` },
+  );
+}
+
+const jpcc: JournalProfile = {
+  id: 'jpcc',
+  name: 'The Journal of Physical Chemistry C',
+  publisher: 'ACS',
+  articleType: 'Article',
+  suffix: 'jpcc',
+  reviewFocus: `The Journal of Physical Chemistry C (ACS), Article. Energy conversion and storage, optical and electronic devices, interfaces, nanomaterials and hard matter.
+- Articles "should report original research having significant new physical insight that is expected to have a definable impact" on physical chemistry; judge whether the physical insight (not just new data) is clear.
+- Abstract one paragraph of 100-200 words, no references, no figure or equation references, abbreviations defined.
+- Labeled sections: Introduction, Methods (Experimental/Computational Details/Theory), Results and Discussion, Conclusions.
+- Methods must give enough detail for reproducibility; flag overstated claims and conclusions not supported by the data.`,
+  sources: ['https://researcher-resources.acs.org/publish/author_guidelines?coden=jpccck'],
+  options: ['tocImage'],
+  render: (d, o) => renderAchemso(d, o, 'jpccck', 'article', (b) => b, d.keywords),
+  check: (ctx) => {
+    const out = [...commonChecks(ctx)];
+    const a = ctx.abstractWords;
+    out.push(
+      a > 200 || a < 100
+        ? { level: 'warning', message: `Abstract is ${a} words; JPC C asks for 100–200 words.` }
+        : { level: 'ok', message: `Abstract is ${a} words (100–200).` },
+    );
+    out.push(
+      ...sectionPresence(ctx, 'JPC C', [
+        [/introduction|giriş/i, 'Introduction'],
+        [METHODS_HEADING, 'Methods / Experimental / Computational Details'],
+        [/results|discussion|sonuç|tartışma/i, 'Results and Discussion'],
+        [/conclusion|sonuç/i, 'Conclusions'],
+      ]),
+    );
+    out.push(tocCheck(ctx, true, 'JPC C'), figureNotesAcs(), ACS_COI);
+    out.push({ level: 'info', message: 'No length limit. The cover letter must name the journal part and section (e.g. "Part C, C1") and explain the new physical insight.' });
+    return out;
+  },
+};
+
+const acsAmi: JournalProfile = {
+  id: 'acs-ami',
+  name: 'ACS Applied Materials & Interfaces',
+  publisher: 'ACS',
+  articleType: 'Research Article',
+  suffix: 'acsami',
+  reviewFocus: `ACS Applied Materials & Interfaces (ACS), Article. Applied research on materials and interfaces with a clear application.
+- Abstract at most 300 words, summarising the significant results and conclusions.
+- The Introduction is a separate section and must state the motivation and the application relevance; Results and Discussion should connect back to that application.
+- Manuscripts that essentially report data or applications of data are in general not suitable; judge whether the application and its advance over prior work are explicit.
+- For devices: the number of devices tested and average/typical versus best-case results must be stated. Figure captions should stand alone (error-bar statistics, sample, technique, scale).
+- Flag overstated claims and missing experimental details.`,
+  sources: ['https://researcher-resources.acs.org/publish/author_guidelines?coden=aamick'],
+  options: ['tocImage'],
+  render: (d, o) => renderAchemso(d, o, 'aamick', 'article', (b) => b, d.keywords),
+  check: (ctx) => {
+    const out = [...commonChecks(ctx), limitCheck(ctx.abstractWords, 300, 'Abstract')];
+    out.push(
+      ...sectionPresence(ctx, 'ACS AMI', [
+        [/introduction|giriş/i, 'Introduction'],
+        [/results|discussion|sonuç|tartışma/i, 'Results and Discussion'],
+        [METHODS_HEADING, 'Experimental Section'],
+      ]),
+    );
+    out.push(tocCheck(ctx, true, 'ACS AMI'), figureNotesAcs(), ACS_COI);
+    out.push({ level: 'info', message: 'For devices, state how many were tested and give average, typical and best-case results separately. The cover letter must say which application the work addresses.' });
+    return out;
+  },
+};
+
+const chemMater: JournalProfile = {
+  id: 'chem-mater',
+  name: 'Chemistry of Materials',
+  publisher: 'ACS',
+  articleType: 'Article',
+  suffix: 'chemmater',
+  reviewFocus: `Chemistry of Materials (ACS), Article. Fundamental research at the interface of chemistry, chemical engineering and materials science; chemistry must be central.
+- Papers "must describe a significant advance compared with prior work" and be original, significant and complete, with a detailed experimental section. Judge the materials-chemistry advance explicitly.
+- Section order: Introduction, Experimental Section, Results, Discussion (may be combined), Conclusions.
+- Device papers must state the number of devices and the range of results; a single best result is not accepted.
+- Minimise tabular material; include only data and graphics integral to the discussion. Flag overstated or unsupported claims.`,
+  sources: ['https://researcher-resources.acs.org/publish/author_guidelines?coden=cmatex'],
+  options: ['tocImage'],
+  render: (d, o) => renderAchemso(d, o, 'cmatex', 'article', (b) => b, d.keywords),
+  check: (ctx) => {
+    const out = [...commonChecks(ctx), { level: 'ok' as const, message: `Abstract is ${ctx.abstractWords} words.` }];
+    const text = ctx.headings.filter((h) => !STATEMENT_HEADING.test(h));
+    const exp = text.findIndex((h) => METHODS_HEADING.test(h));
+    const res = text.findIndex((h) => /results|discussion|sonuç|tartışma/i.test(h));
+    if (exp < 0) out.push({ level: 'warning', message: 'No "Experimental Section" found; Chemistry of Materials requires a detailed one.' });
+    else if (res >= 0 && exp > res) {
+      out.push({ level: 'warning', message: `"${text[exp]}" comes after "${text[res]}"; Chemistry of Materials puts the Experimental Section before the Results.` });
+    } else out.push({ level: 'ok', message: `"${text[exp]}" comes before the results.` });
+    if (!hasHeading(ctx, /conclusion|sonuç/i)) out.push({ level: 'warning', message: 'No "Conclusions" section found.' });
+    out.push(tocCheck(ctx, true, 'Chemistry of Materials'), figureNotesAcs(), ACS_COI);
+    out.push({ level: 'info', message: 'Device papers: state the number of devices and the range of results; a single best result isn\'t accepted.' });
+    return out;
+  },
+};
+
+// --- RSC: Nanoscale, J. Mater. Chem. A / C, PCCP (article layout + rsc.bst) -------------
+
+/**
+ * RSC's LaTeX template isn't on CTAN, and using it is optional: RSC typesets every accepted paper
+ * in its house style. So the output is a clean single-column article with RSC's numbered
+ * superscript references and the statement sections RSC requires.
+ */
+function renderRsc(d: Draft, o: ConvertOptions, journal: string): { tex: string; notes: string[] } {
+  if (o.journalLook) {
+    const notes: string[] = [];
+    if (d.keywords.length) notes.push('Removed keywords: RSC articles don\'t print keywords.');
+    return renderLook(d, o, { family: 'rsc', journal }, d.body, notes);
+  }
+  const notes: string[] = [
+    `RSC's own LaTeX template isn't available to Tectonic and is optional for ${journal}; a plain article layout with the RSC reference style (rsc.bst) is used. RSC wants the LaTeX sources plus a PDF of the manuscript.`,
+  ];
+  const affIds = d.affiliations.map((_, i) => String.fromCharCode(97 + (i % 26)));
+  const authors = d.authors
+    .map((a) => {
+      const ids = a.affiliations.map((i) => affIds[i]).join(',');
+      const thanks = a.corresponding && a.email ? `\\thanks{Corresponding author: \\texttt{${a.email}}}` : '';
+      return `\\author[${ids}]{${a.name}${thanks}}`;
+    })
+    .join('\n');
+  const affs = d.affiliations.map((a, i) => `\\affil[${affIds[i]}]{${a}}`).join('\n');
+  const statements: string[] = [];
+  const has = (re: RegExp) => findCommands(maskComments(d.body), ['section']).some((c) => re.test(c.arg));
+  if (!has(/author\s+contrib/i)) {
+    statements.push('\\section*{Author contributions}\n% [SynTeX] Strongly encouraged by RSC; CRediT roles are recommended.\n[Author contributions to be added.]');
+  }
+  if (!has(/conflict|competing/i)) {
+    statements.push('\\section*{Conflicts of interest}\n% [SynTeX] Required by RSC. If there are none, write: There are no conflicts to declare.\n[Conflicts of interest statement to be added.]');
+    notes.push('Added a "Conflicts of interest" section with a placeholder; RSC requires this statement in every manuscript.');
+  }
+  if (!has(/data\s+availab|veri\s+eri[sş]/i)) {
+    statements.push('\\section*{Data availability}\n% [SynTeX] Required by RSC: where the data, code or software supporting the results can be found.\n[Data availability statement to be added.]');
+    notes.push('Added a "Data availability" section with a placeholder; RSC requires a data availability statement.');
+  }
+  let esi = '';
+  if (d.supportingInfo) {
+    esi = `\n% [SynTeX] Electronic supplementary information (ESI); upload it as a separate file:\n${d.supportingInfo
+      .split('\n')
+      .map((l) => `% ${l}`)
+      .join('\n')}\n`;
+    notes.push('Moved the Supporting Information to the end as comments; RSC wants the ESI as a separate file.');
+  }
+  if (d.keywords.length) notes.push('Removed keywords: RSC articles don\'t print keywords.');
+  const pk = [{ name: 'natbib', options: 'numbers,super,sort&compress' }, ...(d.packages.some((p) => p.name === 'geometry') ? [] : [{ name: 'geometry', options: 'margin=2.5cm' }])];
+  const draft = { ...d, packages: [...d.packages.filter((p) => p.name !== 'natbib' && p.name !== 'cite'), ...pk] };
+  const tex = `\\documentclass[10pt]{article}
+
+${preamble(draft, [], notes, o)}
+\\usepackage{authblk}
+
+\\title{${d.title}}
+${authors}
+${affs}
+\\date{}
+
+\\begin{document}
+\\maketitle
+
+\\begin{abstract}
+${d.abstract}
+\\end{abstract}
+
+${d.body}
+
+${statements.join('\n\n')}
+${d.acknowledgments ? `\n\\section*{Acknowledgements}\n${d.acknowledgments}\n` : ''}${esi}
+${d.bibFiles.length ? `\\bibliographystyle{rsc}\n${bibliography(d)}` : ''}
+${d.backMatter}
+\\end{document}
+`;
+  return { tex: tidy(tex) + '\n', notes };
+}
+
+function rscChecks(ctx: CheckContext): Check[] {
+  const out: Check[] = [];
+  const a = ctx.abstractWords;
+  out.push(
+    a > 250 || a < 50
+      ? { level: 'warning', message: `Abstract is ${a} words; RSC asks for a single paragraph of around 50–250 words.` }
+      : { level: 'ok', message: `Abstract is ${a} words (around 50–250).` },
+  );
+  out.push(
+    hasHeading(ctx, /conflict|competing/i)
+      ? { level: 'ok', message: 'Conflicts of interest statement present.' }
+      : { level: 'warning', message: 'No "Conflicts of interest" section; RSC requires one ("There are no conflicts to declare" if none). A placeholder will be added.' },
+  );
+  out.push(
+    hasHeading(ctx, /data\s+availab|veri\s+eri[sş]/i)
+      ? { level: 'ok', message: 'Data availability statement present.' }
+      : { level: 'warning', message: 'No "Data availability" section; RSC requires a data availability statement. A placeholder will be added.' },
+  );
+  if (!hasHeading(ctx, /author\s+contrib/i)) out.push({ level: 'info', message: 'RSC strongly encourages an "Author contributions" section (CRediT roles).' });
+  if (!hasHeading(ctx, /experimental|method|yöntem/i)) out.push({ level: 'warning', message: 'No "Experimental" section found; RSC wants enough detail for a skilled researcher to repeat the work.' });
+  if (!hasHeading(ctx, /conclusion|sonuç/i)) out.push({ level: 'warning', message: 'No "Conclusions" section found.' });
+  out.push({
+    level: 'info',
+    message: 'A table of contents entry is required at revision: a graphic of at most 8 cm × 4 cm (TIFF, ≥600 dpi) and 1–2 sentences of at most 250 characters, not repeating the title or abstract.',
+  });
+  return out;
+}
+
+const RSC_COMMON = `- Abstract: a single paragraph of around 50-250 words that states the main objectives and results and emphasises (without overstating) why they matter compared with other work in the field.
+- The Conclusions should interpret the key results and highlight novelty and significance, not repeat the abstract.
+- The Experimental section must allow a skilled researcher to repeat the work.
+- RSC requires a Conflicts of interest statement and a Data availability statement.`;
+
+function rscProfile(id: string, name: string, suffix: string, guide: string, focus: string): JournalProfile {
+  return {
+    id,
+    name,
+    publisher: 'RSC',
+    articleType: 'Full paper',
+    suffix,
+    reviewFocus: `${name} (Royal Society of Chemistry), Full paper.\n${focus}\n${RSC_COMMON}`,
+    sources: [`https://www.rsc.org/publishing/publish-with-us/publish-a-journal-article/${guide}`],
+    options: [],
+    render: (d, o) => renderRsc(d, o, name),
+    check: (ctx) => [...commonChecks(ctx), ...rscChecks(ctx), { level: 'info', message: 'Full papers have no length limit.' }],
+  };
+}
+
+const nanoscale = rscProfile(
+  'nanoscale',
+  'Nanoscale',
+  'nanoscale',
+  'nanoscale',
+  `Experimental and theoretical work across nanoscience and nanotechnology, fundamental and applied.
+- Research must be of broad interest to the nanoscience community, with implications that extend beyond a narrowly defined subfield; judge whether the manuscript argues this explicitly and positions the work against the state of the art.
+- Full papers need the same significance as Communications but a more comprehensive account (mechanism, theory, broader validation).`,
+);
+
+const jmca = rscProfile(
+  'jmca',
+  'Journal of Materials Chemistry A',
+  'jmca',
+  'journal-of-materials-chemistry-a',
+  `Materials with applications in energy and sustainability.
+- Judge whether the materials-chemistry advance and its relevance to energy or sustainability applications are clear and supported.
+- For solar conversion devices: machine-readable J-V and EQE data, full error analysis with standard deviations, number and batches of devices, AM 1.5G conditions, active and mask area, and integrated EQE current compared with the J-V current.`,
+);
+
+const jmcc = rscProfile(
+  'jmcc',
+  'Journal of Materials Chemistry C',
+  'jmcc',
+  'journal-of-materials-chemistry-c',
+  `Materials with applications in optical, magnetic and electronic devices.
+- Judge whether the materials-chemistry advance and the link to device-relevant properties are clear and supported by the data.
+- Device results should report the number of devices and statistics, not only the best device.`,
+);
+
+const pccp = rscProfile(
+  'pccp',
+  'Physical Chemistry Chemical Physics',
+  'pccp',
+  'pccp',
+  `Physical chemistry, chemical physics and biophysical chemistry.
+- Full papers "must demonstrate significant new insight into physical chemistry"; this is the prime criterion for reviewers and editors, so judge it explicitly.
+- The Introduction should briefly set the context and state the motivation for the study.`,
+);
+
+// --- Elsevier: Carbon (elsarticle) ----------------------------------------------------
+
+const HIGHLIGHTS = `\\begin{highlights}
+% [SynTeX] 3-5 bullet points, at most 85 characters each (including spaces)
+\\item Highlight 1 to be added
+\\item Highlight 2 to be added
+\\item Highlight 3 to be added
+\\end{highlights}
+`;
+
+const carbon: JournalProfile = {
+  id: 'carbon',
+  name: 'Carbon',
+  publisher: 'Elsevier',
+  articleType: 'Research paper',
+  suffix: 'carbon',
+  reviewFocus: `Carbon (Elsevier), Research paper. Carbon materials: graphene and 2D carbons, nanotubes, fullerenes, porous and activated carbons, carbon fibres and composites, diamond and amorphous carbon, and their structure, properties and applications.
+- Judge whether the carbon-materials science (structure-property relationships, mechanisms) is central rather than a routine application, and whether novelty over prior carbon literature is clear.
+- The abstract (about 250 words) must be self-contained, with abbreviations defined.
+- Flag overstated claims, missing characterisation (e.g. Raman, XPS, microscopy) needed to support structural claims, and missing experimental details.
+- Elsevier asks for Highlights, a Declaration of competing interest, a CRediT authorship statement and a data availability statement.`,
+  sources: ['https://www.sciencedirect.com/journal/carbon/publish/guide-for-authors'],
+  options: ['tocImage'],
+  render: (d, o) => {
+    const notes: string[] = [];
+    const labels = d.affiliations.map((_, i) => String(i + 1));
+    const authors = d.authors
+      .map((a) => {
+        const ids = a.affiliations.map((i) => labels[i]).join(',');
+        const cor = a.corresponding && a.email ? '\\corref{cor1}' : '';
+        return `\\author${ids ? `[${ids}]` : ''}{${a.name}${cor}}${a.corresponding && a.email ? `\n\\ead{${a.email}}` : ''}`;
+      })
+      .join('\n');
+    const hasCor = d.authors.some((a) => a.corresponding && a.email);
+    const affs = d.affiliations.map((a, i) => `\\address[${labels[i]}]{${a}}`).join('\n');
+    const ga = o.tocImage
+      ? `\\begin{graphicalabstract}\n\\includegraphics[width=\\linewidth]{${o.tocImage}}\n\\end{graphicalabstract}\n\n`
+      : '';
+    if (!o.tocImage && !o.journalLook) notes.push('No graphical abstract selected; Carbon asks for one (choose an image above or upload it separately).');
+    if (!o.journalLook) notes.push('Added placeholder Highlights: write 3–5 bullet points of at most 85 characters each.');
+    let supp = '';
+    if (d.supportingInfo) {
+      supp = `\n\\appendix\n\\section{Supplementary data}\n${d.supportingInfo}\n`;
+      notes.push('Put the Supporting Information in an appendix; Elsevier also accepts it as a separate "Supplementary material" file.');
+    }
+    const draft = { ...d, packages: d.packages.filter((p) => p.name !== 'natbib' && p.name !== 'geometry' && p.name !== 'cite') };
+    const look: Look = { family: 'elsevier', journal: 'Carbon' };
+    const tex = `\\documentclass[${o.journalLook ? 'final,5p,twocolumn' : 'preprint,12pt'}]{elsarticle}
+
+${preamble(draft, ['authblk'], notes, o.journalLook ? { ...o, timesFont: true } : o)}
+\\biboptions{numbers,sort&compress}
+${o.journalLook ? `${elsevierLookBlock(look)}\n` : ''}
+\\journal{Carbon}
+
+\\begin{document}
+
+\\begin{frontmatter}
+
+\\title{${d.title}}
+
+${authors}
+${hasCor ? '\\cortext[cor1]{Corresponding author}\n' : ''}${affs}
+
+\\begin{abstract}
+${d.abstract}
+\\end{abstract}
+
+${o.journalLook ? '' : `${ga}${HIGHLIGHTS}`}${d.keywords.length ? `\n\\begin{keyword}\n${d.keywords.join(' \\sep ')}\n\\end{keyword}\n` : ''}
+\\end{frontmatter}
+
+${o.journalLook ? columnFloats(d.body, notes) : d.body}
+${d.acknowledgments ? `\n\\section*{Acknowledgements}\n${d.acknowledgments}\n` : ''}${supp}
+${d.bibFiles.length ? `\\bibliographystyle{elsarticle-num}\n${bibliography(d)}` : ''}
+${d.backMatter}
+\\end{document}
+`;
+    if (o.journalLook) notes.push(lookNote(look));
+    return { tex: tidy(tex) + '\n', notes };
+  },
+  check: (ctx) => {
+    const out: Check[] = [...commonChecks(ctx), limitCheck(ctx.abstractWords, 250, 'Abstract', false)];
+    const k = ctx.draft.keywords.length;
+    out.push(
+      k === 0
+        ? { level: 'warning', message: 'No keywords; Elsevier journals ask for keywords after the abstract.' }
+        : { level: 'ok', message: `${k} keywords.` },
+    );
+    out.push(
+      hasHeading(ctx, /competing|conflict|declaration/i)
+        ? { level: 'ok', message: 'Declaration of competing interest present.' }
+        : { level: 'warning', message: 'No "Declaration of competing interest" section; Elsevier requires one.' },
+    );
+    if (!hasHeading(ctx, /credit|author\s+contrib/i)) out.push({ level: 'warning', message: 'No CRediT authorship contribution statement found; Elsevier asks for one.' });
+    if (!hasHeading(ctx, /data\s+availab|veri\s+eri[sş]/i)) out.push({ level: 'info', message: 'No data availability statement found; Elsevier asks you to state where the data can be found.' });
+    out.push({ level: 'info', message: 'Highlights (3–5 bullets, max. 85 characters each) and a graphical abstract are submitted with the manuscript. The official Carbon guide couldn\'t be read automatically; check the limits there before submitting.' });
+    return out;
+  },
+};
+
 // --- General draft (article + authblk) ---------------------------------------------
 
 const draftArticle: JournalProfile = {
@@ -459,7 +1103,7 @@ const draftArticle: JournalProfile = {
   reviewFocus: `General physics/nanoscience journal article draft. Assess clarity of the abstract and introduction, whether the novelty is stated, whether claims are supported by the results, reproducibility of methods, and consistency of terminology, notation and figure references.`,
   sources: [],
   options: [],
-  render: (d) => {
+  render: (d, o) => {
     const notes: string[] = [];
     const affIds = d.affiliations.map((_, i) => i + 1);
     const authors = d.authors
@@ -475,7 +1119,7 @@ const draftArticle: JournalProfile = {
     const draft = { ...d, packages: [...d.packages, ...pk, ...geo] };
     const tex = `\\documentclass[11pt]{article}
 
-${preamble(draft, [], notes)}
+${preamble(draft, [], notes, o)}
 \\usepackage{authblk}
 
 \\title{${d.title}}
@@ -501,7 +1145,30 @@ ${d.backMatter}
   check: (ctx) => commonChecks(ctx),
 };
 
-export const JOURNALS: JournalProfile[] = [prb, prbLetter, acsNano, nanoLetters, draftArticle];
+const ALL_JOURNALS: JournalProfile[] = [
+  prb,
+  prbLetter,
+  prl,
+  apl,
+  apr,
+  acsNano,
+  nanoLetters,
+  jpcl,
+  jpcc,
+  acsAmi,
+  chemMater,
+  nanoscale,
+  jmca,
+  jmcc,
+  pccp,
+  carbon,
+  draftArticle,
+];
+
+/** Every journal except the general draft offers the journal look. */
+export const JOURNALS: JournalProfile[] = ALL_JOURNALS.map((j) =>
+  j.publisher === 'article' ? j : { ...j, options: [...j.options, 'journalLook'] },
+);
 
 /** Section headings in the body (\section level only). */
 export function sectionHeadings(body: string): string[] {

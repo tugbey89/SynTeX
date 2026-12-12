@@ -3,6 +3,7 @@ dist/
 bin/
 projects/*/.syntex/build/
 projects/*/.syntex/trash/
+projects/*/.syntex/history/
 .env
 projects/.trash/
 desktop/release/

@@ -5,69 +5,261 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CONFIG_DIR, HttpError } from '../paths.ts';
 
-export const MODEL = 'claude-opus-5-5';
+export type Provider = 'anthropic' | 'openai' | 'gemini';
+export const PROVIDERS: Provider[] = ['anthropic', 'openai', 'gemini'];
 
-/**
- * Server-side fallback model: if a safety classifier rejects a request,
- * the API reruns the same request with a suitable model.
- */
-export const FALLBACK = {
-  betas: ['server-side-fallback-2026-07-01'],
-  fallbacks: 'default' as const,
+export const PROVIDER_NAMES: Record<Provider, string> = {
+  anthropic: 'Claude API',
+  openai: 'OpenAI API',
+  gemini: 'Gemini API',
 };
 
-/** The API key is kept outside the repository, in the user's config folder. */
-const SETTINGS_FILE = process.env.SYNTEX_SETTINGS ?? join(CONFIG_DIR, 'settings.json');
+/** Models offered in the settings; prices per million tokens (input / output). */
+export const MODELS = [
+  {
+    id: 'claude-fable-5-2',
+    provider: 'anthropic',
+    name: 'Claude Fable 5.2',
+    price: '$8 / $40',
+    note: 'Most capable; slowest and most expensive. For demanding journal reviews.',
+    serverFallback: true,
+  },
+  {
+    id: 'claude-opus-5-5',
+    provider: 'anthropic',
+    name: 'Claude Opus 5.5',
+    price: '$4 / $20',
+    note: 'Balanced and strong; a good default for fixing errors and reviews.',
+    serverFallback: true,
+  },
+  {
+    id: 'claude-sonnet-5-5',
+    provider: 'anthropic',
+    name: 'Claude Sonnet 5.5',
+    price: '$2 / $10',
+    note: 'Faster, half the price of Opus; good for the writing assistant.',
+    serverFallback: true,
+  },
+  {
+    id: 'claude-haiku-5-5',
+    provider: 'anthropic',
+    name: 'Claude Haiku 5.5',
+    price: '$0.10 / $0.50',
+    note: 'Very cheap and fast; for simple edits such as grammar or shortening.',
+    // Haiku 5.5 has no server-side fallback on refusal
+    serverFallback: false,
+  },
+  {
+    id: 'gpt-6.3-astra',
+    provider: 'openai',
+    name: 'GPT-6.3 Astra',
+    price: '$8 / $40',
+    note: 'OpenAI\'s flagship; for demanding journal reviews.',
+    serverFallback: false,
+  },
+  {
+    id: 'gpt-6.2-sol',
+    provider: 'openai',
+    name: 'GPT-6.2 Sol',
+    price: '$2 / $10',
+    note: 'OpenAI\'s everyday model; balances quality and cost.',
+    serverFallback: false,
+  },
+  {
+    id: 'gpt-6.1-terra',
+    provider: 'openai',
+    name: 'GPT-6.1 Terra',
+    price: '$1 / $5',
+    note: 'Fast and cheaper; fine for the writing assistant.',
+    serverFallback: false,
+  },
+  {
+    id: 'gpt-6-luna',
+    provider: 'openai',
+    name: 'GPT-6 Luna',
+    price: '$0.10 / $0.50',
+    note: 'Smallest and cheapest; for grammar or shortening.',
+    serverFallback: false,
+  },
+  {
+    id: 'gemini-4-carbon',
+    provider: 'gemini',
+    name: 'Gemini 4 Carbon',
+    price: '$4 / $20',
+    note: 'Google\'s strongest reasoning model; for journal reviews.',
+    serverFallback: false,
+  },
+  {
+    id: 'gemini-4-neon',
+    provider: 'gemini',
+    name: 'Gemini 4 Neon',
+    price: '$3 / $15',
+    note: 'Fast frontier model; good for fixing errors and reviews.',
+    serverFallback: false,
+  },
+  {
+    id: 'gemini-4-hydrogen',
+    provider: 'gemini',
+    name: 'Gemini 4 Hydrogen',
+    price: '$1.50 / $7.50',
+    note: 'Efficient and fast; good for the writing assistant.',
+    serverFallback: false,
+  },
+  {
+    id: 'gemini-3.8-flash',
+    provider: 'gemini',
+    name: 'Gemini 3.8 Flash',
+    price: '$0.75 / $3.75',
+    note: 'Cheap and fast (introductory price until 31 Dec 2026, then $1.50 / $7.50).',
+    serverFallback: false,
+  },
+] as const satisfies readonly { id: string; provider: Provider; name: string; price: string; note: string; serverFallback: boolean }[];
+
+export type ModelId = (typeof MODELS)[number]['id'];
+export type AiTask = 'fix' | 'rewrite' | 'review';
+export const AI_TASKS: AiTask[] = ['fix', 'rewrite', 'review'];
+
+export const DEFAULT_MODEL: ModelId = 'claude-opus-5-5';
+
+/** How deeply the model thinks for each task (output_config.effort / reasoning.effort). */
+const TASK_EFFORT: Record<AiTask, 'medium' | 'high'> = { fix: 'medium', rewrite: 'medium', review: 'high' };
+
+const isModelId = (id: unknown): id is ModelId => MODELS.some((m) => m.id === id);
+export const modelInfo = (id: ModelId) => MODELS.find((m) => m.id === id)!;
+
+/** API keys are kept outside the repository, in the user's config folder. */
+// Read on every call so that tests (and the desktop app) can point it elsewhere
+const settingsFile = () => process.env.SYNTEX_SETTINGS ?? join(CONFIG_DIR, 'settings.json');
 
 interface Settings {
   anthropicApiKey?: string;
+  openaiApiKey?: string;
+  geminiApiKey?: string;
+  /** Model chosen per task; missing tasks use DEFAULT_MODEL */
+  models?: Partial<Record<AiTask, string>>;
 }
+
+const KEY_FIELD = {
+  anthropic: 'anthropicApiKey',
+  openai: 'openaiApiKey',
+  gemini: 'geminiApiKey',
+} as const satisfies Record<Provider, keyof Settings>;
+
+/** Environment variables each provider's key can come from, in order. */
+const KEY_ENV: Record<Provider, string[]> = {
+  anthropic: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
+  openai: ['OPENAI_API_KEY'],
+  gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+};
 
 async function readSettings(): Promise<Settings> {
   try {
-    return JSON.parse(await readFile(SETTINGS_FILE, 'utf8')) as Settings;
+    return JSON.parse(await readFile(settingsFile(), 'utf8')) as Settings;
   } catch {
     return {};
   }
 }
 
 async function writeSettings(s: Settings) {
-  await mkdir(dirname(SETTINGS_FILE), { recursive: true });
-  await writeFile(SETTINGS_FILE, JSON.stringify(s, null, 2), { mode: 0o600 });
-  await chmod(SETTINGS_FILE, 0o600);
+  await mkdir(dirname(settingsFile()), { recursive: true });
+  await writeFile(settingsFile(), JSON.stringify(s, null, 2), { mode: 0o600 });
+  await chmod(settingsFile(), 0o600);
 }
 
 export type CredentialSource = 'settings' | 'env' | 'profile' | null;
 
-export async function credentialSource(): Promise<CredentialSource> {
-  if ((await readSettings()).anthropicApiKey) return 'settings';
-  if (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) return 'env';
-  if (existsSync(join(homedir(), '.config', 'anthropic'))) return 'profile';
+export async function credentialSource(provider: Provider = 'anthropic'): Promise<CredentialSource> {
+  if ((await readSettings())[KEY_FIELD[provider]]) return 'settings';
+  if (KEY_ENV[provider].some((v) => process.env[v])) return 'env';
+  if (provider === 'anthropic' && existsSync(join(homedir(), '.config', 'anthropic'))) return 'profile';
   return null;
 }
 
-export async function setApiKey(key: string | null) {
+export async function credentialSources(): Promise<Record<Provider, CredentialSource>> {
+  return Object.fromEntries(await Promise.all(PROVIDERS.map(async (p) => [p, await credentialSource(p)]))) as Record<
+    Provider,
+    CredentialSource
+  >;
+}
+
+const KEY_FORMAT: Record<Provider, { re: RegExp; hint: string }> = {
+  anthropic: { re: /^sk-ant-[A-Za-z0-9_-]{20,}$/, hint: 'an Anthropic API key (it should start with sk-ant-…)' },
+  openai: { re: /^sk-(?!ant-)[A-Za-z0-9_-]{20,}$/, hint: 'an OpenAI API key (it should start with sk-…)' },
+  gemini: { re: /^[A-Za-z0-9_-]{30,}$/, hint: 'a Gemini API key (from Google AI Studio, usually starting with AIza…)' },
+};
+
+export async function setApiKey(provider: Provider, key: string | null) {
+  if (!PROVIDERS.includes(provider)) throw new HttpError(400, `Unknown AI provider: ${provider}`);
   const s = await readSettings();
   if (key) {
     const k = key.trim();
-    if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(k)) throw new HttpError(400, 'This doesn\'t look like an Anthropic API key (it should start with sk-ant-…).');
-    s.anthropicApiKey = k;
-  } else delete s.anthropicApiKey;
+    const f = KEY_FORMAT[provider];
+    if (!f.re.test(k)) throw new HttpError(400, `This doesn't look like ${f.hint}.`);
+    s[KEY_FIELD[provider]] = k;
+  } else delete s[KEY_FIELD[provider]];
   await writeSettings(s);
-  cached = null;
+  if (provider === 'anthropic') cached = null;
+}
+
+/** The key for OpenAI or Gemini: saved in settings, else from the environment. */
+export async function getApiKey(provider: Exclude<Provider, 'anthropic'>): Promise<string> {
+  const saved = (await readSettings())[KEY_FIELD[provider]];
+  const key = saved ?? KEY_ENV[provider].map((v) => process.env[v]).find(Boolean);
+  if (!key) throw notConnected(provider);
+  return key;
+}
+
+function notConnected(provider: Provider) {
+  const env = KEY_ENV[provider][0];
+  return new HttpError(
+    412,
+    provider === 'anthropic'
+      ? 'Claude API not connected. Enter an API key in the "AI" settings or run `ant auth login` in a terminal.'
+      : `${PROVIDER_NAMES[provider]} not connected. Enter an API key in the "AI" settings or set the ${env} environment variable.`,
+  );
+}
+
+/** The model selected for each task. */
+export async function getModels(): Promise<Record<AiTask, ModelId>> {
+  const chosen = (await readSettings()).models ?? {};
+  return Object.fromEntries(
+    AI_TASKS.map((t) => [t, isModelId(chosen[t]) ? chosen[t] : DEFAULT_MODEL]),
+  ) as Record<AiTask, ModelId>;
+}
+
+export async function setModels(models: Partial<Record<AiTask, string>>) {
+  for (const [task, id] of Object.entries(models)) {
+    if (!AI_TASKS.includes(task as AiTask)) throw new HttpError(400, `Unknown AI task: ${task}`);
+    if (!isModelId(id)) throw new HttpError(400, `Unknown model: ${id}`);
+  }
+  const s = await readSettings();
+  s.models = { ...s.models, ...models };
+  await writeSettings(s);
+}
+
+/**
+ * Request parameters for a task: model, provider, effort and, where the model supports it,
+ * the server-side fallback that reruns a refused request on a suitable model (Claude only).
+ */
+export async function requestParams(task: AiTask) {
+  const model = (await getModels())[task];
+  const info = modelInfo(model);
+  // Fable 5.2 is tuned to start at high effort
+  const effort = model === 'claude-fable-5-2' ? 'high' : TASK_EFFORT[task];
+  return {
+    model,
+    provider: info.provider as Provider,
+    name: info.name as string,
+    effort,
+    fallback: info.serverFallback ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {},
+  };
 }
 
 let cached: Anthropic | null = null;
 
 export async function getClient(): Promise<Anthropic> {
   if (cached) return cached;
-  const src = await credentialSource();
-  if (!src) {
-    throw new HttpError(
-      412,
-      'Claude API not connected. Enter an API key in the "AI" settings or run `ant auth login` in a terminal.',
-    );
-  }
+  if (!(await credentialSource('anthropic'))) throw notConnected('anthropic');
   const { anthropicApiKey } = await readSettings();
   // Without a key in settings, the SDK uses the environment variable or the `ant auth login` profile.
   cached = anthropicApiKey ? new Anthropic({ apiKey: anthropicApiKey }) : new Anthropic();

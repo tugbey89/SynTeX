@@ -101,3 +101,52 @@ function mergeChanges(ops: DiffOp[]): DiffOp[] {
     return acc;
   }, []);
 }
+
+export type LineOp = { op: 'eq' | 'del' | 'ins'; line: string; a?: number; b?: number };
+
+/** Line-level diff (LCS over lines); a and b are 1-based line numbers in the old and new text. */
+export function diffLines(a: string, b: string): LineOp[] {
+  const A = a.split('\n');
+  const B = b.split('\n');
+  let pre = 0;
+  while (pre < A.length && pre < B.length && A[pre] === B[pre]) pre++;
+  let suf = 0;
+  while (suf < A.length - pre && suf < B.length - pre && A[A.length - 1 - suf] === B[B.length - 1 - suf]) suf++;
+  const n = A.length - pre - suf;
+  const m = B.length - pre - suf;
+  const out: LineOp[] = [];
+  for (let i = 0; i < pre; i++) out.push({ op: 'eq', line: A[i], a: i + 1, b: i + 1 });
+  if (n * m > MAX_CELLS) {
+    for (let i = 0; i < n; i++) out.push({ op: 'del', line: A[pre + i], a: pre + i + 1 });
+    for (let j = 0; j < m; j++) out.push({ op: 'ins', line: B[pre + j], b: pre + j + 1 });
+  } else {
+    const w = m + 1;
+    const dp = new Uint32Array((n + 1) * w);
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i * w + j] = A[pre + i] === B[pre + j] ? dp[(i + 1) * w + j + 1] + 1 : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && A[pre + i] === B[pre + j]) {
+        out.push({ op: 'eq', line: A[pre + i], a: pre + i + 1, b: pre + j + 1 });
+        i++;
+        j++;
+      } else if (j >= m || (i < n && dp[(i + 1) * w + j] >= dp[i * w + j + 1])) {
+        out.push({ op: 'del', line: A[pre + i], a: pre + i + 1 });
+        i++;
+      } else {
+        out.push({ op: 'ins', line: B[pre + j], b: pre + j + 1 });
+        j++;
+      }
+    }
+  }
+  for (let k = 0; k < suf; k++) {
+    const ai = A.length - suf + k;
+    const bi = B.length - suf + k;
+    out.push({ op: 'eq', line: A[ai], a: ai + 1, b: bi + 1 });
+  }
+  return out;
+}

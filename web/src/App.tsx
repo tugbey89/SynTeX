@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { asciiFold, parseBib, type BibEntry } from '../../shared/bibtex.ts';
-import { api, type AiSource, type CompileResult, type Diagnostic, type FileEntry, type FixEdit, type ProjectInfo } from './api';
+import { api, type AiProvider, type AiSource, type CompileResult, type Diagnostic, type FileEntry, type FixEdit, type ProjectInfo } from './api';
 import { AiSettingsDialog, AssistDialog, FixDialog } from './components/AiDialogs';
 import { ConvertDialog } from './components/ConvertDialog';
 import { ConfirmDialog, PromptDialog } from './components/Dialog';
 import { DoiDialog } from './components/DoiDialog';
+import { HistoryDialog } from './components/HistoryDialog';
 import { desktop } from './desktop';
 import { Editor, applyLineEditsToText, type EditorHandle, type TextSelection } from './components/Editor';
 import { FilePreview } from './components/FilePreview';
@@ -52,7 +53,9 @@ export function App() {
   const [dialog, setDialog] = useState<ReactNode>(null);
   const [pendingInsert, setPendingInsert] = useState<{ path: string; text: string } | null>(null);
   const [split, setSplit] = useState(() => Number(localStorage.getItem('syntex.split')) || 50);
-  const [aiSource, setAiSource] = useState<AiSource | undefined>(undefined);
+  const [hideComments, setHideComments] = useState(() => localStorage.getItem('syntex.hideComments') === '1');
+  const [aiSource, setAiSource] = useState<Record<AiProvider, AiSource> | null | undefined>(undefined);
+  const aiConnected = !!aiSource && Object.values(aiSource).some(Boolean);
 
   // Edited texts live here; not state, to avoid a re-render on every keystroke.
   const buffers = useRef(new Map<string, string>());
@@ -178,6 +181,34 @@ export function App() {
     }
     await compileNow(project, main);
   }, [project, main, compileNow, saveAll]);
+
+  const toggleComments = useCallback((hide: boolean) => {
+    localStorage.setItem('syntex.hideComments', hide ? '1' : '0');
+    setHideComments(hide);
+  }, []);
+
+  /** File history: earlier versions of the open file, compared with the current text, can be restored. */
+  const openHistory = useCallback(() => {
+    if (!project || !editorPath) return;
+    const path = editorPath;
+    setDialog(
+      <HistoryDialog
+        project={project}
+        path={path}
+        current={() => buffers.current.get(path) ?? ''}
+        onRestore={async (text) => {
+          // Keep the text being replaced, then restore through the editor so Ctrl+Z undoes it.
+          await api.saveVersion(project, path, buffers.current.get(path) ?? '', 'restore');
+          editor.current?.setText(docId(path), text);
+          buffers.current.set(path, text);
+          await api.write(project, path, text);
+          markClean([path]);
+          if (main) compileNow(project, main);
+        }}
+        onClose={closeDialog}
+      />,
+    );
+  }, [project, main, editorPath, docId, closeDialog, compileNow]);
 
   const onChange = useCallback(
     (text: string) => {
@@ -551,22 +582,24 @@ export function App() {
   // --- AI -------------------------------------------------------------------
 
   useEffect(() => {
-    api.aiStatus().then((s) => setAiSource(s.source)).catch(() => setAiSource(null));
+    api.aiStatus().then((s) => setAiSource(s.providers)).catch(() => setAiSource(null));
   }, []);
 
   const openAiSettings = useCallback(() => {
     setDialog(<AiSettingsDialog onChanged={setAiSource} onClose={closeDialog} />);
   }, [closeDialog]);
 
-  const aiFix = () => {
+  /** Without an argument fixes all errors; with a diagnostic, only that error or warning. */
+  const aiFix = (only?: Diagnostic) => {
     if (!project || !result) return;
     const textFiles = new Set(files.filter((f) => f.type === 'text').map((f) => f.path));
     const errors = result.diagnostics.filter((d) => d.severity === 'error');
-    const target = errors.find((d) => d.file && textFiles.has(d.file))?.file ?? main;
+    const picked = only ? [only] : errors;
+    const target = (only ? (only.file && textFiles.has(only.file) ? only.file : null) : errors.find((d) => d.file && textFiles.has(d.file))?.file) ?? main;
     if (!target) return;
     const content = buffers.current.get(target);
     if (content === undefined) return;
-    const diagnostics = errors.filter((d) => !d.file || d.file === target);
+    const diagnostics = only ? picked : errors.filter((d) => !d.file || d.file === target);
     setDialog(
       <FixDialog
         request={{ path: target, content, diagnostics: diagnostics.length ? diagnostics : errors, log: result.output }}
@@ -743,11 +776,11 @@ export function App() {
         </button>
         <span className="spacer" />
         <button
-          className={`ai-status ${aiSource ? 'on' : 'off'}`}
+          className={`ai-status ${aiConnected ? 'on' : 'off'}`}
           onClick={openAiSettings}
-          title={aiSource ? 'Claude API connected' : 'Claude API not connected: click to set up'}
+          title={aiConnected ? 'AI connected' : 'AI not connected: click to set up'}
         >
-          AI {aiSource ? '●' : '○'}
+          AI {aiConnected ? '●' : '○'}
         </button>
         {tectonic === null && <span className="warn">Tectonic isn't installed, so compiling won't work</span>}
         {tectonic && <span className="muted">{tectonic}</span>}
@@ -783,6 +816,20 @@ export function App() {
           <section className="editor-pane">
             <div className="pane-title">
               <span className="grow">{selected ?? 'No file selected'}</span>
+              {editorPath && !previewing && (
+                <>
+                  <button
+                    className={`sync-btn ${hideComments ? 'on' : ''}`}
+                    onClick={() => toggleComments(!hideComments)}
+                    title={hideComments ? 'Comments are hidden; show them' : 'Hide comment lines and end-of-line comments (the text is unchanged). Ctrl+/ comments or uncomments lines.'}
+                  >
+                    {hideComments ? '% Show comments' : '% Hide comments'}
+                  </button>
+                  <button className="sync-btn" onClick={openHistory} title="Earlier versions of this file">
+                    History
+                  </button>
+                </>
+              )}
               {editorPath?.endsWith('.tex') && !previewing && pdfUrl && (
                 <button className="sync-btn" onClick={syncToPdf} title="Show the cursor's line in the PDF (Alt+Enter)">
                   Show in PDF →
@@ -808,6 +855,8 @@ export function App() {
                 getCompletionData={getCompletionData}
                 onAssist={assist}
                 onSyncToPdf={syncToPdf}
+                hideComments={hideComments}
+                onShowComments={() => toggleComments(false)}
               />
             </div>
             <LogPanel result={result} compiling={compiling} onJump={jumpTo} onAiFix={aiFix} />

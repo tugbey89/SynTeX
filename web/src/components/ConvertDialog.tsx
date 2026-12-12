@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { api, type AiReview, type CheckLevel, type ConvertOptions, type ConvertPreview, type Journal } from '../api';
 import { Dialog, useAsyncAction } from './Dialog';
 
@@ -21,10 +21,23 @@ const SEVERITY: Record<AiReview['items'][number]['severity'], string> = {
 
 const ICON: Record<CheckLevel, string> = { error: '✖', warning: '⚠', info: 'ℹ', ok: '✓' };
 
+const PUBLISHER_NAMES: Record<string, string> = {
+  APS: 'American Physical Society',
+  AIP: 'AIP Publishing',
+  ACS: 'American Chemical Society',
+  RSC: 'Royal Society of Chemistry',
+  Elsevier: 'Elsevier',
+  article: 'General',
+};
+
 export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProject, onOpenAiSettings, onClose }: Props) {
   const [journals, setJournals] = useState<Journal[]>([]);
   const [journal, setJournal] = useState(() => localStorage.getItem('syntex.journal') ?? 'prb');
-  const [options, setOptions] = useState<ConvertOptions>({ removeHeadings: true });
+  const [options, setOptions] = useState<ConvertOptions>(() => ({
+    removeHeadings: true,
+    timesFont: localStorage.getItem('syntex.timesFont') === '1',
+    journalLook: localStorage.getItem('syntex.journalLook') === '1',
+  }));
   const [preview, setPreview] = useState<ConvertPreview | null>(null);
   const [overwrite, setOverwrite] = useState(false);
   const [done, setDone] = useState<string | null>(null);
@@ -47,6 +60,8 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
   const effectiveOptions: ConvertOptions = {
     tocImage: current?.options.includes('tocImage') ? options.tocImage : undefined,
     removeHeadings: current?.options.includes('removeHeadings') ? options.removeHeadings : undefined,
+    timesFont: options.timesFont || undefined,
+    journalLook: (current?.options.includes('journalLook') && options.journalLook) || undefined,
   };
   const optKey = JSON.stringify(effectiveOptions);
 
@@ -101,20 +116,23 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
     >
       <div className="convert">
         <div className="journal-list">
-          {journals.map((j) => (
-            <button key={j.id} className={`journal ${j.id === journal ? 'active' : ''}`} onClick={() => setJournal(j.id)}>
-              <b>{j.name}</b>
-              <span>
-                {j.publisher} · {j.articleType}
-              </span>
-            </button>
+          {journals.map((j, i) => (
+            <Fragment key={j.id}>
+              {j.publisher !== journals[i - 1]?.publisher && (
+                <div className="journal-group">{PUBLISHER_NAMES[j.publisher] ?? j.publisher}</div>
+              )}
+              <button className={`journal ${j.id === journal ? 'active' : ''}`} onClick={() => setJournal(j.id)}>
+                <b>{j.name}</b>
+                <span>{j.articleType}</span>
+              </button>
+            </Fragment>
           ))}
         </div>
 
         <div className="convert-main">
           {current?.options.includes('tocImage') && (
             <label className="field inline">
-              <span>TOC graphic</span>
+              <span>{current.publisher === 'Elsevier' ? 'Graphical abstract' : 'TOC graphic'}</span>
               <select
                 value={options.tocImage ?? ''}
                 onChange={(e) => setOptions((o) => ({ ...o, tocImage: e.target.value || undefined }))}
@@ -133,9 +151,37 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
                 checked={!!options.removeHeadings}
                 onChange={(e) => setOptions((o) => ({ ...o, removeHeadings: e.target.checked }))}
               />
-              Remove section headings (Nano Letters doesn't use subheadings; headings are kept as comments)
+              Remove section headings ({current.name} doesn't use subheadings; headings are kept as comments)
             </label>
           )}
+
+          {current?.options.includes('journalLook') && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={!!options.journalLook}
+                onChange={(e) => {
+                  localStorage.setItem('syntex.journalLook', e.target.checked ? '1' : '0');
+                  setOptions((o) => ({ ...o, journalLook: e.target.checked }));
+                }}
+              />
+              Journal look: preview styled after the published {current.name} page (two columns, fonts, masthead colours,
+              running heads). Written to a separate "-look" project; not for submission.
+            </label>
+          )}
+
+          <label className="check">
+            <input
+              type="checkbox"
+              disabled={!!effectiveOptions.journalLook}
+              checked={!!options.timesFont || !!effectiveOptions.journalLook}
+              onChange={(e) => {
+                localStorage.setItem('syntex.timesFont', e.target.checked ? '1' : '0');
+                setOptions((o) => ({ ...o, timesFont: e.target.checked }));
+              }}
+            />
+            Times-like font (TeX Gyre Termes text, newtx math) instead of LaTeX's default Latin Modern
+          </label>
 
           {analyse.busy && !preview && <p className="muted">Analyzing the draft…</p>}
           {analyse.error && <p className="form-error">{analyse.error}</p>}
@@ -177,19 +223,19 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
               <h4>
                 AI content review{' '}
                 <button className="ai-review-btn" onClick={runReview} disabled={review.busy}>
-                  {review.busy ? 'Claude is reading the paper…' : aiReview?.journal === journal ? '✨ Review again' : '✨ Review with AI'}
+                  {review.busy ? 'AI is reading the paper…' : aiReview?.journal === journal ? '✨ Review again' : '✨ Review with AI'}
                 </button>
               </h4>
               {!aiReview && !review.busy && !review.error && (
                 <p className="hint">
-                  Have Claude check whether the abstract, introduction and claims meet {current?.name}'s expectations. This sends
-                  the whole paper to Anthropic and can take a minute or two.
+                  Have AI check whether the abstract, introduction and claims meet {current?.name}'s expectations. This sends
+                  the whole paper to the provider of the review model chosen in the AI settings and can take a minute or two.
                 </p>
               )}
               {review.error && (
                 <p className="form-error">
                   {review.error}{' '}
-                  {/not connected|Invalid API key/.test(review.error) && (
+                  {/not connected|Invalid API key|doesn't know this model/.test(review.error) && (
                     <button className="link" onClick={onOpenAiSettings}>
                       Open AI settings
                     </button>

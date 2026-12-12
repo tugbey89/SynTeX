@@ -5,7 +5,8 @@ interface Props {
   result: CompileResult | null;
   compiling: boolean;
   onJump: (d: Diagnostic) => void;
-  onAiFix?: () => void;
+  /** Without an argument: all errors; with one: only that error or warning */
+  onAiFix?: (d?: Diagnostic) => void;
 }
 
 export function LogPanel({ result, compiling, onJump, onAiFix }: Props) {
@@ -29,8 +30,8 @@ export function LogPanel({ result, compiling, onJump, onAiFix }: Props) {
         <span>{summary}</span>
         <span className="spacer" />
         {!compiling && errors.length > 0 && onAiFix && (
-          <button className="ai-fix" onClick={onAiFix} title="Fix the error with Claude">
-            ✨ Fix with AI
+          <button className="ai-fix" onClick={() => onAiFix()} title="Fix all errors with AI">
+            ✨ Fix errors with AI
           </button>
         )}
         {result?.output && (
@@ -54,6 +55,18 @@ export function LogPanel({ result, compiling, onJump, onAiFix }: Props) {
                   </span>
                 )}
                 <span className="msg">{d.message}</span>
+                {onAiFix && !compiling && (
+                  <button
+                    className="row-ai-fix"
+                    title={d.severity === 'error' ? 'Fix this error with AI' : 'Fix this warning with AI'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAiFix(d);
+                    }}
+                  >
+                    ✨ Fix
+                  </button>
+                )}
               </li>
             ))}
           </ul>

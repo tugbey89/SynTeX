@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { diffWords } from '../../../shared/diff.ts';
-import { api, type AiSource, type Diagnostic, type FixEdit, type RewriteAction } from '../api';
+import { api, type AiProvider, type AiSource, type AiStatus, type AiTask, type Diagnostic, type FixEdit, type RewriteAction } from '../api';
 import { Dialog, useAsyncAction } from './Dialog';
 import type { TextSelection } from './Editor';
 
@@ -22,13 +22,13 @@ export function DiffView({ before, after }: { before: string; after: string }) {
   );
 }
 
-const NO_CREDENTIALS = 'Claude API not connected';
+const NEEDS_SETTINGS = /API not connected|Invalid API key|doesn't know this model/;
 
 function AiError({ message, onOpenSettings }: { message: string; onOpenSettings: () => void }) {
   return (
     <div className="form-error">
       {message}
-      {(message.startsWith(NO_CREDENTIALS) || message.startsWith('Invalid API key')) && (
+      {NEEDS_SETTINGS.test(message) && (
         <>
           {' '}
           <button className="link" onClick={onOpenSettings}>
@@ -40,82 +40,185 @@ function AiError({ message, onOpenSettings }: { message: string; onOpenSettings:
   );
 }
 
-// --- Ayarlar ---------------------------------------------------------------
+// --- Settings ---------------------------------------------------------------
 
-const SOURCE_TEXT: Record<Exclude<AiSource, null>, string> = {
-  settings: 'Using the API key saved in SynTeX settings.',
-  env: 'Using the ANTHROPIC_API_KEY environment variable.',
-  profile: 'Using the session created with `ant auth login`.',
-};
+type Sources = Record<AiProvider, AiSource>;
 
-export function AiSettingsDialog({ onChanged, onClose }: { onChanged: (s: AiSource) => void; onClose: () => void }) {
-  const [source, setSource] = useState<AiSource | undefined>(undefined);
-  const [model, setModel] = useState('');
+const PROVIDERS: {
+  id: AiProvider;
+  name: string;
+  company: string;
+  placeholder: string;
+  env: string;
+  hint: ReactNode;
+}[] = [
+  {
+    id: 'anthropic',
+    name: 'Claude',
+    company: 'Anthropic',
+    placeholder: 'sk-ant-…',
+    env: 'ANTHROPIC_API_KEY',
+    hint: (
+      <>
+        Easiest: run <code>ant auth login</code> in a terminal and sign in with your Claude Console account; no key needed.
+      </>
+    ),
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI',
+    company: 'OpenAI',
+    placeholder: 'sk-…',
+    env: 'OPENAI_API_KEY',
+    hint: <>Create a key at platform.openai.com → API keys.</>,
+  },
+  {
+    id: 'gemini',
+    name: 'Gemini',
+    company: 'Google',
+    placeholder: 'AIza…',
+    env: 'GEMINI_API_KEY',
+    hint: <>Create a key in Google AI Studio → Get API key.</>,
+  },
+];
+
+function sourceText(p: (typeof PROVIDERS)[number], src: Exclude<AiSource, null>) {
+  if (src === 'settings') return 'Using the key saved in SynTeX settings.';
+  if (src === 'profile') return 'Using the session created with `ant auth login`.';
+  return `Using the ${p.env} environment variable.`;
+}
+
+function ProviderKey({
+  p,
+  source,
+  onSaved,
+}: {
+  p: (typeof PROVIDERS)[number];
+  source: AiSource | undefined;
+  onSaved: (s: Sources) => void;
+}) {
   const [key, setKey] = useState('');
   const { busy, error, run } = useAsyncAction();
-
-  useEffect(() => {
-    api.aiStatus().then((s) => {
-      setSource(s.source);
-      setModel(s.model);
-    });
-  }, []);
-
   const save = (k: string | null) =>
     run(async () => {
-      const r = await api.aiSetKey(k);
-      setSource(r.source);
+      const r = await api.aiSetKey(p.id, k);
       setKey('');
-      onChanged(r.source);
+      onSaved(r.providers);
     });
-
   return (
-    <Dialog
-      title="AI settings (Claude API)"
-      onClose={onClose}
-      footer={
-        <>
-          {source === 'settings' && (
-            <button className="danger-text" disabled={busy} onClick={() => save(null)}>
-              Delete saved key
-            </button>
-          )}
-          <span className="spacer" />
-          <button onClick={onClose}>Close</button>
-          <button className="primary" disabled={busy || !key.trim()} onClick={() => save(key)}>
-            Save
-          </button>
-        </>
-      }
-    >
-      <p className={source ? 'ok-text' : 'muted'}>
-        {source === undefined ? 'Checking…' : source ? `✓ ${SOURCE_TEXT[source]}` : 'Not connected yet.'}
-        {model && <span className="muted"> Model: {model}</span>}
-      </p>
+    <section className="provider-key">
+      <h4 className="settings-h">
+        {p.name} <span className="muted">({p.company})</span>{' '}
+        <span className={source ? 'ok-text' : 'muted'}>
+          {source === undefined ? '' : source ? `✓ ${sourceText(p, source)}` : '· not connected'}
+        </span>
+      </h4>
       <p className="hint">
-        Easiest: run <code>ant auth login</code> in a terminal and sign in with your Claude Console account in the browser; no
-        key needed. Or set the <code>ANTHROPIC_API_KEY</code> environment variable, or paste a key below.
+        {p.hint} Or set the <code>{p.env}</code> environment variable, or paste a key here.
       </p>
-      <label className="field">
-        <span>API key</span>
+      <div className="key-row">
         <input
           type="password"
           autoComplete="off"
-          placeholder="sk-ant-…"
+          aria-label={`${p.name} API key`}
+          placeholder={p.placeholder}
           value={key}
           onChange={(e) => setKey(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && key.trim() && save(key)}
         />
-      </label>
-      <p className="hint">
-        The key is stored only on this computer, in <code>~/.config/syntex/settings.json</code> (readable only by you), and is
-        never sent back to the browser. AI requests send the selected text and paper content to Anthropic; usage is billed to
-        your API account.
-      </p>
+        <button className="primary" disabled={busy || !key.trim()} onClick={() => save(key)}>
+          Save
+        </button>
+        {source === 'settings' && (
+          <button className="danger-text" disabled={busy} onClick={() => save(null)}>
+            Delete
+          </button>
+        )}
+      </div>
       {error && <p className="form-error">{error}</p>}
+    </section>
+  );
+}
+
+export function AiSettingsDialog({ onChanged, onClose }: { onChanged: (s: Sources) => void; onClose: () => void }) {
+  const [status, setStatus] = useState<AiStatus | null>(null);
+  const models = useAsyncAction();
+
+  useEffect(() => {
+    api.aiStatus().then(setStatus);
+  }, []);
+
+  const chooseModel = (task: AiTask, id: string) =>
+    models.run(async () => {
+      const r = await api.aiSetModels({ [task]: id });
+      setStatus((s) => (s ? { ...s, models: r.models as AiStatus['models'] } : s));
+    });
+
+  const saved = (providers: Sources) => {
+    setStatus((s) => (s ? { ...s, providers } : s));
+    onChanged(providers);
+  };
+
+  return (
+    <Dialog title="AI settings" onClose={onClose} footer={<button onClick={onClose}>Close</button>}>
+      <p className="hint">
+        Connect one or more providers, then choose a model for each task. Keys are stored only on this computer, in{' '}
+        <code>~/.config/syntex/settings.json</code> (readable only by you), and are never sent back to the browser. AI
+        requests send the selected text or paper content to the provider of the chosen model; usage is billed to your API
+        account there.
+      </p>
+      {PROVIDERS.map((p) => (
+        <ProviderKey key={p.id} p={p} source={status ? status.providers[p.id] : undefined} onSaved={saved} />
+      ))}
+
+      {status && (
+        <>
+          <h4 className="settings-h">Models</h4>
+          <p className="hint">Choose a model for each task. Prices are per million tokens (input / output).</p>
+          <div className="model-grid">
+            {TASKS.map((t) => {
+              const current = status.catalog.find((m) => m.id === status.models[t.id]);
+              const connected = current ? !!status.providers[current.provider] : true;
+              return (
+                <label key={t.id} className="field">
+                  <span>
+                    {t.label} <span className="muted">— {t.hint}</span>
+                  </span>
+                  <select value={status.models[t.id]} disabled={models.busy} onChange={(e) => chooseModel(t.id, e.target.value)}>
+                    {PROVIDERS.map((p) => (
+                      <optgroup key={p.id} label={`${p.name}${status.providers[p.id] ? '' : ' (not connected)'}`}>
+                        {status.catalog
+                          .filter((m) => m.provider === p.id)
+                          .map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name} ({m.price}){m.id === status.defaultModel ? ' · default' : ''}
+                            </option>
+                          ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                  {current && <span className="model-note">{current.note}</span>}
+                  {!connected && current && (
+                    <span className="form-error">
+                      {PROVIDERS.find((p) => p.id === current.provider)?.name} isn't connected; add its API key above.
+                    </span>
+                  )}
+                </label>
+              );
+            })}
+          </div>
+          {models.error && <p className="form-error">{models.error}</p>}
+        </>
+      )}
     </Dialog>
   );
 }
+
+const TASKS: { id: AiTask; label: string; hint: string }[] = [
+  { id: 'fix', label: 'Fixing errors and warnings', hint: 'reads the file and the compiler log' },
+  { id: 'rewrite', label: 'Writing assistant', hint: 'polish, grammar, shorten, translate' },
+  { id: 'review', label: 'Journal review', hint: 'reads the whole paper' },
+];
 
 // --- Compile error fix --------------------------------------------------------------
 
@@ -150,11 +253,12 @@ export function FixDialog({ request, onApply, onOpenSettings, onClose }: FixProp
     else setApplyError('The file changed in the meantime, so the fix couldn\'t be applied. Compile again and retry.');
   };
 
-  const errors = request.diagnostics.filter((d) => d.severity === 'error');
+  const problems = request.diagnostics;
+  const onlyWarnings = problems.every((d) => d.severity === 'warning');
 
   return (
     <Dialog
-      title="Fix compile error with AI"
+      title={onlyWarnings ? 'Fix warning with AI' : 'Fix compile error with AI'}
       onClose={onClose}
       wide
       footer={
@@ -173,8 +277,8 @@ export function FixDialog({ request, onApply, onOpenSettings, onClose }: FixProp
       }
     >
       <ul className="fix-errors">
-        {errors.slice(0, 5).map((d, i) => (
-          <li key={i}>
+        {problems.slice(0, 5).map((d, i) => (
+          <li key={i} className={d.severity}>
             <span className="loc">
               {d.file ?? request.path}
               {d.line != null && `:${d.line}`}
@@ -183,7 +287,7 @@ export function FixDialog({ request, onApply, onOpenSettings, onClose }: FixProp
           </li>
         ))}
       </ul>
-      {busy && <p className="muted ai-busy">Claude is looking at the error…</p>}
+      {busy && <p className="muted ai-busy">{onlyWarnings ? 'AI is looking at the warning…' : 'AI is looking at the error…'}</p>}
       {error && <AiError message={error} onOpenSettings={onOpenSettings} />}
       {result && (
         <>
@@ -306,7 +410,7 @@ export function AssistDialog({ selection, onReplace, onOpenSettings, onClose }: 
 
       {!action && <pre className="diff original">{selection.text}</pre>}
       {action && !final && (
-        <pre className="diff streaming">{streamed || <span className="muted">Claude is thinking…</span>}</pre>
+        <pre className="diff streaming">{streamed || <span className="muted">AI is thinking…</span>}</pre>
       )}
       {final && (
         <>

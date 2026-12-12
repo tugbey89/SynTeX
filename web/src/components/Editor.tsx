@@ -1,12 +1,13 @@
 import { useEffect, useImperativeHandle, useRef, type Ref } from 'react';
 import { basicSetup } from 'codemirror';
-import { EditorState, StateEffect, StateField } from '@codemirror/state';
+import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
 import { StreamLanguage } from '@codemirror/language';
 import { stex } from '@codemirror/legacy-modes/mode/stex';
 import { lintGutter, setDiagnostics, type Diagnostic as CmDiagnostic } from '@codemirror/lint';
 import type { Diagnostic } from '../api';
+import { commentHighlight, hideComments } from '../lib/comments';
 import { latexCompletionSource, type CompletionData } from '../lib/completions';
 
 export interface EditorHandle {
@@ -69,6 +70,10 @@ interface Props {
   onAssist?: () => void;
   /** Alt+Enter: show the cursor position in the PDF */
   onSyncToPdf?: () => void;
+  /** Collapse comment lines and end-of-line comments (the text itself is unchanged) */
+  hideComments?: boolean;
+  /** Clicking a hidden-comment marker */
+  onShowComments?: () => void;
 }
 
 const texLanguage = StreamLanguage.define(stex);
@@ -96,7 +101,7 @@ const theme = EditorView.theme({
   '.cm-tooltip-autocomplete ul li[aria-selected]': { background: '#2f5fd0' },
 });
 
-export function Editor({ ref, docId, content, diagnostics, reveal, onChange, getCompletionData, onAssist, onSyncToPdf }: Props) {
+export function Editor({ ref, docId, content, diagnostics, reveal, onChange, getCompletionData, onAssist, onSyncToPdf, hideComments: hide = false, onShowComments }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   // Each document's own state (undo history, cursor) is kept when switching files.
@@ -113,6 +118,13 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
   // The source function must be created once: CodeMirror matches results by the source's identity,
   // and a new function on every query makes results count as stale and get dropped.
   const completionSource = useRef(latexCompletionSource(() => dataRef.current())).current;
+  const showRef = useRef(onShowComments);
+  showRef.current = onShowComments;
+  // One compartment and extension for all documents; switching files re-applies the current setting.
+  const commentsSlot = useRef(new Compartment()).current;
+  const hiddenComments = useRef(hideComments(() => showRef.current?.())).current;
+  const hideRef = useRef(hide);
+  hideRef.current = hide;
 
   useEffect(() => {
     const v = new EditorView({ parent: host.current! });
@@ -264,6 +276,8 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
               },
             ]),
             texLanguage,
+            commentHighlight,
+            commentsSlot.of(hideRef.current ? hiddenComments : []),
             EditorState.languageData.of(() => [{ autocomplete: completionSource }]),
             EditorView.lineWrapping,
             lintGutter(),
@@ -282,6 +296,12 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
       v.focus();
     }
   }, [docId, content]);
+
+  useEffect(() => {
+    const v = view.current;
+    if (!v || current.current !== docId) return;
+    v.dispatch({ effects: commentsSlot.reconfigure(hide ? hiddenComments : []) });
+  }, [hide, docId, content, commentsSlot, hiddenComments]);
 
   useEffect(() => {
     const v = view.current;
