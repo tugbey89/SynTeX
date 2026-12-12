@@ -114,7 +114,7 @@ select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid 
 .log-body .badge { font-size: 11px; font-weight: 600; border-radius: 4px; padding: 0 6px; }
 .log-body li.error .badge { background: #ffebe9; color: var(--fail); }
 .log-body li.warning .badge { background: #fff8c5; color: var(--warn); }
-.log-body .loc { font-family: ui-monospace, monospace; color: var(--muted); font-size: 12px; }
+.log-body .loc { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; color: var(--muted); font-size: 12px; }
 .log-body .raw { margin: 0; padding: 8px 12px; font-size: 12px; white-space: pre-wrap; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border); }
 .dot.ok { background: var(--ok); }
@@ -169,7 +169,7 @@ button.danger { background: var(--fail); color: #fff; border-color: var(--fail);
 .hint { margin: 0; font-size: 12px; color: var(--muted); }
 .form-error { margin: 0; color: var(--fail); font-size: 13px; }
 .notice { padding: 8px 10px; background: #fff8c5; border: 1px solid #eedc82; border-radius: 6px; font-size: 13px; }
-code { font-family: ui-monospace, monospace; font-size: 12px; background: var(--bg); padding: 0 3px; border-radius: 3px; }
+code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 12px; background: var(--bg); padding: 0 3px; border-radius: 3px; }
 
 /* --- Step 3: journal conversion --- */
 .dialog.wide:has(.convert) { width: min(900px, 96vw); }
@@ -209,18 +209,18 @@ code { font-family: ui-monospace, monospace; font-size: 12px; background: var(--
 .ai-status.on { color: var(--ok); border-color: #b7e0c2; }
 .ai-status.off { color: var(--muted); }
 .ai-fix { font-size: 12px; padding: 2px 10px; margin-right: 8px; border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
-.diff { white-space: pre-wrap; word-break: break-word; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12.5px;
+.diff { white-space: pre-wrap; word-break: break-word; font-family: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 12.5px;
   line-height: 1.6; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; margin: 8px 0;
   max-height: 46vh; overflow: auto; }
 .diff .del { background: #ffebe9; color: #a40e26; text-decoration: line-through; }
 .diff .ins { background: #dafbe1; color: #116329; }
 .diff.streaming { color: #333; }
 .hunk { margin-top: 10px; }
-.hunk-head { font-size: 12px; color: var(--muted); font-family: ui-monospace, monospace; }
+.hunk-head { font-size: 12px; color: var(--muted); font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; }
 .hunk .diff { margin-top: 4px; }
 .fix-errors { list-style: none; padding: 0; margin: 0 0 8px; font-size: 13px; }
 .fix-errors li { padding: 3px 0; color: var(--fail); }
-.fix-errors .loc { font-family: ui-monospace, monospace; color: var(--muted); }
+.fix-errors .loc { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; color: var(--muted); }
 .ai-explanation { background: var(--accent-soft); border-radius: 6px; padding: 8px 12px; margin: 8px 0; font-size: 13.5px; }
 .ai-busy::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%;
   border: 2px solid var(--accent); border-right-color: transparent; animation: spin 0.8s linear infinite; vertical-align: -1px; }

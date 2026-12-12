@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parseBib, type BibEntry } from '../../../shared/bibtex.ts';
-import { HttpError, PROJECTS_DIR, isValidProjectName, safeJoin } from '../paths.ts';
+import { HttpError, PROJECTS_DIR, isInside, isValidProjectName, safeJoin } from '../paths.ts';
 import { JOURNALS, introWordCount, sectionHeadings, type Check, type ConvertOptions, type JournalProfile } from './journals.ts';
 import { maskComments, wordStats } from './latex.ts';
 import { parseDraft, type Draft } from './parse.ts';
@@ -172,7 +172,7 @@ export async function convertProject(
   await cp(dir, target, {
     recursive: true,
     // Build output and git history (possible in folders opened from elsewhere) aren't copied.
-    filter: (src) => !src.startsWith(join(dir, '.syntex')) && !src.startsWith(join(dir, '.git')),
+    filter: (src) => !isInside(src, join(dir, '.syntex')) && !isInside(src, join(dir, '.git')),
   });
   // The main file is rewritten under the same name; other files (figures, .bib, \inputs) are already copied.
   const mainOut = safeJoin(target, mainFile);

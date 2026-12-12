@@ -15,7 +15,8 @@
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web && npm run typecheck -w desktop",
     "test": "npm run test -w server",
     "desktop": "npm run build -w web && npm start -w desktop",
-    "dist:linux": "npm run build -w web && npm run dist -w desktop",
+    "dist:linux": "npm run build -w web && npm run dist -w desktop -- --linux",
+    "dist:win": "npm run build -w web && npm run dist -w desktop -- --win",
     "desktop:install-launcher": "sh desktop/scripts/install-linux-launcher.sh"
   },
   "devDependencies": {

@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, stat } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import path, { basename, isAbsolute, join, resolve, sep } from 'node:path';
 import { BUILD_SUBDIR, ROOT } from './paths.ts';
 
 export type Severity = 'error' | 'warning';
@@ -21,12 +21,14 @@ export interface CompileResult {
   output: string;
 }
 
-/** Looks for Tectonic in order: the TECTONIC environment variable, ./bin/tectonic, PATH. */
+const EXE = process.platform === 'win32' ? 'tectonic.exe' : 'tectonic';
+
+/** Looks for Tectonic in order: the TECTONIC environment variable, ./bin/tectonic(.exe), PATH. */
 export function findTectonic(): string | null {
-  const candidates = [process.env.TECTONIC, resolve(ROOT, 'bin', 'tectonic'), 'tectonic'];
+  const candidates = [process.env.TECTONIC, resolve(ROOT, 'bin', EXE), 'tectonic'];
   for (const c of candidates) {
     if (!c) continue;
-    if (c.includes('/') && !existsSync(c)) continue;
+    if ((isAbsolute(c) || c.includes('/') || c.includes(sep)) && !existsSync(c)) continue;
     const r = spawnSync(c, ['--version'], { encoding: 'utf8' });
     if (r.status === 0) return c;
   }
@@ -77,7 +79,8 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
     let text = '';
     child.stdout.on('data', (d) => (text += d));
     child.stderr.on('data', (d) => (text += d));
-    child.on('close', (code) => res({ code, text }));
+    // Windows builds of Tectonic end lines with \r\n.
+    child.on('close', (code) => res({ code, text: text.replace(/\r\n/g, '\n') }));
     child.on('error', (err) => res({ code: -1, text: String(err) }));
   });
 
@@ -88,9 +91,10 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
   const diagnostics = parseTectonicOutput(output.text);
   if (output.code !== 0 && !diagnostics.some((d) => d.severity === 'error')) {
     // If Tectonic didn't print the error, look at the TeX log file.
-    const log = existsSync(logPath) ? await readFile(logPath, 'utf8') : '';
+    const log = existsSync(logPath) ? (await readFile(logPath, 'utf8')).replace(/\r\n/g, '\n') : '';
     diagnostics.push(...parseTexLog(log, mainFile));
   }
+  for (const d of diagnostics) if (d.file) d.file = projectRelative(projectPath, d.file);
 
   return {
     ok: output.code === 0,
@@ -99,6 +103,20 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
     diagnostics: dedupe(diagnostics),
     output: output.text,
   };
+}
+
+/**
+ * Turns a file name from compiler output into a project-relative "/" path, so the editor can
+ * open it: "./sections\\intro.tex" → "sections/intro.tex", and absolute paths inside the
+ * project (as Windows builds may print them) lose the project prefix.
+ */
+export function projectRelative(projectPath: string, file: string, p: typeof path = path): string {
+  let f = file.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (p.isAbsolute(file)) {
+    const rel = p.relative(projectPath, file).split(p.sep).join('/');
+    if (!rel.startsWith('..') && !p.isAbsolute(rel)) f = rel;
+  }
+  return f;
 }
 
 /** Parses lines like "error: main.tex:12: Undefined control sequence". */

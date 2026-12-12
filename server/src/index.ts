@@ -15,9 +15,11 @@ import {
   HttpError,
   PROJECTS_DIR,
   WEB_DIST,
-  isValidProjectName,
+  checkNewPath,
+  isPortableProjectName,
   projectDir,
   safeJoin,
+  samePath,
 } from './paths.ts';
 import { linkFolder, listProjects, unlinkProject } from './links.ts';
 import { forwardSearch, inverseSearch, loadSynctex } from './synctex.ts';
@@ -112,13 +114,14 @@ async function writeConfig(dir: string, cfg: ProjectConfig) {
 
 function requirePath(path: string | undefined): string {
   if (!path || !path.trim()) throw new HttpError(400, 'path is required');
-  return path.trim();
+  // Paths in the API use "/"; on Windows also accept "\" typed by the user.
+  return process.platform === 'win32' ? path.trim().replace(/\\/g, '/') : path.trim();
 }
 
 type P = { Params: { project: string } };
 type PF = P & { Querystring: { path?: string } };
 
-// --- Genel ---------------------------------------------------------------
+// --- General -------------------------------------------------------------
 
 app.get('/api/status', async () => {
   const bin = findTectonic();
@@ -149,8 +152,11 @@ app.delete<P>('/api/projects/:project/link', async (req) => {
 
 app.post<{ Body: { name?: string; template?: string } }>('/api/projects', async (req) => {
   const name = (req.body?.name ?? '').trim();
-  if (!isValidProjectName(name)) {
-    throw new HttpError(400, 'Project names must start with a letter or digit and may only contain letters, digits, spaces, . _ -');
+  if (!isPortableProjectName(name)) {
+    throw new HttpError(
+      400,
+      'Project names must start with a letter or digit, may only contain letters, digits, spaces, . _ - and can\'t end with a dot or a space',
+    );
   }
   const dir = resolve(PROJECTS_DIR, name);
   if (existsSync(dir)) throw new HttpError(409, `A project named "${name}" already exists`);
@@ -188,7 +194,7 @@ app.put<P & { Body: ProjectConfig }>('/api/projects/:project/config', async (req
   return cfg;
 });
 
-// --- Dosyalar ------------------------------------------------------------
+// --- Files ---------------------------------------------------------------
 
 app.get<PF>('/api/projects/:project/file', async (req, reply) => {
   const dir = projectDir(req.params.project);
@@ -203,8 +209,10 @@ app.get<PF>('/api/projects/:project/file', async (req, reply) => {
 app.put<PF & { Body: { content: string; create?: boolean } }>('/api/projects/:project/file', async (req) => {
   const dir = projectDir(req.params.project);
   if (typeof req.body?.content !== 'string') throw new HttpError(400, 'content is required');
-  const full = safeJoin(dir, requirePath(req.query.path));
+  const rel = requirePath(req.query.path);
+  const full = safeJoin(dir, rel);
   if (req.body.create && existsSync(full)) throw new HttpError(409, 'A file with this name already exists');
+  if (!existsSync(full)) checkNewPath(rel);
   await mkdir(dirname(full), { recursive: true });
   await writeFile(full, req.body.content, 'utf8');
   return { ok: true };
@@ -213,7 +221,9 @@ app.put<PF & { Body: { content: string; create?: boolean } }>('/api/projects/:pr
 app.post<PF & { Body: Buffer }>('/api/projects/:project/upload', async (req) => {
   const dir = projectDir(req.params.project);
   if (!Buffer.isBuffer(req.body)) throw new HttpError(400, 'File content is required');
-  const full = safeJoin(dir, requirePath(req.query.path));
+  const rel = requirePath(req.query.path);
+  const full = safeJoin(dir, rel);
+  if (!existsSync(full)) checkNewPath(rel);
   await mkdir(dirname(full), { recursive: true });
   await writeFile(full, req.body);
   return { ok: true, size: req.body.length };
@@ -222,9 +232,12 @@ app.post<PF & { Body: Buffer }>('/api/projects/:project/upload', async (req) => 
 app.post<P & { Body: { from?: string; to?: string } }>('/api/projects/:project/rename', async (req) => {
   const dir = projectDir(req.params.project);
   const from = safeJoin(dir, requirePath(req.body?.from));
-  const to = safeJoin(dir, requirePath(req.body?.to));
+  const toRel = requirePath(req.body?.to);
+  const to = safeJoin(dir, toRel);
   if (!existsSync(from)) throw new HttpError(404, 'File not found');
-  if (existsSync(to)) throw new HttpError(409, 'A file with that name already exists at the target');
+  checkNewPath(toRel);
+  // On Windows "Fig.PNG" → "fig.png" is the same file, so it exists already; allow that rename.
+  if (existsSync(to) && !samePath(from, to)) throw new HttpError(409, 'A file with that name already exists at the target');
   await mkdir(dirname(to), { recursive: true });
   await rename(from, to);
   const cfg = await readConfig(dir);
@@ -241,9 +254,9 @@ app.delete<PF>('/api/projects/:project/file', async (req) => {
   const trash = join(dir, '.syntex', 'trash');
   await mkdir(trash, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const target = join(trash, `${stamp}_${rel.replace(/\//g, '__')}`);
+  const target = join(trash, `${stamp}_${rel.replace(/[\\/]/g, '__')}`);
   await rename(full, target);
-  return { ok: true, trashedAs: relative(dir, target) };
+  return { ok: true, trashedAs: relative(dir, target).split(sep).join('/') };
 });
 
 // --- Journal conversion ---------------------------------------------------

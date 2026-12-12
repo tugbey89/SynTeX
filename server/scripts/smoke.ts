@@ -1,0 +1,106 @@
+// End-to-end check of the server on the current platform (used by CI on Windows and Linux):
+// creates a project with a subfolder, compiles it with Tectonic, and checks paths, SyncTeX,
+// renaming, linked folders and journal conversion. Needs Tectonic (TECTONIC, bin/ or PATH).
+//
+//   npx tsx scripts/smoke.ts
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const root = mkdtempSync(join(tmpdir(), 'syntex-smoke-'));
+process.env.SYNTEX_PROJECTS = join(root, 'projects');
+process.env.SYNTEX_LINKS = join(root, 'config', 'links.json');
+process.env.SYNTEX_SETTINGS = join(root, 'config', 'settings.json');
+
+const { startServer, stopServer } = await import('../src/index.ts');
+const base = await startServer({ port: 0 });
+const step = (s: string) => console.log(`• ${s}`);
+
+async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(base + path, {
+    method,
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${method} ${path} → ${res.status}: ${text}`);
+  return (text ? JSON.parse(text) : null) as T;
+}
+const P = '/api/projects/smoke';
+
+try {
+  const status = await api<{ tectonic: string | null }>('GET', '/api/status');
+  step(`status: ${JSON.stringify(status)}`);
+
+  await api('POST', '/api/projects', { name: 'smoke' });
+  await api('PUT', `${P}/file?path=${encodeURIComponent('sections/intro.tex')}`, {
+    content: 'Smoke test paragraph from a section file.\r\n',
+    create: true,
+  });
+  const { content } = await api<{ content: string }>('GET', `${P}/file?path=main.tex`);
+  const main = content.replace(/\\begin\{abstract\}/, '\\input{sections/intro}\n\n\\begin{abstract}');
+  assert.notEqual(main, content, 'template has an abstract to anchor the \\input');
+  await api('PUT', `${P}/file?path=main.tex`, { content: main });
+
+  const { files } = await api<{ files: { path: string }[] }>('GET', `${P}/files`);
+  step(`files: ${files.map((f) => f.path).join(', ')}`);
+  assert.ok(files.some((f) => f.path === 'sections/intro.tex'), 'file paths use "/" on every platform');
+
+  const compiled = await api<{ ok: boolean; pdf: boolean; durationMs: number; diagnostics: unknown[]; output: string }>(
+    'POST',
+    `${P}/compile`,
+    { main: 'main.tex' },
+  );
+  step(`compile: ok=${compiled.ok} pdf=${compiled.pdf} ${compiled.durationMs} ms`);
+  if (!compiled.ok) console.log(compiled.output);
+  assert.ok(compiled.ok && compiled.pdf, 'compiles to a PDF');
+  assert.equal((await fetch(`${base}${P}/pdf?main=main.tex&v=1`)).status, 200);
+
+  const fwd = await api<{ boxes: { page: number; x: number; y: number; w: number; h: number }[] }>(
+    'GET',
+    `${P}/synctex/forward?main=main.tex&file=${encodeURIComponent('sections/intro.tex')}&line=1`,
+  );
+  step(`synctex forward: ${JSON.stringify(fwd.boxes[0])}`);
+  assert.ok(fwd.boxes.length > 0, 'SyncTeX finds the section file by its project-relative path');
+  const b = fwd.boxes[0];
+  const inv = await api<{ result: { file: string; line: number } | null }>(
+    'GET',
+    `${P}/synctex/inverse?main=main.tex&page=${b.page}&x=${b.x + 5}&y=${b.y + b.h / 2}`,
+  );
+  step(`synctex inverse: ${JSON.stringify(inv.result)}`);
+  assert.equal(inv.result?.file, 'sections/intro.tex');
+
+  // Renaming that only changes case must work on case-insensitive file systems too.
+  await api('PUT', `${P}/file?path=Notes.tex`, { content: '% notes\n', create: true });
+  await api('POST', `${P}/rename`, { from: 'Notes.tex', to: 'notes.tex' });
+  const after = await api<{ files: { path: string }[] }>('GET', `${P}/files`);
+  assert.ok(after.files.some((f) => f.path === 'notes.tex'), 'case-only rename');
+  step('case-only rename: ok');
+
+  await assert.rejects(api('PUT', `${P}/file?path=${encodeURIComponent('bad:name.tex')}`, { content: '', create: true }), /400/);
+  step('invalid file name rejected: ok');
+
+  const outside = join(root, 'Outside Paper');
+  mkdirSync(join(outside, 'figures'), { recursive: true });
+  writeFileSync(join(outside, 'main.tex'), '\\documentclass{article}\\begin{document}Hi\\end{document}\n');
+  writeFileSync(join(outside, 'figures', 'a.txt'), 'x');
+  const { name } = await api<{ name: string }>('POST', '/api/projects/link', { path: outside });
+  const linkedFiles = await api<{ files: { path: string }[] }>('GET', `/api/projects/${encodeURIComponent(name)}/files`);
+  step(`linked folder "${name}": ${linkedFiles.files.map((f) => f.path).join(', ')}`);
+  assert.ok(linkedFiles.files.some((f) => f.path === 'figures/a.txt'));
+  if (process.platform === 'win32') {
+    // Same folder typed with different case: Windows paths are case-insensitive.
+    const again = await api<{ name: string }>('POST', '/api/projects/link', { path: outside.toLowerCase() });
+    assert.equal(again.name, name);
+  }
+
+  const conv = await api<{ project: string }>('POST', `${P}/convert`, { journal: 'prb', main: 'main.tex', overwrite: true });
+  step(`converted: ${JSON.stringify(conv)}`);
+
+  await api('DELETE', `${P}/file?path=${encodeURIComponent('sections/intro.tex')}`);
+  step('delete to trash: ok');
+  console.log('\nSmoke test passed.');
+} finally {
+  await stopServer();
+}

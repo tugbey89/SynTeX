@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, parse, resolve } from 'node:path';
-import { HttpError, LINKS_FILE, PROJECTS_DIR, isValidProjectName, readLinks } from './paths.ts';
+import { HttpError, LINKS_FILE, PROJECTS_DIR, isValidProjectName, readLinks, samePath } from './paths.ts';
 
 export interface ProjectInfo {
   name: string;
@@ -52,7 +52,10 @@ export function nameFromFolder(folder: string): string {
  */
 export async function linkFolder(input: string): Promise<string> {
   const raw = (input ?? '').trim();
-  if (!raw || !isAbsolute(raw)) throw new HttpError(400, 'Enter the full path of the folder (e.g. /home/name/papers/new-paper)');
+  if (!raw || !isAbsolute(raw)) {
+    const example = process.platform === 'win32' ? 'C:\\Users\\name\\papers\\new-paper' : '/home/name/papers/new-paper';
+    throw new HttpError(400, `Enter the full path of the folder (e.g. ${example})`);
+  }
   let path: string;
   try {
     path = await realpath(raw);
@@ -60,17 +63,17 @@ export async function linkFolder(input: string): Promise<string> {
     throw new HttpError(404, `Folder not found: ${raw}`);
   }
   if (!(await stat(path)).isDirectory()) throw new HttpError(400, 'This isn\'t a folder');
-  if (path === parse(path).root || path === homedir()) {
+  if (samePath(path, parse(path).root) || samePath(path, homedir())) {
     throw new HttpError(400, 'This folder is too broad to open as a project; pick the paper\'s own folder.');
   }
 
   await mkdir(PROJECTS_DIR, { recursive: true });
   const managedRoot = await realpath(PROJECTS_DIR);
-  if (path === managedRoot) throw new HttpError(400, 'This is the projects folder itself; pick a project inside it.');
-  if (dirname(path) === managedRoot && isValidProjectName(basename(path))) return basename(path);
+  if (samePath(path, managedRoot)) throw new HttpError(400, 'This is the projects folder itself; pick a project inside it.');
+  if (samePath(dirname(path), managedRoot) && isValidProjectName(basename(path))) return basename(path);
 
   const links = readLinks();
-  const known = Object.entries(links).find(([, p]) => p === path);
+  const known = Object.entries(links).find(([, p]) => samePath(p, path));
   if (known) return known[0];
 
   const base = nameFromFolder(path);

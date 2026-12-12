@@ -17,6 +17,9 @@ const PREFERRED_PORT = 41731;
 let serverUrl = '';
 let mainWindow: BrowserWindow | null = null;
 
+// Windows groups taskbar buttons and pinned shortcuts by this id; it must match the installer's appId.
+if (process.platform === 'win32') app.setAppUserModelId('app.syntex.desktop');
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -30,7 +33,7 @@ if (!app.requestSingleInstanceLock()) {
 
 app.on('window-all-closed', () => app.quit());
 
-// --- Ortam ----------------------------------------------------------------
+// --- Environment ----------------------------------------------------------
 
 function configureEnvironment(): string {
   const projects = process.env.SYNTEX_PROJECTS ?? join(app.getPath('documents'), 'SynTeX');
@@ -80,7 +83,7 @@ async function startBackend(): Promise<string> {
   }
 }
 
-// --- Pencere --------------------------------------------------------------
+// --- Window ---------------------------------------------------------------
 
 interface Bounds {
   x?: number;

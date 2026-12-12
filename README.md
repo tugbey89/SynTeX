@@ -80,7 +80,7 @@ to different journal formats in one click.
 
 ## Installation
 
-Requirements: Node.js 22+ and [Tectonic](https://tectonic-typesetting.github.io).
+Requirements: Node.js 22+ and [Tectonic](https://tectonic-typesetting.github.io). Works on Linux and Windows.
 
 ```bash
 npm install
@@ -91,7 +91,7 @@ npm install
 Tectonic is a single executable that downloads missing LaTeX packages on first use. SynTeX looks for it in this order:
 
 1. The `TECTONIC` environment variable
-2. `bin/tectonic` (in this folder)
+2. `bin/tectonic` (`bin\tectonic.exe` on Windows) in this folder
 3. `PATH`
 
 For Linux x86_64:
@@ -99,6 +99,13 @@ For Linux x86_64:
 ```bash
 curl -L -o /tmp/tectonic.tar.gz "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-unknown-linux-musl.tar.gz"
 tar -xzf /tmp/tectonic.tar.gz -C bin/
+```
+
+For Windows x64 (PowerShell, in this folder):
+
+```powershell
+Invoke-WebRequest -Uri "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-pc-windows-msvc.zip" -OutFile tectonic.zip
+Expand-Archive tectonic.zip -DestinationPath bin -Force
 ```
 
 The first compile can take a few minutes while packages download; later compiles take a few seconds.
@@ -147,6 +154,10 @@ sudo sh desktop/scripts/install-apparmor-profile.sh
 
 `--uninstall` removes it. If you move the repository, run it again.
 
+**Windows:** `npm run desktop` works the same way. Projects go to `Documents\SynTeX`; the API key and the list of
+opened folders are kept in `%APPDATA%\SynTeX` (on Linux: `~/.config/syntex`). New file and project names must also be
+valid on Windows (no `< > : " | ? * \`, no trailing dot or space, no reserved names such as `CON` or `aux`).
+
 **Packaging (Linux):**
 
 ```bash
@@ -156,6 +167,19 @@ npm run dist:linux
 Produces `desktop/release/SynTeX-<version>-x86_64.AppImage` (~140 MB). Tectonic is bundled from `bin/tectonic`, so the
 target computer doesn't need it; make sure `bin/tectonic` exists before packaging. The AppImage is a snapshot of the code
 at build time, so rebuild it after changes.
+
+**Packaging (Windows):** run this on Windows, with `bin\tectonic.exe` in place:
+
+```bash
+npm run dist:win
+```
+
+Produces `desktop/release/SynTeX-Setup-<version>-x64.exe`, an installer that installs for the current user without
+admin rights and adds Start menu and desktop shortcuts. The installer isn't code-signed, so Windows SmartScreen asks for
+confirmation the first time ("More info" → "Run anyway").
+
+**CI:** `.github/workflows/ci.yml` runs type checks, tests and an end-to-end smoke test (`server/scripts/smoke.ts`:
+compile, SyncTeX, paths) on Linux and Windows, and builds the Windows installer as a downloadable artifact.
 
 ### In the browser (development)
 

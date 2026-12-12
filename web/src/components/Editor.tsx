@@ -91,7 +91,7 @@ const flashField = StateField.define<DecorationSet>({
 
 const theme = EditorView.theme({
   '&': { height: '100%', fontSize: '14px' },
-  '.cm-scroller': { fontFamily: "'JetBrains Mono', 'Fira Code', ui-monospace, monospace", lineHeight: '1.6' },
+  '.cm-scroller': { fontFamily: "'JetBrains Mono', 'Fira Code', ui-monospace, 'Cascadia Mono', Consolas, monospace", lineHeight: '1.6' },
   '.cm-content': { padding: '12px 0' },
   '.cm-tooltip-autocomplete ul li[aria-selected]': { background: '#2f5fd0' },
 });

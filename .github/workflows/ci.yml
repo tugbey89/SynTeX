@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Download Tectonic (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p bin
+          curl -fsSL -o "$RUNNER_TEMP/tectonic.tar.gz" "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-unknown-linux-musl.tar.gz"
+          tar -xzf "$RUNNER_TEMP/tectonic.tar.gz" -C bin
+
+      - name: Download Tectonic (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force bin | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-pc-windows-msvc.zip" -OutFile "$env:RUNNER_TEMP\tectonic.zip"
+          Expand-Archive "$env:RUNNER_TEMP\tectonic.zip" -DestinationPath bin -Force
+
+      - run: npm run typecheck
+      - run: npm test
+
+      - name: End-to-end smoke test (compile, SyncTeX, paths)
+        working-directory: server
+        run: npx tsx scripts/smoke.ts
+
+      - name: Build the Windows installer
+        if: runner.os == 'Windows'
+        run: npm run dist:win
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: SynTeX-Windows-installer
+          path: desktop/release/*.exe
+          if-no-files-found: error

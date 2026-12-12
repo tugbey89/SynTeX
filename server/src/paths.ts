@@ -7,12 +7,28 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const PROJECTS_DIR = process.env.SYNTEX_PROJECTS ?? resolve(ROOT, 'projects');
 export const WEB_DIST = process.env.SYNTEX_WEB_DIST ?? resolve(ROOT, 'web', 'dist');
 
+const IS_WINDOWS = process.platform === 'win32';
+
+/** Per-user settings folder: %APPDATA%\SynTeX on Windows, ~/.config/syntex elsewhere. */
+export const CONFIG_DIR = IS_WINDOWS
+  ? join(process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming'), 'SynTeX')
+  : join(homedir(), '.config', 'syntex');
+
 /**
  * Folders outside the projects folder added with "Open folder" (name → absolute path).
  * The folders stay where they are; only the links are kept here.
  */
-export const LINKS_FILE =
-  process.env.SYNTEX_LINKS ?? join(homedir(), '.config', 'syntex', 'linked-projects.json');
+export const LINKS_FILE = process.env.SYNTEX_LINKS ?? join(CONFIG_DIR, 'linked-projects.json');
+
+/** Compares file system paths; Windows paths are case-insensitive. */
+export function samePath(a: string, b: string): boolean {
+  return IS_WINDOWS ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+/** Is `path` the folder `dir` itself or inside it? (".gitignore" isn't inside ".git".) */
+export function isInside(path: string, dir: string): boolean {
+  return samePath(path, dir) || samePath(path.slice(0, dir.length + 1), dir + sep);
+}
 
 export function readLinks(): Record<string, string> {
   try {
@@ -27,9 +43,31 @@ export function readLinks(): Record<string, string> {
 export const BUILD_SUBDIR = '.syntex/build';
 
 const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u;
+/** Names Windows reserves for devices, with or without an extension (CON, nul.txt, COM1…). */
+const RESERVED_RE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i;
 
 export function isValidProjectName(name: string): boolean {
   return NAME_RE.test(name) && name.length <= 80 && !name.includes('..');
+}
+
+/** Stricter check for new project names, so the folder can also be created on Windows. */
+export function isPortableProjectName(name: string): boolean {
+  return isValidProjectName(name) && !/[. ]$/.test(name) && !RESERVED_RE.test(name);
+}
+
+/**
+ * Checks a project-relative path ("figures/fig 1.png") for a file about to be created, so
+ * projects stay usable on Windows, macOS and Linux alike. Existing files aren't checked.
+ */
+export function checkNewPath(rel: string) {
+  for (const part of rel.split('/')) {
+    if (!part || part === '.' || part === '..') continue;
+    if (/[<>:"|?*\\\x00-\x1f]/.test(part)) {
+      throw new HttpError(400, `"${part}" contains a character that isn't allowed in file names: < > : " | ? * \\`);
+    }
+    if (/[. ]$/.test(part)) throw new HttpError(400, `"${part}" can't end with a dot or a space`);
+    if (RESERVED_RE.test(part)) throw new HttpError(400, `"${part}" is a reserved name on Windows`);
+  }
 }
 
 export function projectDir(name: string): string {

@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { HttpError } from '../paths.ts';
+import { CONFIG_DIR, HttpError } from '../paths.ts';
 
 export const MODEL = 'claude-opus-5-5';
 
@@ -17,7 +17,7 @@ export const FALLBACK = {
 };
 
 /** The API key is kept outside the repository, in the user's config folder. */
-const SETTINGS_FILE = process.env.SYNTEX_SETTINGS ?? join(homedir(), '.config', 'syntex', 'settings.json');
+const SETTINGS_FILE = process.env.SYNTEX_SETTINGS ?? join(CONFIG_DIR, 'settings.json');
 
 interface Settings {
   anthropicApiKey?: string;

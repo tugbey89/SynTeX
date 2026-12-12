@@ -46,7 +46,12 @@ export interface Box {
 }
 
 /** Is it a non-hidden file inside the project (e.g. not .syntex/build/main.bbl)? */
-const isProjectFile = (rel: string) => !!rel && !rel.startsWith('..') && !rel.startsWith('/') && !rel.split('/').some((p) => p.startsWith('.'));
+const isProjectFile = (rel: string) =>
+  !!rel &&
+  !rel.startsWith('..') &&
+  !rel.startsWith('/') &&
+  !/^[A-Za-z]:/.test(rel) && // another drive on Windows: relative() returns an absolute path
+  !rel.split('/').some((p) => p.startsWith('.'));
 
 const REC_RE = /^([[(hvkg$xr])(\d+),(-?\d+):(-?\d+),(-?\d+)(?::(-?\d+)(?:,(-?\d+),(-?\d+))?)?/;
 

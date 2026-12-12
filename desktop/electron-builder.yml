@@ -9,14 +9,32 @@ files:
 extraResources:
   - from: ../web/dist
     to: web
-  - from: ../bin
-    to: bin
-    filter: ['tectonic', 'tectonic.exe']
 linux:
   target: [AppImage]
+  # Tectonic for Linux is bundled from bin/tectonic.
+  extraResources:
+    - from: ../bin
+      to: bin
+      filter: [tectonic]
   category: Office
   maintainer: SynTeX <syntex@localhost>
   synopsis: AI-assisted LaTeX editor
   executableName: syntex
   syncDesktopName: true
   artifactName: ${productName}-${version}-${arch}.${ext}
+win:
+  target: [nsis]
+  # Tectonic for Windows is bundled from bin/tectonic.exe.
+  extraResources:
+    - from: ../bin
+      to: bin
+      filter: [tectonic.exe]
+  artifactName: ${productName}-Setup-${version}-${arch}.${ext}
+nsis:
+  # Per-user install without admin rights; the user can pick the folder.
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: SynTeX
