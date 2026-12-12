@@ -1,7 +1,7 @@
 /** Yeni projeler için başlangıç dosyaları. */
 export const TEMPLATES: Record<string, { label: string; files: Record<string, string> }> = {
   article: {
-    label: 'Boş makale',
+    label: 'Boş makale (dergiye dönüştürülebilir)',
     files: {
       'main.tex': String.raw`\documentclass[11pt]{article}
 
@@ -18,11 +18,16 @@ export const TEMPLATES: Record<string, { label: string; files: Record<string, st
 \usepackage[numbers]{natbib}
 \usepackage[margin=2.5cm]{geometry}
 \usepackage{hyperref}
+\usepackage{authblk}
 
+% --- Makale bilgileri -----------------------------------------------------
+% Yazarları ve kurumları bu biçimde yaz; "Dergiye dönüştür" bu yapıyı okur.
+% Sorumlu yazarın e-postasını \thanks içine koy.
 \title{Makale Başlığı}
-\author{
-  Ad Soyad\thanks{Kurum, Şehir. \texttt{eposta@ornek.edu}}
-}
+\author[1]{Ad Soyad\thanks{Sorumlu yazar: \texttt{eposta@ornek.edu}}}
+\author[1,2]{İkinci Yazar}
+\affil[1]{Bölüm, Üniversite, Şehir, Ülke}
+\affil[2]{İkinci Kurum, Şehir, Ülke}
 \date{}
 
 \begin{document}
@@ -37,14 +42,21 @@ export const TEMPLATES: Record<string, { label: string; files: Record<string, st
 \section{Introduction}
 \label{sec:intro}
 
-\section{Method}
-\label{sec:method}
-
-\section{Results}
+\section{Results and Discussion}
 \label{sec:results}
 
-\section{Conclusion}
-\label{sec:conclusion}
+\section{Conclusions}
+\label{sec:conclusions}
+
+\section{Methods}
+\label{sec:methods}
+
+\section*{Data Availability}
+Bu çalışmanın verileri makul talep üzerine sorumlu yazardan temin edilebilir.
+
+\section*{Acknowledgments}
+
+\section*{Supporting Information}
 
 \bibliographystyle{plainnat}
 \bibliography{refs}

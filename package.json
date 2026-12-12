@@ -2,7 +2,7 @@
   "name": "syntex",
   "private": true,
   "version": "0.1.0",
-  "description": "AI destekli, yerel çalışan LaTeX editörü",
+  "description": "AI destekli, yerel \u00e7al\u0131\u015fan LaTeX edit\u00f6r\u00fc",
   "workspaces": [
     "server",
     "web"
@@ -11,7 +11,8 @@
     "dev": "concurrently -n server,web -c blue,green \"npm run dev -w server\" \"npm run dev -w web\"",
     "build": "npm run build -w web",
     "start": "npm run start -w server",
-    "typecheck": "npm run typecheck -w server && npm run typecheck -w web"
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
+    "test": "npm run test -w server"
   },
   "devDependencies": {
     "concurrently": "^9.2.5"

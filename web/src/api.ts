@@ -35,6 +35,41 @@ export interface DoiResult {
   bibtex: string;
 }
 
+export interface Journal {
+  id: string;
+  name: string;
+  publisher: string;
+  articleType: string;
+  options: ('tocImage' | 'removeHeadings')[];
+  sources: string[];
+}
+
+export interface ConvertOptions {
+  tocImage?: string;
+  removeHeadings?: boolean;
+}
+
+export type CheckLevel = 'error' | 'warning' | 'info' | 'ok';
+
+export interface ConvertPreview {
+  journal: { id: string; name: string; articleType: string; sources: string[] };
+  draft: {
+    sourceClass: string;
+    title: string;
+    authors: { name: string; affiliations: string[]; email?: string; corresponding: boolean }[];
+    keywords: string[];
+    abstractWords: number;
+    bodyWords: number;
+    figures: number;
+    tables: number;
+    bibFiles: string[];
+  };
+  checks: { level: CheckLevel; message: string }[];
+  notes: string[];
+  outputProject: string;
+  outputExists: boolean;
+}
+
 const json = (method: string, body: unknown): RequestInit => ({
   method,
   headers: { 'Content-Type': 'application/json' },
@@ -61,6 +96,11 @@ export const api = {
     `${p(project)}/file?path=${encodeURIComponent(path)}&v=${version}`,
   doi: (doi: string, existingKeys: string[]) => req<DoiResult>('/api/doi', json('POST', { doi, existingKeys })),
   projects: () => req<string[]>('/api/projects'),
+  journals: () => req<Journal[]>('/api/journals'),
+  convertPreview: (project: string, main: string, journal: string, options: ConvertOptions) =>
+    req<ConvertPreview>(`${p(project)}/convert/preview`, json('POST', { main, journal, options })),
+  convert: (project: string, main: string, journal: string, options: ConvertOptions, overwrite: boolean) =>
+    req<{ project: string }>(`${p(project)}/convert`, json('POST', { main, journal, options, overwrite })),
   files: (project: string) => req<{ files: FileEntry[]; main: string | null }>(`${p(project)}/files`),
   read: (project: string, path: string) =>
     req<{ content: string }>(`${p(project)}/file?path=${encodeURIComponent(path)}`).then((r) => r.content),

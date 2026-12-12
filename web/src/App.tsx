@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { asciiFold, parseBib, type BibEntry } from '../../shared/bibtex.ts';
 import { api, type CompileResult, type Diagnostic, type FileEntry } from './api';
+import { ConvertDialog } from './components/ConvertDialog';
 import { ConfirmDialog, PromptDialog } from './components/Dialog';
 import { DoiDialog } from './components/DoiDialog';
 import { Editor, type EditorHandle } from './components/Editor';
@@ -140,19 +141,25 @@ export function App() {
     })().catch((e) => setMessage((e as Error).message));
   }, [project, openFile, compileNow, refreshFiles]);
 
+  /** Kaydedilmemiş tüm dosyaları kaydeder; hata olursa fırlatır. */
+  const saveAll = useCallback(async () => {
+    if (!project) return;
+    const toSave = [...dirtyRef.current];
+    await Promise.all(toSave.map((p) => api.write(project, p, buffers.current.get(p) ?? '')));
+    markClean(toSave);
+  }, [project]);
+
   const saveAndCompile = useCallback(async () => {
     if (!project || !main) return;
     clearTimeout(autoTimer.current);
-    const toSave = [...dirtyRef.current];
     try {
-      await Promise.all(toSave.map((p) => api.write(project, p, buffers.current.get(p) ?? '')));
-      markClean(toSave);
+      await saveAll();
     } catch (e) {
       setMessage(`Kaydedilemedi: ${(e as Error).message}`);
       return;
     }
     await compileNow(project, main);
-  }, [project, main, compileNow]);
+  }, [project, main, compileNow, saveAll]);
 
   const onChange = useCallback(
     (text: string) => {
@@ -392,6 +399,24 @@ export function App() {
       />,
     );
 
+  const openConvert = () => {
+    if (!project || !main) return;
+    setDialog(
+      <ConvertDialog
+        project={project}
+        main={main}
+        images={files.filter((f) => /\.(png|jpe?g|pdf)$/i.test(f.path)).map((f) => f.path)}
+        beforeAnalyse={saveAll}
+        onClose={closeDialog}
+        onOpenProject={async (name) => {
+          closeDialog();
+          setProjects(await api.projects());
+          await switchProject(name);
+        }}
+      />,
+    );
+  };
+
   const addFromDoi = () => {
     if (!project) return;
     const bibFiles = files.filter((f) => f.path.endsWith('.bib')).map((f) => f.path);
@@ -505,6 +530,9 @@ export function App() {
         </label>
         <button onClick={addFromDoi} disabled={!project} title="DOI'den BibTeX girdisi ekle">
           📚 Kaynak ekle (DOI)
+        </button>
+        <button onClick={openConvert} disabled={!project || !main} title="Taslağı dergi formatına dönüştür">
+          ⇄ Dergiye dönüştür
         </button>
         <span className="spacer" />
         {tectonic === null && <span className="warn">Tectonic kurulu değil, derleme yapılamaz</span>}

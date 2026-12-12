@@ -4,6 +4,8 @@ import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { compile, findTectonic, tectonicVersion } from './compiler.ts';
+import { convertProject, previewConversion } from './convert/index.ts';
+import { JOURNALS, type ConvertOptions } from './convert/journals.ts';
 import { fetchDoi } from './doi.ts';
 import {
   BUILD_SUBDIR,
@@ -217,6 +219,33 @@ app.delete<PF>('/api/projects/:project/file', async (req) => {
   const target = join(trash, `${stamp}_${rel.replace(/\//g, '__')}`);
   await rename(full, target);
   return { ok: true, trashedAs: relative(dir, target) };
+});
+
+// --- Dergi dönüştürme -----------------------------------------------------
+
+app.get('/api/journals', async () =>
+  JOURNALS.map((j) => ({
+    id: j.id,
+    name: j.name,
+    publisher: j.publisher,
+    articleType: j.articleType,
+    options: j.options,
+    sources: j.sources,
+  })),
+);
+
+type ConvertBody = { journal?: string; main?: string; options?: ConvertOptions; overwrite?: boolean };
+
+app.post<P & { Body: ConvertBody }>('/api/projects/:project/convert/preview', async (req) => {
+  const dir = projectDir(req.params.project);
+  const main = req.body?.main ?? 'main.tex';
+  return previewConversion(req.params.project, dir, main, req.body?.journal ?? '', req.body?.options ?? {});
+});
+
+app.post<P & { Body: ConvertBody }>('/api/projects/:project/convert', async (req) => {
+  const dir = projectDir(req.params.project);
+  const main = req.body?.main ?? 'main.tex';
+  return convertProject(req.params.project, dir, main, req.body?.journal ?? '', req.body?.options ?? {}, !!req.body?.overwrite);
 });
 
 // --- Derleme -------------------------------------------------------------

@@ -22,6 +22,32 @@ AI destekli, bilgisayarında yerel çalışan bir LaTeX editörü. Akademik maka
   Aynı DOI ikinci kez eklenmeye çalışılırsa uyarır.
 - Otomatik tamamlama: `\cite{` içinde kaynak anahtarları (yazar, yıl, başlık ile), `\ref{` içinde etiketler
 
+**Dergi formatına dönüştürme (Adım 3)**
+- **⇄ Dergiye dönüştür** düğmesi taslağı şu biçimlere çevirir:
+
+  | Hedef | Sınıf | Ne yapılır |
+  |---|---|---|
+  | Physical Review B (Regular Article / Letter) | `revtex4-2` | yazar–kurum blokları, `\maketitle` özetten sonra, `acknowledgments` ortamı; anahtar kelimeler çıkarılır (APS, PhySH'i başvuruda seçtirir) |
+  | ACS Nano (Article) | `achemso`, `ancac3` | TOC görseli, `\keywords` küçük harfe çevrilir, giriş başlığı kaldırılır, `suppinfo` / `acknowledgement` |
+  | Nano Letters (Letter) | `achemso`, `nalefd` | isteğe bağlı olarak bölüm başlıkları yorum satırına çevrilir (beyan bölümleri korunur) |
+  | Genel taslak | `article` + `authblk` | dergiden bağımsız, dönüştürülebilir yapı |
+
+- Dönüştürmeden önce dergi kuralları denetlenir: özet uzunluğu (ACS Nano 250, Nano Letters 150 kelime),
+  anahtar kelime sayısı (ACS Nano 5–7), PRB Letter için APS uzunluk kılavuzuna göre kelime eşdeğeri (4500),
+  Nano Letters metin uzunluğu ve şekil sayısı, gerekli bölümler (Methods sonda), TOC görseli, Veri Erişilebilirlik
+  Beyanı, özette atıf, `.bib` dosyasında olmayan atıflar ve başlığı eksik kaynaklar.
+- Kaynak proje değişmez: sonuç `<proje>-prb`, `<proje>-acsnano`, `<proje>-nanolett` gibi yeni bir projeye yazılır.
+  Aynı adda proje varsa onayınla eskisi `projects/.trash` klasörüne taşınır.
+- Okunan yazar biçimleri: `authblk` (`\author[1]{…}` + `\affil[1]{…}`, yeni proje şablonu bunu kullanır),
+  REVTeX/achemso (`\author` + `\affiliation` + `\email`) ve standart `\author{… \thanks{…} \and …}`.
+  Sorumlu yazarın e-postası `\email{}` ya da `\thanks{}` içinden alınır.
+
+> Dergi kuralları APS ve ACS'nin yazar rehberlerinden alındı ([PRB](https://journals.aps.org/prb/authors),
+> [APS uzunluk kılavuzu](https://journals.aps.org/authors/length-guide),
+> [ACS Nano](https://researcher-resources.acs.org/publish/author_guidelines?coden=ancac3),
+> [Nano Letters](https://researcher-resources.acs.org/publish/author_guidelines?coden=nalefd)).
+> Rehberler değişebilir; göndermeden önce kontrol et.
+
 ## Kurulum
 
 Gerekenler: Node.js 22+ ve [Tectonic](https://tectonic-typesetting.github.io).
@@ -57,12 +83,13 @@ tar -xzf /tmp/tectonic.tar.gz -C bin/
 npm run dev
 ```
 
-Ardından tarayıcıda http://127.0.0.1:5173 adresini aç. Sunucu yalnızca bu bilgisayardan erişilebilir (`127.0.0.1`).
+Ardından tarayıcıda http://127.0.0.1:5173 adresini aç. Testler için `npm test`. Sunucu yalnızca bu bilgisayardan erişilebilir (`127.0.0.1`).
 
 ## Yapı
 
 ```
-server/   Fastify sunucusu: proje/dosya işlemleri, yükleme, DOI sorgusu, Tectonic ile derleme
+server/   Fastify sunucusu: proje/dosya işlemleri, yükleme, DOI sorgusu, Tectonic ile derleme,
+          dergi dönüştürme (src/convert: ayrıştırıcı, dergi profilleri, kural denetimi)
 web/      React arayüzü: editör, PDF önizleme, derleme günlüğü, dosya ağacı, pencereler
 shared/   Sunucu ve arayüzün ortak kodu (BibTeX ayrıştırıcı)
 projects/ Makale projeleri (derleme çıktıları her projenin .syntex/ klasöründe)
@@ -72,6 +99,6 @@ projects/ Makale projeleri (derleme çıktıları her projenin .syntex/ klasör�
 
 1. ~~MVP: editör, derleme, PDF önizleme~~
 2. ~~Proje ve kaynakça yönetimi: yeni proje/dosya oluşturma, görsel yükleme, DOI'den BibTeX~~
-3. Dergi dönüştürme: içerik ayrıştırma ve dergi şablonları (Elsevier, IEEE, Springer…)
+3. ~~Dergi dönüştürme: PRB, ACS Nano, Nano Letters~~ (sonra: diğer dergiler, AI ile kural denetimi)
 4. AI özellikleri: yazım asistanı, hata düzeltme, dergi kurallarının denetimi
 5. Cilalama: SyncTeX (PDF ↔ kaynak), masaüstü paketi
