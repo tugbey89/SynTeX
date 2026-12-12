@@ -3,8 +3,11 @@ import fastifyStatic from '@fastify/static';
 import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { Readable } from 'node:stream';
+import { MODEL, aiError, credentialSource, setApiKey } from './ai/client.ts';
+import { fixCompileError, reviewForJournal, rewrite, type FixInput, type RewriteEvent, type RewriteInput } from './ai/features.ts';
 import { compile, findTectonic, tectonicVersion } from './compiler.ts';
-import { convertProject, previewConversion } from './convert/index.ts';
+import { analyse, convertProject, getJournal, previewConversion } from './convert/index.ts';
 import { JOURNALS, type ConvertOptions } from './convert/journals.ts';
 import { fetchDoi } from './doi.ts';
 import {
@@ -246,6 +249,57 @@ app.post<P & { Body: ConvertBody }>('/api/projects/:project/convert', async (req
   const dir = projectDir(req.params.project);
   const main = req.body?.main ?? 'main.tex';
   return convertProject(req.params.project, dir, main, req.body?.journal ?? '', req.body?.options ?? {}, !!req.body?.overwrite);
+});
+
+// --- AI (Claude API) ---------------------------------------------------------
+
+app.get('/api/ai/status', async () => ({ source: await credentialSource(), model: MODEL }));
+
+app.put<{ Body: { key?: string | null } }>('/api/ai/key', async (req) => {
+  await setApiKey(req.body?.key ?? null);
+  return { source: await credentialSource() };
+});
+
+app.post<{ Body: FixInput }>('/api/ai/fix', async (req) => {
+  const b = req.body;
+  if (!b?.path || typeof b.content !== 'string' || !Array.isArray(b.diagnostics)) throw new HttpError(400, 'Eksik istek');
+  try {
+    return await fixCompileError(b);
+  } catch (e) {
+    throw aiError(e);
+  }
+});
+
+/** Akış: her satır bir JSON olayı (delta / done / error). */
+app.post<{ Body: RewriteInput }>('/api/ai/rewrite', async (req, reply) => {
+  const gen = rewrite(req.body ?? ({} as RewriteInput));
+  let first: IteratorResult<RewriteEvent>;
+  try {
+    first = await gen.next(); // doğrulama ve bağlantı hataları HTTP hatası olarak döner
+  } catch (e) {
+    throw aiError(e);
+  }
+  async function* lines() {
+    try {
+      if (!first.done) yield JSON.stringify(first.value) + '\n';
+      for await (const ev of gen) yield JSON.stringify(ev) + '\n';
+    } catch (e) {
+      yield JSON.stringify({ t: 'error', message: aiError(e).message }) + '\n';
+    }
+  }
+  reply.header('content-type', 'application/x-ndjson; charset=utf-8').header('cache-control', 'no-cache');
+  return reply.send(Readable.from(lines()));
+});
+
+app.post<P & { Body: { journal?: string; main?: string } }>('/api/projects/:project/ai/review', async (req) => {
+  const dir = projectDir(req.params.project);
+  const j = getJournal(req.body?.journal ?? '');
+  const { draft, fullBody, checks } = await analyse(dir, req.body?.main ?? 'main.tex', j, {});
+  try {
+    return await reviewForJournal(j, draft, fullBody, checks);
+  } catch (e) {
+    throw aiError(e);
+  }
 });
 
 // --- Derleme -------------------------------------------------------------

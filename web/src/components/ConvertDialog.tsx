@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type CheckLevel, type ConvertOptions, type ConvertPreview, type Journal } from '../api';
+import { api, type AiReview, type CheckLevel, type ConvertOptions, type ConvertPreview, type Journal } from '../api';
 import { Dialog, useAsyncAction } from './Dialog';
 
 interface Props {
@@ -9,12 +9,19 @@ interface Props {
   /** Pencere açılmadan önce kaydedilmemiş değişiklikleri kaydeder. */
   beforeAnalyse: () => Promise<void>;
   onOpenProject: (name: string) => void;
+  onOpenAiSettings: () => void;
   onClose: () => void;
 }
 
+const SEVERITY: Record<AiReview['items'][number]['severity'], string> = {
+  major: 'Önemli',
+  minor: 'Küçük',
+  suggestion: 'Öneri',
+};
+
 const ICON: Record<CheckLevel, string> = { error: '✖', warning: '⚠', info: 'ℹ', ok: '✓' };
 
-export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProject, onClose }: Props) {
+export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProject, onOpenAiSettings, onClose }: Props) {
   const [journals, setJournals] = useState<Journal[]>([]);
   const [journal, setJournal] = useState(() => localStorage.getItem('syntex.journal') ?? 'prb');
   const [options, setOptions] = useState<ConvertOptions>({ removeHeadings: true });
@@ -24,6 +31,10 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
   const [saved, setSaved] = useState(false);
   const analyse = useAsyncAction();
   const convert = useAsyncAction();
+  const review = useAsyncAction();
+  const [aiReview, setAiReview] = useState<{ journal: string; result: AiReview } | null>(null);
+  const runReview = () =>
+    review.run(async () => setAiReview({ journal, result: await api.aiReview(project, main, journal) }));
 
   useEffect(() => {
     api.journals().then(setJournals);
@@ -162,6 +173,48 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
                   </li>
                 ))}
               </ul>
+
+              <h4>
+                AI içerik denetimi{' '}
+                <button className="ai-review-btn" onClick={runReview} disabled={review.busy}>
+                  {review.busy ? 'Claude makaleyi okuyor…' : aiReview?.journal === journal ? '✨ Yeniden denetle' : '✨ AI ile denetle'}
+                </button>
+              </h4>
+              {!aiReview && !review.busy && !review.error && (
+                <p className="hint">
+                  Özetin, girişin ve iddiaların {current?.name} beklentilerine uygunluğunu Claude'a okut. Bu, makalenin tamamını
+                  Anthropic'e gönderir ve bir-iki dakika sürebilir.
+                </p>
+              )}
+              {review.error && (
+                <p className="form-error">
+                  {review.error}{' '}
+                  {/bağlantısı yok|anahtarı geçersiz/.test(review.error) && (
+                    <button className="link" onClick={onOpenAiSettings}>
+                      AI ayarlarını aç
+                    </button>
+                  )}
+                </p>
+              )}
+              {aiReview && aiReview.journal === journal && (
+                <div className="ai-review">
+                  <p>{aiReview.result.summary}</p>
+                  <ul>
+                    {aiReview.result.items.map((it, i) => (
+                      <li key={i} className={it.severity}>
+                        <div>
+                          <span className="sev">{SEVERITY[it.severity]}</span> <b>{it.area}</b> — {it.message}
+                        </div>
+                        {it.quote && <blockquote>“{it.quote}”</blockquote>}
+                        {it.suggestion && <div className="suggestion">→ {it.suggestion}</div>}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {aiReview && aiReview.journal !== journal && (
+                <p className="hint">Son AI denetimi başka bir dergi için yapıldı; bu dergi için yeniden denetle.</p>
+              )}
 
               {preview.notes.length > 0 && (
                 <>

@@ -5,9 +5,10 @@ interface Props {
   result: CompileResult | null;
   compiling: boolean;
   onJump: (d: Diagnostic) => void;
+  onAiFix?: () => void;
 }
 
-export function LogPanel({ result, compiling, onJump }: Props) {
+export function LogPanel({ result, compiling, onJump, onAiFix }: Props) {
   const [showRaw, setShowRaw] = useState(false);
   const errors = result?.diagnostics.filter((d) => d.severity === 'error') ?? [];
   const warnings = result?.diagnostics.filter((d) => d.severity === 'warning') ?? [];
@@ -27,6 +28,11 @@ export function LogPanel({ result, compiling, onJump }: Props) {
         <span className={`dot ${compiling ? 'busy' : result ? (result.ok ? 'ok' : 'fail') : ''}`} />
         <span>{summary}</span>
         <span className="spacer" />
+        {!compiling && errors.length > 0 && onAiFix && (
+          <button className="ai-fix" onClick={onAiFix} title="Hatayı Claude ile düzelt">
+            ✨ AI ile düzelt
+          </button>
+        )}
         {result?.output && (
           <button className="link" onClick={() => setShowRaw((s) => !s)}>
             {showRaw ? 'Listeyi göster' : 'Ham çıktıyı göster'}

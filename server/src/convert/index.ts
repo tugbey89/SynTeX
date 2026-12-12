@@ -78,7 +78,7 @@ export function outputName(source: string, j: JournalProfile): string {
   return `${source.replace(/-(prb|prb-letter|acsnano|nanolett|taslak)$/, '')}-${j.suffix}`;
 }
 
-async function analyse(dir: string, mainFile: string, j: JournalProfile, options: ConvertOptions) {
+export async function analyse(dir: string, mainFile: string, j: JournalProfile, options: ConvertOptions) {
   const text = await readFile(safeJoin(dir, mainFile), 'utf8');
   let draft: Draft;
   try {
@@ -99,7 +99,7 @@ async function analyse(dir: string, mainFile: string, j: JournalProfile, options
     introWords: introWordCount(fullBody),
     options,
   });
-  return { draft, stats, checks };
+  return { draft, stats, checks, fullBody };
 }
 
 export async function previewConversion(

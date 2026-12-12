@@ -70,6 +70,49 @@ export interface ConvertPreview {
   outputExists: boolean;
 }
 
+export type AiSource = 'settings' | 'env' | 'profile' | null;
+
+export interface FixEdit {
+  startLine: number;
+  endLine: number;
+  original: string;
+  replacement: string;
+}
+
+export type RewriteAction = 'polish' | 'grammar' | 'shorten' | 'translate' | 'custom';
+
+export type RewriteEvent =
+  | { t: 'delta'; text: string }
+  | { t: 'done'; text: string; warnings: string[] }
+  | { t: 'error'; message: string };
+
+export interface AiReview {
+  summary: string;
+  items: { severity: 'major' | 'minor' | 'suggestion'; area: string; message: string; quote: string; suggestion: string }[];
+}
+
+/** NDJSON akışını olay olay okur. */
+async function* ndjson<T>(url: string, init: RequestInit, signal?: AbortSignal): AsyncGenerator<T> {
+  const res = await fetch(url, { ...init, signal });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error ?? `HTTP ${res.status}`);
+  }
+  const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += value;
+    let nl: number;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line) yield JSON.parse(line) as T;
+    }
+  }
+}
+
 const json = (method: string, body: unknown): RequestInit => ({
   method,
   headers: { 'Content-Type': 'application/json' },
@@ -97,6 +140,16 @@ export const api = {
   doi: (doi: string, existingKeys: string[]) => req<DoiResult>('/api/doi', json('POST', { doi, existingKeys })),
   projects: () => req<string[]>('/api/projects'),
   journals: () => req<Journal[]>('/api/journals'),
+  aiStatus: () => req<{ source: AiSource; model: string }>('/api/ai/status'),
+  aiSetKey: (key: string | null) => req<{ source: AiSource }>('/api/ai/key', json('PUT', { key })),
+  aiFix: (body: { path: string; content: string; diagnostics: Diagnostic[]; log?: string }) =>
+    req<{ explanation: string; edits: FixEdit[] }>('/api/ai/fix', json('POST', body)),
+  aiRewrite: (
+    body: { text: string; action: RewriteAction; instruction?: string; before?: string; after?: string },
+    signal?: AbortSignal,
+  ) => ndjson<RewriteEvent>('/api/ai/rewrite', json('POST', body), signal),
+  aiReview: (project: string, main: string, journal: string) =>
+    req<AiReview>(`${p(project)}/ai/review`, json('POST', { main, journal })),
   convertPreview: (project: string, main: string, journal: string, options: ConvertOptions) =>
     req<ConvertPreview>(`${p(project)}/convert/preview`, json('POST', { main, journal, options })),
   convert: (project: string, main: string, journal: string, options: ConvertOptions, overwrite: boolean) =>

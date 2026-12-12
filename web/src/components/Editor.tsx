@@ -16,6 +16,41 @@ export interface EditorHandle {
   insert(text: string): void;
   /** Belgenin saklanan durumunu unutur (silinen/yeniden adlandırılan dosyalar için). */
   forget(docId: string): void;
+  /** Açık belgedeki seçim; seçim boşsa imlecin bulunduğu paragraf. */
+  getSelection(): TextSelection | null;
+  /** Bir aralığı değiştirir; aralıktaki metin beklenenden farklıysa metni arar. Başarıyı döndürür. */
+  replaceRange(docId: string, from: number, to: number, expected: string, text: string): boolean;
+  /**
+   * Satır düzenlemelerini tek işlemde uygular (tek adımda geri alınır).
+   * Belge editörde hiç açılmamışsa false döner.
+   */
+  applyLineEdits(docId: string, edits: LineEdit[]): boolean;
+}
+
+export interface TextSelection {
+  docId: string;
+  from: number;
+  to: number;
+  text: string;
+  before: string;
+  after: string;
+}
+
+export interface LineEdit {
+  startLine: number;
+  endLine: number;
+  original: string;
+  replacement: string;
+}
+
+/** Satır düzenlemelerini bir metne uygular; asıl satırlar eşleşmezse null döner. */
+export function applyLineEditsToText(text: string, edits: LineEdit[]): string | null {
+  const lines = text.split('\n');
+  for (const e of [...edits].sort((a, b) => b.startLine - a.startLine)) {
+    if (lines.slice(e.startLine - 1, e.endLine).join('\n') !== e.original) return null;
+    lines.splice(e.startLine - 1, e.endLine - e.startLine + 1, ...e.replacement.split('\n'));
+  }
+  return lines.join('\n');
 }
 
 interface Props {
@@ -28,6 +63,8 @@ interface Props {
   reveal: { line: number; nonce: number } | null;
   onChange: (text: string) => void;
   getCompletionData: () => CompletionData;
+  /** Ctrl+Shift+A: yazım asistanı */
+  onAssist?: () => void;
 }
 
 const texLanguage = StreamLanguage.define(stex);
@@ -39,7 +76,7 @@ const theme = EditorView.theme({
   '.cm-tooltip-autocomplete ul li[aria-selected]': { background: '#2f5fd0' },
 });
 
-export function Editor({ ref, docId, content, diagnostics, reveal, onChange, getCompletionData }: Props) {
+export function Editor({ ref, docId, content, diagnostics, reveal, onChange, getCompletionData, onAssist }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   // Her belgenin kendi durumu (geri alma geçmişi, imleç) dosyalar arasında geçişte korunur.
@@ -49,6 +86,8 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
   onChangeRef.current = onChange;
   const dataRef = useRef(getCompletionData);
   dataRef.current = getCompletionData;
+  const assistRef = useRef(onAssist);
+  assistRef.current = onAssist;
   // Kaynak fonksiyonu bir kez oluşturulmalı: CodeMirror sonuçları kaynağın kimliğiyle eşleştirir,
   // her sorguda yeni fonksiyon verilirse sonuçlar "eski" sayılıp atılır.
   const completionSource = useRef(latexCompletionSource(() => dataRef.current())).current;
@@ -98,6 +137,75 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
       states.current.delete(id);
       if (current.current === id) current.current = null;
     },
+    getSelection() {
+      const v = view.current;
+      if (!v || !current.current) return null;
+      const doc = v.state.doc;
+      let { from, to } = v.state.selection.main;
+      if (from === to) {
+        // Boş satırlarla sınırlı paragrafı seç
+        let first = doc.lineAt(from).number;
+        let last = first;
+        // Boş satırlar ve yapı satırları (\begin, \end, \section, \label, yorum) paragraf sınırıdır
+        const STRUCT = /^\s*(\\(begin|end)\{[^}]*\}(\[[^\]]*\])?|\\(chapter|section|subsection|subsubsection|paragraph)\*?\{.*\}(\s*\\label\{[^}]*\})?|\\label\{[^}]*\}|\\maketitle|\\centering|%.*)\s*$/;
+        const blank = (n: number) => !doc.line(n).text.trim() || STRUCT.test(doc.line(n).text);
+        if (blank(first)) return null;
+        while (first > 1 && !blank(first - 1)) first--;
+        while (last < doc.lines && !blank(last + 1)) last++;
+        from = doc.line(first).from;
+        to = doc.line(last).to;
+      }
+      return {
+        docId: current.current,
+        from,
+        to,
+        text: doc.sliceString(from, to),
+        before: doc.sliceString(Math.max(0, from - 3000), from),
+        after: doc.sliceString(to, Math.min(doc.length, to + 3000)),
+      };
+    },
+    replaceRange(id, from, to, expected, text) {
+      const v = view.current;
+      if (!v || current.current !== id) return false;
+      const doc = v.state.doc;
+      if (to > doc.length || doc.sliceString(from, to) !== expected) {
+        const all = doc.toString();
+        const at = all.indexOf(expected);
+        if (at < 0 || all.indexOf(expected, at + 1) >= 0) return false;
+        from = at;
+        to = at + expected.length;
+      }
+      v.dispatch({
+        changes: { from, to, insert: text },
+        selection: { anchor: from, head: from + text.length },
+        scrollIntoView: true,
+      });
+      v.focus();
+      return true;
+    },
+    applyLineEdits(id, edits) {
+      const v = view.current;
+      const state = current.current === id && v ? v.state : states.current.get(id);
+      if (!state) return false;
+      const doc = state.doc;
+      const changes = [];
+      for (const e of edits) {
+        if (e.endLine > doc.lines) return false;
+        const from = doc.line(e.startLine).from;
+        const to = doc.line(e.endLine).to;
+        if (doc.sliceString(from, to) !== e.original) return false;
+        changes.push({ from, to, insert: e.replacement });
+      }
+      if (current.current === id && v) {
+        const first = changes.length ? Math.min(...changes.map((c) => c.from)) : 0;
+        v.dispatch({ changes, selection: { anchor: first }, scrollIntoView: true });
+        v.focus();
+      } else {
+        const next = state.update({ changes }).state;
+        states.current.set(id, next);
+      }
+      return true;
+    },
   }));
 
   useEffect(() => {
@@ -111,7 +219,16 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
           doc: content,
           extensions: [
             basicSetup,
-            keymap.of([indentWithTab]),
+            keymap.of([
+              indentWithTab,
+              {
+                key: 'Mod-Shift-a',
+                run: () => {
+                  assistRef.current?.();
+                  return true;
+                },
+              },
+            ]),
             texLanguage,
             EditorState.languageData.of(() => [{ autocomplete: completionSource }]),
             EditorView.lineWrapping,

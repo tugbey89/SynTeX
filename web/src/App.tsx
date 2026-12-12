@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { asciiFold, parseBib, type BibEntry } from '../../shared/bibtex.ts';
-import { api, type CompileResult, type Diagnostic, type FileEntry } from './api';
+import { api, type AiSource, type CompileResult, type Diagnostic, type FileEntry, type FixEdit } from './api';
+import { AiSettingsDialog, AssistDialog, FixDialog } from './components/AiDialogs';
 import { ConvertDialog } from './components/ConvertDialog';
 import { ConfirmDialog, PromptDialog } from './components/Dialog';
 import { DoiDialog } from './components/DoiDialog';
-import { Editor, type EditorHandle } from './components/Editor';
+import { Editor, applyLineEditsToText, type EditorHandle, type TextSelection } from './components/Editor';
 import { FilePreview } from './components/FilePreview';
 import { FileTree } from './components/FileTree';
 import { LogPanel } from './components/LogPanel';
@@ -50,6 +51,7 @@ export function App() {
   const [dialog, setDialog] = useState<ReactNode>(null);
   const [pendingInsert, setPendingInsert] = useState<{ path: string; text: string } | null>(null);
   const [split, setSplit] = useState(() => Number(localStorage.getItem('syntex.split')) || 50);
+  const [aiSource, setAiSource] = useState<AiSource | undefined>(undefined);
 
   // Düzenlenen metinler burada tutulur; her tuş vuruşunda yeniden çizim olmasın diye state değil.
   const buffers = useRef(new Map<string, string>());
@@ -407,6 +409,7 @@ export function App() {
         main={main}
         images={files.filter((f) => /\.(png|jpe?g|pdf)$/i.test(f.path)).map((f) => f.path)}
         beforeAnalyse={saveAll}
+        onOpenAiSettings={openAiSettings}
         onClose={closeDialog}
         onOpenProject={async (name) => {
           closeDialog();
@@ -463,6 +466,69 @@ export function App() {
     return () => window.removeEventListener('beforeunload', warn);
   }, []);
 
+  // --- AI -------------------------------------------------------------------
+
+  useEffect(() => {
+    api.aiStatus().then((s) => setAiSource(s.source)).catch(() => setAiSource(null));
+  }, []);
+
+  const openAiSettings = useCallback(() => {
+    setDialog(<AiSettingsDialog onChanged={setAiSource} onClose={closeDialog} />);
+  }, [closeDialog]);
+
+  const aiFix = () => {
+    if (!project || !result) return;
+    const textFiles = new Set(files.filter((f) => f.type === 'text').map((f) => f.path));
+    const errors = result.diagnostics.filter((d) => d.severity === 'error');
+    const target = errors.find((d) => d.file && textFiles.has(d.file))?.file ?? main;
+    if (!target) return;
+    const content = buffers.current.get(target);
+    if (content === undefined) return;
+    const diagnostics = errors.filter((d) => !d.file || d.file === target);
+    setDialog(
+      <FixDialog
+        request={{ path: target, content, diagnostics: diagnostics.length ? diagnostics : errors, log: result.output }}
+        onOpenSettings={openAiSettings}
+        onClose={closeDialog}
+        onApply={(path, edits) => applyFix(path, edits)}
+      />,
+    );
+  };
+
+  const applyFix = (path: string, edits: FixEdit[]): boolean => {
+    if (!project) return false;
+    const id = docId(path);
+    const firstLine = Math.min(...edits.map((e) => e.startLine));
+    if (path === editorPath && !previewing) {
+      return editor.current?.applyLineEdits(id, edits) ?? false;
+    }
+    // Dosya editörde açık değil: metni güncelle, sonra dosyayı aç
+    const next = applyLineEditsToText(buffers.current.get(path) ?? '', edits);
+    if (next === null) return false;
+    buffers.current.set(path, next);
+    editor.current?.setText(id, next);
+    setDirty((d) => new Set(d).add(path));
+    const f = files.find((x) => x.path === path);
+    if (f) openFile(project, f).then(() => setReveal({ line: firstLine, nonce: Date.now() }));
+    return true;
+  };
+
+  const assist = useCallback(() => {
+    const sel = editor.current?.getSelection();
+    if (!sel || !sel.text.trim()) {
+      setMessage('Yazım asistanı için editörde bir metin seç (ya da imleci bir paragrafın içine koy).');
+      return;
+    }
+    setDialog(
+      <AssistDialog
+        selection={sel}
+        onOpenSettings={openAiSettings}
+        onClose={closeDialog}
+        onReplace={(s: TextSelection, text: string) => editor.current?.replaceRange(s.docId, s.from, s.to, s.text, text) ?? false}
+      />,
+    );
+  }, [openAiSettings, closeDialog]);
+
   const jumpTo = useCallback(
     async (d: Diagnostic) => {
       if (!project || d.line === null) return;
@@ -517,7 +583,7 @@ export function App() {
         <button className="primary" onClick={saveAndCompile} disabled={compiling || !main}>
           {compiling ? 'Derleniyor…' : 'Kaydet ve derle'} <kbd>Ctrl+S</kbd>
         </button>
-        <label className="toggle">
+        <label className="toggle" title="Yazarken otomatik derle">
           <input
             type="checkbox"
             checked={autoCompile}
@@ -526,15 +592,26 @@ export function App() {
               localStorage.setItem('syntex.auto', e.target.checked ? '1' : '0');
             }}
           />
-          Otomatik derle
+          <span className="label">Otomatik derle</span>
+          <span className="short">Oto</span>
         </label>
         <button onClick={addFromDoi} disabled={!project} title="DOI'den BibTeX girdisi ekle">
-          📚 Kaynak ekle (DOI)
+          📚<span className="label"> Kaynak ekle (DOI)</span>
         </button>
         <button onClick={openConvert} disabled={!project || !main} title="Taslağı dergi formatına dönüştür">
-          ⇄ Dergiye dönüştür
+          ⇄<span className="label"> Dergiye dönüştür</span>
+        </button>
+        <button onClick={assist} disabled={!editorDoc || previewing} title="Seçili metni AI ile düzenle (Ctrl+Shift+A)">
+          ✨<span className="label"> Yazım asistanı</span>
         </button>
         <span className="spacer" />
+        <button
+          className={`ai-status ${aiSource ? 'on' : 'off'}`}
+          onClick={openAiSettings}
+          title={aiSource ? 'Claude API bağlı' : 'Claude API bağlı değil: ayarlamak için tıkla'}
+        >
+          AI {aiSource ? '●' : '○'}
+        </button>
         {tectonic === null && <span className="warn">Tectonic kurulu değil, derleme yapılamaz</span>}
         {tectonic && <span className="muted">{tectonic}</span>}
       </header>
@@ -583,9 +660,10 @@ export function App() {
                 reveal={reveal}
                 onChange={onChange}
                 getCompletionData={getCompletionData}
+                onAssist={assist}
               />
             </div>
-            <LogPanel result={result} compiling={compiling} onJump={jumpTo} />
+            <LogPanel result={result} compiling={compiling} onJump={jumpTo} onAiFix={aiFix} />
           </section>
           <div className="divider" onMouseDown={startDrag} />
           <section className="pdf-pane">

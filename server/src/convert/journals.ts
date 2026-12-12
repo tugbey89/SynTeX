@@ -37,6 +37,8 @@ export interface JournalProfile {
   /** Kuralların alındığı resmî sayfalar */
   sources: string[];
   options: (keyof ConvertOptions)[];
+  /** AI içerik denetiminin odaklanacağı noktalar (İngilizce, modele gider) */
+  reviewFocus: string;
   render(d: Draft, o: ConvertOptions): { tex: string; notes: string[] };
   check(ctx: CheckContext): Check[];
 }
@@ -252,6 +254,13 @@ const prb: JournalProfile = {
   publisher: 'APS',
   articleType: 'Regular Article',
   suffix: 'prb',
+  reviewFocus: `Physical Review B (APS), Regular Article. Condensed-matter and materials physics.
+- The abstract must be self-contained: state the problem, the approach and the main quantitative results; no citations, no undefined acronyms.
+- The introduction should place the work in the context of prior literature and state clearly what is new.
+- Physical claims must be supported by data, figures or derivations in the text; flag overstated claims ("first", "novel", "unprecedented") that are not substantiated.
+- Methods (computational parameters, sample preparation, measurement conditions) should be detailed enough to reproduce the results.
+- Every figure and table should be referred to in the text; equations should be numbered when referenced.
+- APS requires a Data Availability Statement.`,
   sources: PRB_SOURCES,
   options: [],
   render: (d) => renderRevtex(d, 'prb'),
@@ -263,6 +272,12 @@ const prbLetter: JournalProfile = {
   id: 'prb-letter',
   articleType: 'Letter',
   suffix: 'prb-letter',
+  reviewFocus: `Physical Review B (APS), Letter (max. ~4500 word equivalents).
+- A Letter must report results of significant importance and broad interest that justify rapid publication; judge whether the manuscript makes this case explicitly.
+- The abstract must be self-contained, without citations or undefined acronyms.
+- Text must be concise; flag material that could move to the Supplemental Material.
+- Claims must be supported by the data shown; flag overstated novelty claims.
+- APS requires a Data Availability Statement.`,
   check: (ctx) => {
     const len = apsLength(ctx.stats);
     const lenCheck: Check =
@@ -352,6 +367,13 @@ const acsNano: JournalProfile = {
   publisher: 'ACS',
   articleType: 'Article',
   suffix: 'acsnano',
+  reviewFocus: `ACS Nano (ACS), Article. Nanoscience and nanotechnology across chemistry, physics, materials science, biology and engineering.
+- The abstract (about 250 words) must be self-contained, contain no references, and convey the significance to nanoscience.
+- The introduction is unheaded and should be at most ~1000 words; it should end with a clear statement of what the work achieves.
+- Expected sections: Results and Discussion, Conclusions, Methods/Experimental Section (last text section).
+- Assess whether the nanoscale aspect and broad significance are clear to a general nano audience.
+- Flag overstated or unsupported claims and missing experimental details needed for reproducibility.
+- Keywords: 5-7, lowercase. A graphical table-of-contents entry is required.`,
   sources: ['https://researcher-resources.acs.org/publish/author_guidelines?coden=ancac3'],
   options: ['tocImage'],
   render: (d, o) =>
@@ -389,6 +411,11 @@ const nanoLetters: JournalProfile = {
   publisher: 'ACS',
   articleType: 'Letter',
   suffix: 'nanolett',
+  reviewFocus: `Nano Letters (ACS), Letter. Short reports of fundamental nanoscience research with broad significance.
+- Abstract at most 150 words, self-contained, no references.
+- The text should be brief (preferred 1500-4000 words), continuous, without separate section headings; detailed experimental procedures belong in the Supporting Information.
+- The opening paragraph must convey why the result matters to a broad nanoscience audience; judge the novelty and the urgency of the finding.
+- Flag overstated claims, missing controls, and conclusions not supported by the figures.`,
   sources: ['https://researcher-resources.acs.org/publish/author_guidelines?coden=nalefd'],
   options: ['tocImage', 'removeHeadings'],
   render: (d, o) =>
@@ -429,6 +456,7 @@ const draftArticle: JournalProfile = {
   publisher: 'article',
   articleType: 'Dergiden bağımsız',
   suffix: 'taslak',
+  reviewFocus: `General physics/nanoscience journal article draft. Assess clarity of the abstract and introduction, whether the novelty is stated, whether claims are supported by the results, reproducibility of methods, and consistency of terminology, notation and figure references.`,
   sources: [],
   options: [],
   render: (d) => {

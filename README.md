@@ -48,6 +48,23 @@ AI destekli, bilgisayarında yerel çalışan bir LaTeX editörü. Akademik maka
 > [Nano Letters](https://researcher-resources.acs.org/publish/author_guidelines?coden=nalefd)).
 > Rehberler değişebilir; göndermeden önce kontrol et.
 
+**AI özellikleri (Adım 4, Claude API)**
+- **✨ AI ile düzelt**: derleme hata verince günlük panelinde çıkar. Claude hatalı dosyayı ve derleyici çıktısını okur,
+  en küçük düzeltmeyi önerir; öneri satır satır fark olarak gösterilir, onaylarsan editöre uygulanır (Ctrl+Z ile geri alınır).
+- **✨ Yazım asistanı** (<kbd>Ctrl+Shift+A</kbd>): seçili metni (seçim yoksa imlecin bulunduğu paragrafı) akademik dile
+  çevirir, dilbilgisini düzeltir, kısaltır, Türkçeden İngilizceye çevirir ya da yazdığın talimatı uygular. Yanıt canlı akar,
+  sonuç kelime düzeyinde fark olarak gösterilir. Kaybolan ya da eklenen `\cite`, `\ref`, `\label` ve formüller uyarılır.
+- **AI içerik denetimi**: dönüştürme penceresinde makaleyi seçilen derginin beklentilerine göre okur (özetin kendi başına
+  yeterliliği, yenilik ve önem vurgusu, desteklenmeyen iddialar, eksik yöntem ayrıntıları) ve alıntılı, önem sırasına
+  göre bulgular verir. Sayım ve biçim kuralları zaten otomatik denetlendiği için tekrar edilmez.
+- Model: Claude Opus 5.5. Bir istek güvenlik sınıflandırıcısına takılırsa API'nin sunucu tarafı yedek model özelliği
+  (`fallbacks: "default"`) isteği uygun bir modelle yeniden çalıştırır.
+
+> **AI bağlantısı:** En kolayı terminalde `ant auth login` çalıştırıp Claude Console hesabınla tarayıcıda giriş yapmak
+> (anahtar gerekmez). Alternatif olarak `ANTHROPIC_API_KEY` ortam değişkenini ayarla ya da anahtarı uygulamadaki
+> **AI** düğmesinden gir; o zaman anahtar `~/.config/syntex/settings.json` dosyasında yalnızca senin okuyabileceğin
+> izinlerle saklanır. AI istekleri seçilen metni ya da makale içeriğini Anthropic'e gönderir ve API hesabından ücretlendirilir.
+
 ## Kurulum
 
 Gerekenler: Node.js 22+ ve [Tectonic](https://tectonic-typesetting.github.io).
@@ -89,9 +106,10 @@ Ardından tarayıcıda http://127.0.0.1:5173 adresini aç. Testler için `npm te
 
 ```
 server/   Fastify sunucusu: proje/dosya işlemleri, yükleme, DOI sorgusu, Tectonic ile derleme,
-          dergi dönüştürme (src/convert: ayrıştırıcı, dergi profilleri, kural denetimi)
+          dergi dönüştürme (src/convert: ayrıştırıcı, dergi profilleri, kural denetimi),
+          Claude API (src/ai: hata düzeltme, yazım asistanı, içerik denetimi)
 web/      React arayüzü: editör, PDF önizleme, derleme günlüğü, dosya ağacı, pencereler
-shared/   Sunucu ve arayüzün ortak kodu (BibTeX ayrıştırıcı)
+shared/   Sunucu ve arayüzün ortak kodu (BibTeX ayrıştırıcı, kelime farkı)
 projects/ Makale projeleri (derleme çıktıları her projenin .syntex/ klasöründe)
 ```
 
@@ -99,6 +117,6 @@ projects/ Makale projeleri (derleme çıktıları her projenin .syntex/ klasör�
 
 1. ~~MVP: editör, derleme, PDF önizleme~~
 2. ~~Proje ve kaynakça yönetimi: yeni proje/dosya oluşturma, görsel yükleme, DOI'den BibTeX~~
-3. ~~Dergi dönüştürme: PRB, ACS Nano, Nano Letters~~ (sonra: diğer dergiler, AI ile kural denetimi)
-4. AI özellikleri: yazım asistanı, hata düzeltme, dergi kurallarının denetimi
+3. ~~Dergi dönüştürme: PRB, ACS Nano, Nano Letters~~ (sonra: diğer dergiler)
+4. ~~AI özellikleri: yazım asistanı, hata düzeltme, dergi kurallarının denetimi~~
 5. Cilalama: SyncTeX (PDF ↔ kaynak), masaüstü paketi
