@@ -3,10 +3,10 @@ import { relative, sep } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
 /**
- * SyncTeX (.synctex.gz) ayrıştırıcısı: PDF konumu ↔ kaynak satırı.
+ * SyncTeX (.synctex.gz) parser: PDF position ↔ source line.
  *
- * Kayıtlar TeX "scaled point" (sp) biriminde, sayfanın sol üst köşesine göredir; y taban çizgisidir.
- * PDF noktasına (bp) çevirme: bp = sp / 65536 × 72 / 72.27.
+ * Records are in TeX scaled points (sp), relative to the page's top-left corner; y is the baseline.
+ * Converting to PDF points (bp): bp = sp / 65536 × 72 / 72.27.
  */
 
 const SP_PER_BP = (65536 * 72.27) / 72;
@@ -22,7 +22,7 @@ interface Rec {
   w: number;
   h: number;
   d: number;
-  /** Bu kaydı içeren kutunun dizinindeki yeri (-1: sayfa) */
+  /** Index of the box containing this record (-1: the page) */
   parent: number;
 }
 
@@ -31,21 +31,21 @@ interface Page {
 }
 
 export interface SyncData {
-  /** etiket → proje içindeki göreli yol (proje dışı ve paket dosyaları yok) */
+  /** tag → path relative to the project (no files outside the project or packages) */
   inputs: Map<number, string>;
   pages: Map<number, Page>;
 }
 
 export interface Box {
   page: number;
-  /** PDF noktası, sayfanın sol üst köşesine göre */
+  /** PDF points, relative to the page's top-left corner */
   x: number;
   y: number;
   w: number;
   h: number;
 }
 
-/** Proje içinde, gizli olmayan (ör. .syntex/build/main.bbl değil) bir dosya mı? */
+/** Is it a non-hidden file inside the project (e.g. not .syntex/build/main.bbl)? */
 const isProjectFile = (rel: string) => !!rel && !rel.startsWith('..') && !rel.startsWith('/') && !rel.split('/').some((p) => p.startsWith('.'));
 
 const REC_RE = /^([[(hvkg$xr])(\d+),(-?\d+):(-?\d+),(-?\d+)(?::(-?\d+)(?:,(-?\d+),(-?\d+))?)?/;
@@ -72,7 +72,7 @@ export function parseSynctex(text: string, projectDir: string): SyncData {
       continue;
     }
     if (line.startsWith('Input:')) {
-      // İçerik sırasında da yeni girdi tanımlanabilir
+      // New inputs can also be declared in the content section
       const m = /^Input:(\d+):(.*)$/.exec(line);
       if (m && m[2]) {
         const rel = relative(projectDir, m[2]).split(sep).join('/');
@@ -117,7 +117,7 @@ export function parseSynctex(text: string, projectDir: string): SyncData {
   return { inputs, pages };
 }
 
-// --- Önbellek ----------------------------------------------------------------------
+// --- Cache -------------------------------------------------------------------------
 
 const cache = new Map<string, { mtime: number; data: SyncData }>();
 
@@ -136,7 +136,7 @@ export async function loadSynctex(file: string, projectDir: string): Promise<Syn
   return data;
 }
 
-// --- PDF → kaynak --------------------------------------------------------------------
+// --- PDF → source --------------------------------------------------------------------
 
 export function inverseSearch(data: SyncData, pageNo: number, xBp: number, yBp: number): { file: string; line: number } | null {
   const page = data.pages.get(pageNo);
@@ -146,7 +146,7 @@ export function inverseSearch(data: SyncData, pageNo: number, xBp: number, yBp: 
   const recs = page.recs;
   const valid = (r: Rec) => data.inputs.has(r.tag) && r.line > 0;
 
-  // 1) Noktayı içeren en küçük yatay kutu (bir metin satırı)
+  // 1) The smallest horizontal box containing the point (a text line)
   let best = -1;
   let bestArea = Infinity;
   recs.forEach((r, i) => {
@@ -160,13 +160,13 @@ export function inverseSearch(data: SyncData, pageNo: number, xBp: number, yBp: 
   });
 
   const pick = (candidates: number[]) => {
-    // Tıklanan noktanın solundaki en yakın düğüm (kelime aralığı, kern, formül)
+    // The nearest node left of the clicked point (word space, kern, math)
     let chosen = -1;
     let dist = Infinity;
     for (const i of candidates) {
       const r = recs[i];
       if (!valid(r)) continue;
-      const dx = px >= r.x ? px - r.x : (r.x - px) * 3; // soldakiler tercih edilir
+      const dx = px >= r.x ? px - r.x : (r.x - px) * 3; // prefer nodes on the left
       const dy = Math.abs(py - r.y);
       const dd = dx + dy * 4;
       if (dd < dist) {
@@ -189,7 +189,7 @@ export function inverseSearch(data: SyncData, pageNo: number, xBp: number, yBp: 
     if (valid(recs[best])) return { file: data.inputs.get(recs[best].tag)!, line: recs[best].line };
   }
 
-  // 2) Kutu yoksa (kenar boşluğu, satır arası): sayfadaki en yakın kayıt
+  // 2) No box (margin, between lines): the nearest record on the page
   let chosen = -1;
   let dist = Infinity;
   recs.forEach((r, i) => {
@@ -214,7 +214,7 @@ export function forwardSearch(data: SyncData, file: string, line: number): Box[]
   const tags = new Set([...data.inputs].filter(([, f]) => f === file).map(([t]) => t));
   if (!tags.size) return [];
 
-  // Bu dosyadaki tüm satır numaraları; tam eşleşme yoksa sonraki (yoksa önceki) en yakın satır
+  // All line numbers in this file; without an exact match, the nearest following (else preceding) line
   const lines = new Set<number>();
   for (const p of data.pages.values()) for (const r of p.recs) if (tags.has(r.tag) && r.line > 0) lines.add(r.line);
   if (!lines.size) return [];
@@ -230,7 +230,7 @@ export function forwardSearch(data: SyncData, file: string, line: number): Box[]
     const hits = recs.map((r, i) => [r, i] as const).filter(([r]) => tags.has(r.tag) && r.line === target);
     if (!hits.length) continue;
 
-    // Her eşleşmenin içinde bulunduğu metin satırı kutusunu vurgula
+    // Highlight the text line box containing each match
     const boxes = new Map<number, Box>();
     for (const [r, i] of hits) {
       let boxIdx = r.kind === 'hbox' && r.w > 0 ? i : -1;
@@ -245,7 +245,7 @@ export function forwardSearch(data: SyncData, file: string, line: number): Box[]
         boxes.set(-1 - i, toBox(pageNo, r.x, r.y - h, Math.max(r.w, 20 * SP_PER_BP), h + 3 * SP_PER_BP));
       }
     }
-    // İç içe kutularda dıştakini bırak, aynı satırdakileri birleştir
+    // For nested boxes keep the outer one; merge boxes on the same line
     return mergeBoxes([...boxes.values()]);
   }
   return [];

@@ -3,7 +3,7 @@
   "productName": "SynTeX",
   "private": true,
   "version": "0.1.0",
-  "description": "AI destekli, yerel çalışan LaTeX editörü",
+  "description": "AI-assisted LaTeX editor that runs locally",
   "author": "SynTeX",
   "type": "module",
   "main": "dist/main.mjs",

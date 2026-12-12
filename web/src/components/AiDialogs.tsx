@@ -4,7 +4,7 @@ import { api, type AiSource, type Diagnostic, type FixEdit, type RewriteAction }
 import { Dialog, useAsyncAction } from './Dialog';
 import type { TextSelection } from './Editor';
 
-/** Kelime düzeyinde fark: silinenler kırmızı üstü çizili, eklenenler yeşil. */
+/** Word-level diff: deletions in red strikethrough, insertions in green. */
 export function DiffView({ before, after }: { before: string; after: string }) {
   const ops = diffWords(before, after);
   return (
@@ -22,17 +22,17 @@ export function DiffView({ before, after }: { before: string; after: string }) {
   );
 }
 
-const NO_CREDENTIALS = 'Claude API bağlantısı yok';
+const NO_CREDENTIALS = 'Claude API not connected';
 
 function AiError({ message, onOpenSettings }: { message: string; onOpenSettings: () => void }) {
   return (
     <div className="form-error">
       {message}
-      {(message.startsWith(NO_CREDENTIALS) || message.startsWith('API anahtarı geçersiz')) && (
+      {(message.startsWith(NO_CREDENTIALS) || message.startsWith('Invalid API key')) && (
         <>
           {' '}
           <button className="link" onClick={onOpenSettings}>
-            AI ayarlarını aç
+            Open AI settings
           </button>
         </>
       )}
@@ -43,9 +43,9 @@ function AiError({ message, onOpenSettings }: { message: string; onOpenSettings:
 // --- Ayarlar ---------------------------------------------------------------
 
 const SOURCE_TEXT: Record<Exclude<AiSource, null>, string> = {
-  settings: 'SynTeX ayarlarına kaydedilmiş API anahtarı kullanılıyor.',
-  env: 'ANTHROPIC_API_KEY ortam değişkeni kullanılıyor.',
-  profile: '`ant auth login` ile oluşturulan oturum kullanılıyor.',
+  settings: 'Using the API key saved in SynTeX settings.',
+  env: 'Using the ANTHROPIC_API_KEY environment variable.',
+  profile: 'Using the session created with `ant auth login`.',
 };
 
 export function AiSettingsDialog({ onChanged, onClose }: { onChanged: (s: AiSource) => void; onClose: () => void }) {
@@ -71,33 +71,33 @@ export function AiSettingsDialog({ onChanged, onClose }: { onChanged: (s: AiSour
 
   return (
     <Dialog
-      title="AI ayarları (Claude API)"
+      title="AI settings (Claude API)"
       onClose={onClose}
       footer={
         <>
           {source === 'settings' && (
             <button className="danger-text" disabled={busy} onClick={() => save(null)}>
-              Kayıtlı anahtarı sil
+              Delete saved key
             </button>
           )}
           <span className="spacer" />
-          <button onClick={onClose}>Kapat</button>
+          <button onClick={onClose}>Close</button>
           <button className="primary" disabled={busy || !key.trim()} onClick={() => save(key)}>
-            Kaydet
+            Save
           </button>
         </>
       }
     >
       <p className={source ? 'ok-text' : 'muted'}>
-        {source === undefined ? 'Denetleniyor…' : source ? `✓ ${SOURCE_TEXT[source]}` : 'Henüz bir bağlantı yok.'}
+        {source === undefined ? 'Checking…' : source ? `✓ ${SOURCE_TEXT[source]}` : 'Not connected yet.'}
         {model && <span className="muted"> Model: {model}</span>}
       </p>
       <p className="hint">
-        En kolay yol: terminalde <code>ant auth login</code> çalıştırıp tarayıcıda Claude Console hesabınla giriş yap; anahtar
-        gerekmez. Ya da <code>ANTHROPIC_API_KEY</code> ortam değişkenini ayarla veya anahtarı aşağıya yapıştır.
+        Easiest: run <code>ant auth login</code> in a terminal and sign in with your Claude Console account in the browser; no
+        key needed. Or set the <code>ANTHROPIC_API_KEY</code> environment variable, or paste a key below.
       </p>
       <label className="field">
-        <span>API anahtarı</span>
+        <span>API key</span>
         <input
           type="password"
           autoComplete="off"
@@ -108,16 +108,16 @@ export function AiSettingsDialog({ onChanged, onClose }: { onChanged: (s: AiSour
         />
       </label>
       <p className="hint">
-        Anahtar yalnızca bu bilgisayarda, <code>~/.config/syntex/settings.json</code> dosyasında (sadece senin okuyabileceğin
-        izinlerle) saklanır ve tarayıcıya geri gönderilmez. AI istekleri seçtiğin metni ve makale içeriğini Anthropic'e gönderir;
-        kullanım API hesabından ücretlendirilir.
+        The key is stored only on this computer, in <code>~/.config/syntex/settings.json</code> (readable only by you), and is
+        never sent back to the browser. AI requests send the selected text and paper content to Anthropic; usage is billed to
+        your API account.
       </p>
       {error && <p className="form-error">{error}</p>}
     </Dialog>
   );
 }
 
-// --- Derleme hatası düzeltme -------------------------------------------------------
+// --- Compile error fix --------------------------------------------------------------
 
 export interface FixRequest {
   path: string;
@@ -147,27 +147,27 @@ export function FixDialog({ request, onApply, onOpenSettings, onClose }: FixProp
   const apply = () => {
     if (!result) return;
     if (onApply(request.path, result.edits)) onClose();
-    else setApplyError('Dosya bu arada değişmiş; düzeltme uygulanamadı. Yeniden derleyip tekrar dene.');
+    else setApplyError('The file changed in the meantime, so the fix couldn\'t be applied. Compile again and retry.');
   };
 
   const errors = request.diagnostics.filter((d) => d.severity === 'error');
 
   return (
     <Dialog
-      title="Derleme hatasını AI ile düzelt"
+      title="Fix compile error with AI"
       onClose={onClose}
       wide
       footer={
         <>
-          <span className="footer-note">Değişiklik editöre uygulanır; Ctrl+Z ile geri alabilir, Ctrl+S ile kaydedip derleyebilirsin.</span>
-          <button onClick={onClose}>Vazgeç</button>
+          <span className="footer-note">The change is applied in the editor; undo with Ctrl+Z, or save and compile with Ctrl+S.</span>
+          <button onClick={onClose}>Cancel</button>
           {result && !result.edits.length && (
             <button onClick={ask} disabled={busy}>
-              Tekrar dene
+              Try again
             </button>
           )}
           <button className="primary" disabled={busy || !result?.edits.length} onClick={apply}>
-            Düzeltmeyi uygula
+            Apply fix
           </button>
         </>
       }
@@ -183,12 +183,12 @@ export function FixDialog({ request, onApply, onOpenSettings, onClose }: FixProp
           </li>
         ))}
       </ul>
-      {busy && <p className="muted ai-busy">Claude hatayı inceliyor…</p>}
+      {busy && <p className="muted ai-busy">Claude is looking at the error…</p>}
       {error && <AiError message={error} onOpenSettings={onOpenSettings} />}
       {result && (
         <>
           <p className="ai-explanation">{result.explanation}</p>
-          {result.edits.length === 0 && <p className="muted">Bu dosyada yapılacak bir değişiklik önerilmedi.</p>}
+          {result.edits.length === 0 && <p className="muted">No changes were suggested for this file.</p>}
           {result.edits.map((e, i) => (
             <div key={i} className="hunk">
               <div className="hunk-head">
@@ -205,13 +205,13 @@ export function FixDialog({ request, onApply, onOpenSettings, onClose }: FixProp
   );
 }
 
-// --- Yazım asistanı -------------------------------------------------------------
+// --- Writing assistant ----------------------------------------------------------
 
 const ACTIONS: { id: RewriteAction; label: string; title: string }[] = [
-  { id: 'polish', label: 'Akademik dil', title: 'Anlamı koruyarak akıcılığı ve akademik üslubu iyileştir' },
-  { id: 'grammar', label: 'Dilbilgisi', title: 'Yalnızca dilbilgisi, yazım ve noktalama hatalarını düzelt' },
-  { id: 'shorten', label: 'Kısalt', title: 'İçerik kaybetmeden yaklaşık %30 kısalt' },
-  { id: 'translate', label: 'İngilizceye çevir', title: 'Türkçe metni akademik İngilizceye çevir' },
+  { id: 'polish', label: 'Academic tone', title: 'Improve flow and academic style while keeping the meaning' },
+  { id: 'grammar', label: 'Grammar', title: 'Fix only grammar, spelling and punctuation' },
+  { id: 'shorten', label: 'Shorten', title: 'Shorten by about 30% without losing content' },
+  { id: 'translate', label: 'Translate to English', title: 'Translate text in another language into academic English' },
 ];
 
 interface AssistProps {
@@ -262,23 +262,23 @@ export function AssistDialog({ selection, onReplace, onOpenSettings, onClose }: 
   const replace = () => {
     if (!final) return;
     if (onReplace(selection, final.text)) onClose();
-    else setError('Seçili metin bu arada değişmiş; değişiklik uygulanamadı. Metni yeniden seçip dene.');
+    else setError('The selected text changed in the meantime, so the edit couldn\'t be applied. Select the text again and retry.');
   };
 
   return (
     <Dialog
-      title="Yazım asistanı"
+      title="Writing assistant"
       onClose={onClose}
       wide
       footer={
         <>
           <span className="footer-note">
-            {selection.text.split(/\s+/).filter(Boolean).length} kelime seçili
+            {selection.text.split(/\s+/).filter(Boolean).length} words selected
           </span>
-          <button onClick={onClose}>Kapat</button>
-          {final && <button onClick={() => navigator.clipboard.writeText(final.text)}>Kopyala</button>}
+          <button onClick={onClose}>Close</button>
+          {final && <button onClick={() => navigator.clipboard.writeText(final.text)}>Copy</button>}
           <button className="primary" disabled={!final || busy} onClick={replace}>
-            Metni değiştir
+            Replace text
           </button>
         </>
       }
@@ -292,13 +292,13 @@ export function AssistDialog({ selection, onReplace, onOpenSettings, onClose }: 
       </div>
       <div className="assist-custom">
         <input
-          placeholder="Ya da ne istediğini yaz: ör. “ikinci cümleyi daha temkinli yaz”"
+          placeholder="Or describe what you want, e.g. “make the second sentence more cautious”"
           value={instruction}
           onChange={(e) => setInstruction(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && !busy && start('custom')}
         />
         <button disabled={busy || !instruction.trim()} onClick={() => start('custom')}>
-          Uygula
+          Apply
         </button>
       </div>
 
@@ -306,7 +306,7 @@ export function AssistDialog({ selection, onReplace, onOpenSettings, onClose }: 
 
       {!action && <pre className="diff original">{selection.text}</pre>}
       {action && !final && (
-        <pre className="diff streaming">{streamed || <span className="muted">Claude düşünüyor…</span>}</pre>
+        <pre className="diff streaming">{streamed || <span className="muted">Claude is thinking…</span>}</pre>
       )}
       {final && (
         <>
@@ -321,8 +321,8 @@ export function AssistDialog({ selection, onReplace, onOpenSettings, onClose }: 
         </>
       )}
       <p className="hint">
-        Kısayol: metni seçip <kbd>Ctrl+Shift+A</kbd>. Seçim yoksa imlecin bulunduğu paragraf kullanılır. AI yeni bulgu ya da atıf
-        eklememeye yönlendirilir; yine de değişiklikleri okuyarak kabul et.
+        Shortcut: select text and press <kbd>Ctrl+Shift+A</kbd>. With no selection, the paragraph at the cursor is used. The AI is
+        told not to add new findings or citations; still, read the changes before accepting them.
       </p>
     </Dialog>
   );

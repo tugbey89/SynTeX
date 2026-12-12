@@ -1,13 +1,13 @@
 /**
- * Basit BibTeX ayrıştırıcı ve biçimlendirici. Sunucu ve arayüz ortak kullanır.
- * Tam bir BibTeX gerçeklemesi değil: @string makrolarını açmaz, ama makalelerdeki
- * olağan girdileri (iç içe süslü parantez, tırnak, çıplak sayı/ay) doğru okur.
+ * Simple BibTeX parser and formatter, shared by the server and the interface.
+ * Not a full BibTeX implementation: it doesn't expand @string macros, but it reads the
+ * usual entries in papers (nested braces, quotes, bare numbers/months) correctly.
  */
 
 export interface BibField {
-  /** Dış süslü parantez veya tırnaklar atılmış değer. */
+  /** The value with outer braces or quotes removed. */
   value: string;
-  /** Değer çıplak mıydı (ör. `year = 2020`, `month = may`)? */
+  /** Was the value bare (e.g. `year = 2020`, `month = may`)? */
   bare: boolean;
 }
 
@@ -69,7 +69,7 @@ export function parseBib(text: string): BibEntry[] {
         }
         if (c === '{') depth++;
         else if (c === '}') {
-          if (depth === 0) break; // girdinin kapanışı
+          if (depth === 0) break; // end of the entry
           depth--;
         } else if (c === '"' && depth === 0) inQuote = !inQuote;
         else if ((c === ',' || c === close) && depth === 0 && !inQuote) break;
@@ -122,7 +122,7 @@ export function formatEntry(e: BibEntry): string {
   return `@${e.type}{${e.key},\n${lines.join(',\n')}\n}`;
 }
 
-/** Türkçe ve aksanlı harfleri ASCII'ye indirger: "Çağlar" → "caglar". */
+/** Folds Turkish and accented letters to ASCII: "Çağlar" → "caglar". */
 export function asciiFold(s: string): string {
   return s
     .replace(/ı/g, 'i')
@@ -138,7 +138,7 @@ const STOP_WORDS = new Set([
   'can', 'be', 'bir', 've', 'ile', 'icin', 'bu',
 ]);
 
-/** "soyad + yıl + başlığın ilk anlamlı kelimesi" biçiminde benzersiz anahtar üretir. */
+/** Builds a unique key of the form "surname + year + first meaningful title word". */
 export function makeKey(fields: Record<string, BibField>, existing: Iterable<string>): string {
   const taken = new Set([...existing].map((k) => k.toLowerCase()));
   const author = fields.author?.value ?? fields.editor?.value ?? '';

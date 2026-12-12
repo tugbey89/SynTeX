@@ -26,7 +26,7 @@ export function Dialog({ title, onClose, children, footer, wide }: DialogProps) 
   );
 }
 
-/** Hata mesajını gösterip meşgul durumunu yöneten küçük yardımcı. */
+/** Small helper that shows errors and tracks the busy state. */
 export function useAsyncAction() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,7 +63,7 @@ export function PromptDialog({ title, label, initial = '', placeholder, hint, co
   useEffect(() => {
     const el = input.current!;
     el.focus();
-    // Uzantıdan önceki kısmı seç: "intro.tex" → "intro"
+    // Select the part before the extension: "intro.tex" → "intro"
     const dot = initial.lastIndexOf('.');
     const slash = initial.lastIndexOf('/');
     el.setSelectionRange(slash + 1, dot > slash ? dot : initial.length);
@@ -77,7 +77,7 @@ export function PromptDialog({ title, label, initial = '', placeholder, hint, co
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose}>Vazgeç</button>
+          <button onClick={onClose}>Cancel</button>
           <button className="primary" onClick={submit} disabled={busy || !value.trim()}>
             {confirmLabel}
           </button>
@@ -117,7 +117,7 @@ export function ConfirmDialog({ title, message, confirmLabel, danger, onConfirm,
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose}>Vazgeç</button>
+          <button onClick={onClose}>Cancel</button>
           <button className={danger ? 'danger' : 'primary'} onClick={() => run(onConfirm)} disabled={busy} autoFocus>
             {confirmLabel}
           </button>

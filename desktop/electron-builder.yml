@@ -16,7 +16,7 @@ linux:
   target: [AppImage]
   category: Office
   maintainer: SynTeX <syntex@localhost>
-  synopsis: AI destekli LaTeX editörü
+  synopsis: AI-assisted LaTeX editor
   executableName: syntex
   syncDesktopName: true
   artifactName: ${productName}-${version}-${arch}.${ext}

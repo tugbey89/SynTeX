@@ -1,14 +1,14 @@
 /**
- * LaTeX metni üzerinde konum koruyarak çalışan küçük yardımcılar.
- * Yorumlar aynı uzunlukta boşlukla "maskelenir"; böylece maskeli metinde bulunan
- * konumlar özgün metinde de geçerlidir.
+ * Small helpers that work on LaTeX text while preserving positions.
+ * Comments are "masked" with spaces of the same length, so positions found in the
+ * masked text are also valid in the original.
  */
 
 export function maskComments(s: string): string {
   return s.replace(/(^|[^\\])(%.*)$/gm, (_m, pre: string, c: string) => pre + ' '.repeat(c.length));
 }
 
-/** text[open] '{' ise eşleşen '}' sonrasının konumunu döndürür. */
+/** If text[open] is '{', returns the position after the matching '}'. */
 export function groupEnd(text: string, open: number, openCh = '{', closeCh = '}'): number {
   let depth = 0;
   for (let i = open; i < text.length; i++) {
@@ -35,8 +35,8 @@ export interface Cmd {
 }
 
 /**
- * Maskeli metinde `\ad[opt]{arg}` biçimindeki komutları bulur.
- * Argümanı zorunlu olmayan komutlar (ör. \maketitle) için ayrı arama kullanılmalı.
+ * Finds commands of the form `\name[opt]{arg}` in masked text.
+ * Commands without a required argument (e.g. \maketitle) need a separate search.
  */
 export function findCommands(masked: string, names: string[], from = 0, to = masked.length): Cmd[] {
   const out: Cmd[] = [];
@@ -90,7 +90,7 @@ export function findEnvs(masked: string, name: string, from = 0, to = masked.len
   return out;
 }
 
-/** Çakışmayan aralıkları metinden çıkarır. */
+/** Removes non-overlapping ranges from the text. */
 export function removeSpans(text: string, spans: { start: number; end: number }[], offset = 0): string {
   const sorted = [...spans].sort((a, b) => a.start - b.start);
   let out = '';
@@ -120,19 +120,19 @@ const DISPLAY_ENVS = ['equation', 'equation*', 'align', 'align*', 'gather', 'gat
 const DROP_ARG_CMDS = ['cite', 'citep', 'citet', 'citealp', 'citeauthor', 'citeyear', 'ref', 'eqref', 'autoref', 'cref', 'Cref', 'pageref', 'label', 'includegraphics', 'url', 'input', 'include', 'bibliography', 'bibliographystyle', 'usepackage', 'hspace', 'vspace'];
 
 export interface WordStats {
-  /** Metin kelimeleri (başlıklar dahil, şekil/tablo başlıkları hariç) */
+  /** Text words (including headings, excluding figure/table captions) */
   text: number;
-  /** Şekil ve tablo başlıklarındaki kelimeler */
+  /** Words in figure and table captions */
   captions: number;
-  /** Ayrık denklem satırı sayısı */
+  /** Number of display equation lines */
   displayRows: number;
   figures: number;
   tables: number;
-  /** Tablo satırı sayısı (APS tablo kelime eşdeğeri için) */
+  /** Number of table rows (for APS table word equivalents) */
   tableRows: number;
 }
 
-/** LaTeX metninde yaklaşık kelime sayımı. */
+/** Approximate word count of LaTeX text. */
 export function wordStats(tex: string): WordStats {
   let t = maskComments(tex);
   let displayRows = 0;

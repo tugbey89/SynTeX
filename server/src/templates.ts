@@ -1,16 +1,16 @@
-/** Yeni projeler için başlangıç dosyaları. */
+/** Starter files for new projects. */
 export const TEMPLATES: Record<string, { label: string; files: Record<string, string> }> = {
   article: {
-    label: 'Boş makale (dergiye dönüştürülebilir)',
+    label: 'Blank paper (convertible to journal formats)',
     files: {
       'main.tex': String.raw`\documentclass[11pt]{article}
 
 \usepackage{iftex}
 \ifXeTeX
-  \usepackage{fontspec}   % Tectonic/XeTeX: Unicode fontlar (ş, ğ, ı...)
+  \usepackage{fontspec}   % Tectonic/XeTeX: Unicode fonts
 \else
   \usepackage[utf8]{inputenc}
-  \usepackage[T1]{fontenc} % pdfLaTeX (dergi gönderim sistemleri)
+  \usepackage[T1]{fontenc} % pdfLaTeX (journal submission systems)
 \fi
 \usepackage{amsmath,amssymb}
 \usepackage{graphicx}
@@ -20,24 +20,24 @@ export const TEMPLATES: Record<string, { label: string; files: Record<string, st
 \usepackage{hyperref}
 \usepackage{authblk}
 
-% --- Makale bilgileri -----------------------------------------------------
-% Yazarları ve kurumları bu biçimde yaz; "Dergiye dönüştür" bu yapıyı okur.
-% Sorumlu yazarın e-postasını \thanks içine koy.
-\title{Makale Başlığı}
-\author[1]{Ad Soyad\thanks{Sorumlu yazar: \texttt{eposta@ornek.edu}}}
-\author[1,2]{İkinci Yazar}
-\affil[1]{Bölüm, Üniversite, Şehir, Ülke}
-\affil[2]{İkinci Kurum, Şehir, Ülke}
+% --- Paper details ----------------------------------------------------------
+% Write authors and affiliations in this form; "Convert to journal" reads it.
+% Put the corresponding author's email inside \thanks.
+\title{Paper Title}
+\author[1]{First Author\thanks{Corresponding author: \texttt{email@example.edu}}}
+\author[1,2]{Second Author}
+\affil[1]{Department, University, City, Country}
+\affil[2]{Second Institution, City, Country}
 \date{}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Özet buraya.
+Abstract goes here.
 \end{abstract}
 
-\noindent\textbf{Keywords:} anahtar; kelimeler
+\noindent\textbf{Keywords:} keyword one; keyword two
 
 \section{Introduction}
 \label{sec:intro}
@@ -52,7 +52,7 @@ export const TEMPLATES: Record<string, { label: string; files: Record<string, st
 \label{sec:methods}
 
 \section*{Data Availability}
-Bu çalışmanın verileri makul talep üzerine sorumlu yazardan temin edilebilir.
+The data that support the findings of this study are available from the corresponding author upon reasonable request.
 
 \section*{Acknowledgments}
 

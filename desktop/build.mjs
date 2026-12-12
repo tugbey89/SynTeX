@@ -1,9 +1,9 @@
-// Electron ana sürecini ve Fastify sunucusunu tek dosyalık ESM paketlerine çevirir.
-// Böylece paketlenmiş uygulamada node_modules ya da tsx gerekmez.
+// Bundles the Electron main process and the Fastify server into single-file ESM bundles,
+// so the packaged app needs neither node_modules nor tsx.
 import { build } from 'esbuild';
 
 const banner = {
-  // Paketlenen CommonJS bağımlılıkları (fastify vb.) require() kullanır.
+  // Bundled CommonJS dependencies (fastify etc.) use require().
   js: "import { createRequire as __syntexRequire } from 'node:module'; const require = __syntexRequire(import.meta.url);",
 };
 
@@ -20,4 +20,16 @@ await build({
   sourcemap: 'linked',
   logLevel: 'warning',
 });
-console.log('desktop/dist hazır');
+// In sandboxed windows the preload script must be CommonJS.
+await build({
+  entryPoints: { preload: 'src/preload.ts' },
+  outdir: 'dist',
+  outExtension: { '.js': '.cjs' },
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node22',
+  external: ['electron'],
+  logLevel: 'warning',
+});
+console.log('desktop/dist ready');

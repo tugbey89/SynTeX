@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { diffWords } from '../../../shared/diff.ts';
 import { compareLatex } from './features.ts';
 
-test('kelime farkı: değişmeyen kısımlar korunur, değişen kelimeler işaretlenir', () => {
+test('word diff: unchanged parts are kept, changed words are marked', () => {
   const ops = diffWords('The sample were annealed at 300 K.', 'The samples were annealed at 300 K.');
   assert.deepEqual(ops, [
     { op: 'eq', text: 'The ' },
@@ -19,17 +19,17 @@ test('kelime farkı: değişmeyen kısımlar korunur, değişen kelimeler işare
   assert.equal(joined(d, 'del'), b);
 });
 
-test('LaTeX karşılaştırma: kaybolan atıf, etiket ve formül uyarılır', () => {
+test('LaTeX comparison: lost citations, labels and math are flagged', () => {
   const before = 'As shown in Fig.~\\ref{fig:pl}, $E_A$ shifts~\\cite{a,b}.\\label{eq:x}';
   assert.deepEqual(compareLatex(before, before), []);
   const w = compareLatex(before, 'As shown in Fig.~\\ref{fig:pl}, the energy shifts~\\cite{a,c}.');
-  assert.ok(w.some((x) => x.includes('Kaybolan atıf: b')));
-  assert.ok(w.some((x) => x.includes('Eklenen atıf: c')));
-  assert.ok(w.some((x) => x.includes('Kaybolan etiket: eq:x')));
+  assert.ok(w.some((x) => x.includes('Lost citations: b')));
+  assert.ok(w.some((x) => x.includes('Added citations: c')));
+  assert.ok(w.some((x) => x.includes('Lost labels: eq:x')));
   assert.ok(w.some((x) => x.includes('$E_A$')));
 });
 
-test('kelime farkı: boşlukla ayrılmış değişiklikler tek blokta birleşir', () => {
+test('word diff: changes separated only by spaces merge into one block', () => {
   const ops = diffWords('Bu calismada sonuc onemli.', 'In this work the result is important.');
   assert.deepEqual(ops.map((o) => o.op), ['del', 'ins', 'eq']);
   assert.equal(ops[0].text, 'Bu calismada sonuc onemli');

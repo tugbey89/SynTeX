@@ -15,29 +15,29 @@ export function NewProjectDialog({ templates, onCreate, onClose }: Props) {
 
   return (
     <Dialog
-      title="Yeni proje"
+      title="New project"
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose}>Vazgeç</button>
+          <button onClick={onClose}>Cancel</button>
           <button className="primary" onClick={submit} disabled={busy || !name.trim()}>
-            Oluştur
+            Create
           </button>
         </>
       }
     >
       <label className="field">
-        <span>Proje adı</span>
+        <span>Project name</span>
         <input
           autoFocus
           value={name}
-          placeholder="ör. tez-bolum-3"
+          placeholder="e.g. thesis-chapter-3"
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && submit()}
         />
       </label>
       <label className="field">
-        <span>Şablon</span>
+        <span>Template</span>
         <select value={template} onChange={(e) => setTemplate(e.target.value)}>
           {templates.map((t) => (
             <option key={t.id} value={t.id}>
@@ -46,7 +46,7 @@ export function NewProjectDialog({ templates, onCreate, onClose }: Props) {
           ))}
         </select>
       </label>
-      <p className="hint">Dergi şablonları 3. adımda eklenecek. Şimdilik taslağı genel bir makale olarak başlat.</p>
+      <p className="hint">Start with a general draft; use “Convert to journal” later to turn it into a journal format.</p>
       {error && <p className="form-error">{error}</p>}
     </Dialog>
   );

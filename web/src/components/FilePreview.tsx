@@ -44,7 +44,7 @@ export function FilePreview({ file, url, canInsert, onInsert }: Props) {
       <div className="preview-media">
         {isImage && <img src={url} alt={file.path} />}
         {isPdf && <iframe src={url} title={file.path} />}
-        {!isImage && !isPdf && <div className="placeholder">Bu dosya türü için önizleme yok.</div>}
+        {!isImage && !isPdf && <div className="placeholder">No preview for this file type.</div>}
       </div>
       <div className="preview-info">
         <div>
@@ -52,7 +52,7 @@ export function FilePreview({ file, url, canInsert, onInsert }: Props) {
         </div>
         {/\.eps$/i.test(file.path) && (
           <p className="hint">
-            Tectonic (XeTeX) EPS dosyalarını doğrudan kullanamaz; şekli PDF veya PNG olarak yüklemen gerekir.
+            Tectonic (XeTeX) can't use EPS files directly; upload the figure as PDF or PNG instead.
           </p>
         )}
         {isFigure && (
@@ -66,11 +66,11 @@ export function FilePreview({ file, url, canInsert, onInsert }: Props) {
                   setTimeout(() => setCopied(false), 1500);
                 }}
               >
-                {copied ? 'Kopyalandı' : 'Kodu kopyala'}
+                {copied ? 'Copied' : 'Copy code'}
               </button>
               {canInsert && (
                 <button className="primary" onClick={() => onInsert(snippet)}>
-                  Son açılan .tex dosyasına ekle
+                  Insert into last opened .tex file
                 </button>
               )}
             </div>

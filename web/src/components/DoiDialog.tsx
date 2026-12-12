@@ -5,7 +5,7 @@ import { Dialog, useAsyncAction } from './Dialog';
 
 interface Props {
   bibFiles: string[];
-  /** Projedeki tüm .bib girdileri (kaydedilmemiş değişiklikler dahil). */
+  /** All .bib entries in the project (including unsaved changes). */
   entries: { file: string; entry: BibEntry }[];
   canCite: boolean;
   onAdd: (bibPath: string, bibtex: string, key: string, cite: boolean) => Promise<void>;
@@ -30,7 +30,7 @@ export function DoiDialog({ bibFiles, entries, canCite, onAdd, onCite, onClose }
   const fetchIt = () =>
     run(async () => {
       setResult(null);
-      if (!normalized) throw new Error('Geçerli bir DOI değil. Örnek: 10.1103/PhysRev.47.777 veya https://doi.org/…');
+      if (!normalized) throw new Error('Not a valid DOI. Example: 10.1103/PhysRev.47.777 or https://doi.org/…');
       if (duplicate) return;
       setResult(await api.doi(normalized, entries.map((e) => e.entry.key)));
     });
@@ -39,34 +39,34 @@ export function DoiDialog({ bibFiles, entries, canCite, onAdd, onCite, onClose }
 
   return (
     <Dialog
-      title="DOI'den kaynak ekle"
+      title="Add reference from DOI"
       onClose={onClose}
       wide
       footer={
         result ? (
           <>
-            <button onClick={onClose}>Vazgeç</button>
+            <button onClick={onClose}>Cancel</button>
             <button onClick={() => add(false)} disabled={busy}>
-              {target} dosyasına ekle
+              Add to {target}
             </button>
             {canCite && (
               <button className="primary" onClick={() => add(true)} disabled={busy}>
-                Ekle ve atıf yap
+                Add and cite
               </button>
             )}
           </>
         ) : (
           <>
-            <button onClick={onClose}>Kapat</button>
+            <button onClick={onClose}>Close</button>
             <button className="primary" onClick={fetchIt} disabled={busy || !doi.trim()}>
-              {busy ? 'Getiriliyor…' : 'Getir'}
+              {busy ? 'Fetching…' : 'Fetch'}
             </button>
           </>
         )
       }
     >
       <label className="field">
-        <span>DOI veya doi.org bağlantısı</span>
+        <span>DOI or doi.org link</span>
         <input
           ref={input}
           value={doi}
@@ -81,7 +81,7 @@ export function DoiDialog({ bibFiles, entries, canCite, onAdd, onCite, onClose }
       </label>
       {bibFiles.length > 1 && (
         <label className="field">
-          <span>Hedef .bib dosyası</span>
+          <span>Target .bib file</span>
           <select value={target} onChange={(e) => setTarget(e.target.value)}>
             {bibFiles.map((b) => (
               <option key={b}>{b}</option>
@@ -89,11 +89,11 @@ export function DoiDialog({ bibFiles, entries, canCite, onAdd, onCite, onClose }
           </select>
         </label>
       )}
-      {bibFiles.length === 0 && <p className="hint">Projede .bib dosyası yok; refs.bib oluşturulacak.</p>}
+      {bibFiles.length === 0 && <p className="hint">The project has no .bib file; refs.bib will be created.</p>}
 
       {duplicate && (
         <div className="notice">
-          Bu DOI zaten <b>{duplicate.file}</b> içinde <code>{duplicate.entry.key}</code> anahtarıyla kayıtlı.{' '}
+          This DOI is already in <b>{duplicate.file}</b> with the key <code>{duplicate.entry.key}</code>.{' '}
           {canCite && (
             <button
               className="link"
@@ -102,7 +102,7 @@ export function DoiDialog({ bibFiles, entries, canCite, onAdd, onCite, onClose }
                 onClose();
               }}
             >
-              Atıf yap
+              Cite it
             </button>
           )}
         </div>
@@ -111,8 +111,7 @@ export function DoiDialog({ bibFiles, entries, canCite, onAdd, onCite, onClose }
       {result && (
         <>
           <p className="hint">
-            Anahtar: <code>{result.key}</code>. Ekledikten sonra metinde <code>\cite{`{${result.key}}`}</code> ile atıf
-            yapabilirsin.
+            Key: <code>{result.key}</code>. Once added, cite it in the text with <code>\cite{`{${result.key}}`}</code>.
           </p>
           <pre className="snippet">{result.bibtex}</pre>
         </>

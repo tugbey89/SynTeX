@@ -8,15 +8,15 @@ import { HttpError } from '../paths.ts';
 export const MODEL = 'claude-opus-5-5';
 
 /**
- * Sunucu tarafı yedek model: güvenlik sınıflandırıcısı bir isteği reddederse
- * API aynı isteği uygun bir modelle yeniden çalıştırır.
+ * Server-side fallback model: if a safety classifier rejects a request,
+ * the API reruns the same request with a suitable model.
  */
 export const FALLBACK = {
   betas: ['server-side-fallback-2026-07-01'],
   fallbacks: 'default' as const,
 };
 
-/** API anahtarı depo dışında, kullanıcının yapılandırma klasöründe tutulur. */
+/** The API key is kept outside the repository, in the user's config folder. */
 const SETTINGS_FILE = process.env.SYNTEX_SETTINGS ?? join(homedir(), '.config', 'syntex', 'settings.json');
 
 interface Settings {
@@ -50,7 +50,7 @@ export async function setApiKey(key: string | null) {
   const s = await readSettings();
   if (key) {
     const k = key.trim();
-    if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(k)) throw new HttpError(400, 'Bu bir Anthropic API anahtarına benzemiyor (sk-ant-… ile başlamalı).');
+    if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(k)) throw new HttpError(400, 'This doesn\'t look like an Anthropic API key (it should start with sk-ant-…).');
     s.anthropicApiKey = k;
   } else delete s.anthropicApiKey;
   await writeSettings(s);
@@ -65,29 +65,29 @@ export async function getClient(): Promise<Anthropic> {
   if (!src) {
     throw new HttpError(
       412,
-      'Claude API bağlantısı yok. "AI" ayarlarından bir API anahtarı gir ya da terminalde `ant auth login` çalıştır.',
+      'Claude API not connected. Enter an API key in the "AI" settings or run `ant auth login` in a terminal.',
     );
   }
   const { anthropicApiKey } = await readSettings();
-  // Anahtar ayarlarda yoksa SDK ortam değişkenini ya da `ant auth login` profilini kullanır.
+  // Without a key in settings, the SDK uses the environment variable or the `ant auth login` profile.
   cached = anthropicApiKey ? new Anthropic({ apiKey: anthropicApiKey }) : new Anthropic();
   return cached;
 }
 
-/** SDK hatalarını kullanıcıya gösterilecek Türkçe iletiye çevirir. */
+/** Turns SDK errors into messages to show the user. */
 export function aiError(err: unknown): HttpError {
   if (err instanceof HttpError) return err;
-  if (err instanceof Anthropic.AuthenticationError) return new HttpError(401, 'API anahtarı geçersiz ya da süresi dolmuş.');
-  if (err instanceof Anthropic.PermissionDeniedError) return new HttpError(403, 'Bu API anahtarının modele erişim izni yok.');
-  if (err instanceof Anthropic.RateLimitError) return new HttpError(429, 'API kullanım sınırına ulaşıldı; biraz sonra tekrar dene.');
-  if (err instanceof Anthropic.BadRequestError) return new HttpError(400, `Claude API isteği reddetti: ${err.message}`);
-  if (err instanceof Anthropic.APIError) return new HttpError(502, `Claude API hatası (${err.status ?? 'bağlantı'}): ${err.message}`);
-  if (err instanceof Anthropic.APIConnectionError) return new HttpError(502, 'Claude API\'ye bağlanılamadı; internet bağlantını kontrol et.');
+  if (err instanceof Anthropic.AuthenticationError) return new HttpError(401, 'Invalid API key, or it has expired.');
+  if (err instanceof Anthropic.PermissionDeniedError) return new HttpError(403, 'This API key doesn\'t have access to the model.');
+  if (err instanceof Anthropic.RateLimitError) return new HttpError(429, 'API rate limit reached; try again shortly.');
+  if (err instanceof Anthropic.BadRequestError) return new HttpError(400, `The Claude API rejected the request: ${err.message}`);
+  if (err instanceof Anthropic.APIError) return new HttpError(502, `Claude API error (${err.status ?? 'connection'}): ${err.message}`);
+  if (err instanceof Anthropic.APIConnectionError) return new HttpError(502, 'Couldn\'t connect to the Claude API; check your internet connection.');
   return new HttpError(500, (err as Error).message);
 }
 
-/** Yanıtın neden bittiğini denetler; reddedilen ya da kesilen yanıtlar hata olur. */
+/** Checks why the response ended; refused or truncated responses become errors. */
 export function checkStop(msg: { stop_reason: string | null }) {
-  if (msg.stop_reason === 'refusal') throw new HttpError(422, 'Claude bu isteği yanıtlamadı (güvenlik reddi).');
-  if (msg.stop_reason === 'max_tokens') throw new HttpError(422, 'Yanıt uzunluk sınırında kesildi; daha kısa bir metinle dene.');
+  if (msg.stop_reason === 'refusal') throw new HttpError(422, 'Claude declined this request (safety refusal).');
+  if (msg.stop_reason === 'max_tokens') throw new HttpError(422, 'The response hit the length limit; try with shorter text.');
 }

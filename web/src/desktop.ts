@@ -1,0 +1,8 @@
+/** Functions the desktop app (Electron preload) exposes to the interface; null in the browser. */
+export interface SyntexDesktop {
+  pickFolder(): Promise<string | null>;
+  onOpenFolder(cb: () => void): () => void;
+}
+
+export const desktop: SyntexDesktop | null =
+  (window as unknown as { syntexDesktop?: SyntexDesktop }).syntexDesktop ?? null;

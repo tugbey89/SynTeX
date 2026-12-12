@@ -1,13 +1,13 @@
 export type DiffOp = { op: 'eq' | 'del' | 'ins'; text: string };
 
-/** Kelime, LaTeX komutu, boşluk ya da tek karakter olarak böler. */
+/** Splits into words, LaTeX commands, whitespace or single characters. */
 export function tokenize(s: string): string[] {
   return s.match(/\s+|\\[a-zA-Z@]+|[\p{L}\p{N}_'-]+|[^\s]/gu) ?? [];
 }
 
 const MAX_CELLS = 4_000_000;
 
-/** İki metin arasındaki kelime düzeyinde fark (LCS). Çok uzun metinlerde tümünü değişmiş sayar. */
+/** Word-level diff between two texts (LCS). For very long texts, treats everything as changed. */
 export function diffWords(a: string, b: string): DiffOp[] {
   const A = tokenize(a);
   const B = tokenize(b);
@@ -33,7 +33,7 @@ export function diffWords(a: string, b: string): DiffOp[] {
     push('del', a2.join(''));
     push('ins', b2.join(''));
   } else {
-    // dp[i][j] = a2[i:] ile b2[j:] arasındaki en uzun ortak alt dizi
+    // dp[i][j] = longest common subsequence of a2[i:] and b2[j:]
     const w = m + 1;
     const dp = new Uint32Array((n + 1) * w);
     for (let i = n - 1; i >= 0; i--) {
@@ -59,8 +59,8 @@ export function diffWords(a: string, b: string): DiffOp[] {
 }
 
 /**
- * Yalnızca boşlukla ayrılmış değişiklikleri birleştirir: "a̶ b̶ c̶ x y z" yerine
- * "a̶b̶c̶ → xyz" gibi tek silme + tek ekleme bloğu gösterilir; okumak çok daha kolaydır.
+ * Merges changes separated only by whitespace: instead of "a̶ b̶ c̶ x y z", one deletion
+ * plus one insertion block like "a̶b̶c̶ → xyz" is shown, which is much easier to read.
  */
 function mergeChanges(ops: DiffOp[]): DiffOp[] {
   const out: DiffOp[] = [];
@@ -77,7 +77,7 @@ function mergeChanges(ops: DiffOp[]): DiffOp[] {
   for (const o of ops) {
     if (o.op === 'eq') {
       if ((del || ins) && gap === null && /^\s+$/.test(o.text)) {
-        gap = o.text; // ardından yine değişiklik gelirse bloğa katılır
+        gap = o.text; // joins the block if another change follows
         continue;
       }
       flush();
@@ -93,7 +93,7 @@ function mergeChanges(ops: DiffOp[]): DiffOp[] {
     }
   }
   flush();
-  // Ardışık eşit parçaları birleştir
+  // Merge consecutive equal parts
   return out.reduce<DiffOp[]>((acc, o) => {
     const last = acc.at(-1);
     if (last && last.op === o.op) last.text += o.text;

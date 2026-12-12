@@ -4,7 +4,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
-/** PDF noktası (bp) cinsinden, sayfanın sol üst köşesine göre bir dikdörtgen. */
+/** A rectangle in PDF points (bp), relative to the page's top-left corner. */
 export interface PdfBox {
   page: number;
   x: number;
@@ -14,14 +14,14 @@ export interface PdfBox {
 }
 
 export interface PdfViewerHandle {
-  /** Kutuları görünür yap ve kısa süre vurgula (kaynak → PDF). */
+  /** Scroll the boxes into view and briefly highlight them (source → PDF). */
   showBoxes(boxes: PdfBox[]): void;
 }
 
 interface Props {
   ref?: Ref<PdfViewerHandle>;
   url: string | null;
-  /** Sayfaya çift tıklanınca: sayfa numarası ve PDF noktası (PDF → kaynak). */
+  /** On double-click: page number and PDF point (PDF → source). */
   onInverse?: (page: number, x: number, y: number) => void;
 }
 
@@ -39,7 +39,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse }: Props)
   const onInverseRef = useRef(onInverse);
   onInverseRef.current = onInverse;
 
-  /** Tüm sayfaları yeni bir katmanda çizer, bitince eskisiyle değiştirir (titreme olmaz). */
+  /** Renders all pages into a new layer and swaps it in when done (no flicker). */
   const render = useCallback(async () => {
     const doc = docRef.current;
     const host = pagesHost.current;
@@ -63,7 +63,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse }: Props)
       wrap.dataset.scale = String(viewport.scale);
       wrap.style.width = `${Math.floor(viewport.width)}px`;
       wrap.style.height = `${Math.floor(viewport.height)}px`;
-      wrap.title = 'Kaynaktaki satıra gitmek için çift tıkla';
+      wrap.title = 'Double-click to jump to the source line';
       const canvas = document.createElement('canvas');
       canvas.className = 'pdf-page';
       canvas.width = Math.floor(viewport.width * dpr);
@@ -80,7 +80,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse }: Props)
       if (gen !== generation.current) return;
     }
     } catch (e) {
-      // Yeni bir çizim başladıysa eskisinin hatası önemsizdir.
+      // If a newer render started, the old one's error doesn't matter.
       if (gen === generation.current) setError((e as Error).message);
       return;
     }
@@ -108,7 +108,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse }: Props)
     return () => {
       cancelled = true;
     };
-    // render bilerek bağımlılık değil: zoom değişimi aşağıdaki effect ile ele alınır
+    // render is deliberately not a dependency: zoom changes are handled by the effect below
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url]);
 
@@ -139,7 +139,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse }: Props)
         window.setTimeout(() => el.remove(), HIGHLIGHT_MS);
       }
       if (first) {
-        // Vurgulanan yeri görünür alanın ortasına getir
+        // Center the highlighted spot in the visible area
         const r = first.getBoundingClientRect();
         const s = sc.getBoundingClientRect();
         sc.scrollTo({ top: sc.scrollTop + r.top - s.top - sc.clientHeight / 3, behavior: 'smooth' });
@@ -174,21 +174,21 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse }: Props)
   return (
     <div className="pdf-viewer">
       <div className="pdf-toolbar">
-        <button onClick={() => setZoom((z) => Math.max(0.3, +(z - 0.1).toFixed(2)))} title="Uzaklaş">−</button>
+        <button onClick={() => setZoom((z) => Math.max(0.3, +(z - 0.1).toFixed(2)))} title="Zoom out">−</button>
         <span className="zoom-label">{Math.round(zoom * 100)}%</span>
-        <button onClick={() => setZoom((z) => Math.min(3, +(z + 0.1).toFixed(2)))} title="Yakınlaş">+</button>
-        <button onClick={() => setZoom(1)} title="Genişliğe sığdır">Sığdır</button>
+        <button onClick={() => setZoom((z) => Math.min(3, +(z + 0.1).toFixed(2)))} title="Zoom in">+</button>
+        <button onClick={() => setZoom(1)} title="Fit to width">Fit</button>
         <span className="spacer" />
-        {pageCount > 0 && <span className="muted">{pageCount} sayfa</span>}
+        {pageCount > 0 && <span className="muted">{pageCount} {pageCount === 1 ? "page" : "pages"}</span>}
         {url && (
           <a href={url} target="_blank" rel="noreferrer" className="muted">
-            PDF'i aç
+            Open PDF
           </a>
         )}
       </div>
       <div className="pdf-scroll" ref={scroller}>
-        {!url && <div className="placeholder">Henüz PDF yok. Derlemek için Ctrl+S'ye bas.</div>}
-        {error && <div className="placeholder error">PDF yüklenemedi: {error}</div>}
+        {!url && <div className="placeholder">No PDF yet. Press Ctrl+S to compile.</div>}
+        {error && <div className="placeholder error">Couldn't load the PDF: {error}</div>}
         <div ref={pagesHost} onDoubleClick={onDoubleClick} />
       </div>
     </div>

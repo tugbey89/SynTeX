@@ -19,11 +19,12 @@ import {
   projectDir,
   safeJoin,
 } from './paths.ts';
+import { linkFolder, listProjects, unlinkProject } from './links.ts';
 import { forwardSearch, inverseSearch, loadSynctex } from './synctex.ts';
 import { TEMPLATES } from './templates.ts';
 
 const PORT = Number(process.env.SYNTEX_PORT ?? 3001);
-const HOST = '127.0.0.1'; // yalnızca bu bilgisayardan erişilebilir
+const HOST = '127.0.0.1'; // reachable only from this computer
 
 const TEXT_EXT = new Set(['.tex', '.bib', '.cls', '.sty', '.bst', '.txt', '.md', '.csv', '.json']);
 const MIME: Record<string, string> = {
@@ -37,7 +38,17 @@ const MIME: Record<string, string> = {
 
 const app = Fastify({ logger: { level: 'warn' }, bodyLimit: 50 * 1024 * 1024 });
 
-// Yüklemeler ham bayt olarak gelir.
+// Only answer requests addressed to this computer. Binding to 127.0.0.1 alone isn't enough:
+// a website can resolve its own domain to 127.0.0.1 (DNS rebinding) and send requests through
+// the browser. Those requests carry that domain in the Host header.
+const LOCAL_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+app.addHook('onRequest', async (req, reply) => {
+  if (!LOCAL_HOST_RE.test(req.headers.host ?? '')) {
+    return reply.code(403).send({ error: 'Only accessible from this computer' });
+  }
+});
+
+// Uploads arrive as raw bytes.
 app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) =>
   done(null, body),
 );
@@ -54,14 +65,21 @@ interface FileEntry {
   size: number;
 }
 
-async function listFiles(dir: string, base = dir): Promise<FileEntry[]> {
+/** Keep the interface from freezing if a very broad folder (e.g. all of Documents) is opened by mistake. */
+const MAX_FILES = 5000;
+const SKIP_DIRS = new Set(['node_modules', '__pycache__']);
+
+async function listFiles(dir: string, base = dir, budget = { left: MAX_FILES }): Promise<FileEntry[]> {
   const entries = await readdir(dir, { withFileTypes: true });
   const out: FileEntry[] = [];
   for (const e of entries) {
-    if (e.name.startsWith('.')) continue; // .syntex, .keep, .git vb.
+    if (e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue; // .syntex, .keep, .git vb.
     const full = join(dir, e.name);
-    if (e.isDirectory()) out.push(...(await listFiles(full, base)));
+    if (e.isDirectory()) out.push(...(await listFiles(full, base, budget)));
     else if (e.isFile()) {
+      if (--budget.left < 0) {
+        throw new HttpError(400, `This folder has more than ${MAX_FILES} files; open the paper's own folder instead.`);
+      }
       const s = await stat(full);
       out.push({
         path: relative(base, full).split(sep).join('/'),
@@ -73,7 +91,7 @@ async function listFiles(dir: string, base = dir): Promise<FileEntry[]> {
   return out.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-// --- Proje ayarları (.syntex/config.json) ---------------------------------
+// --- Project settings (.syntex/config.json) --------------------------------
 
 interface ProjectConfig {
   main?: string;
@@ -93,7 +111,7 @@ async function writeConfig(dir: string, cfg: ProjectConfig) {
 }
 
 function requirePath(path: string | undefined): string {
-  if (!path || !path.trim()) throw new HttpError(400, 'path gerekli');
+  if (!path || !path.trim()) throw new HttpError(400, 'path is required');
   return path.trim();
 }
 
@@ -117,24 +135,27 @@ app.post<{ Body: { doi?: string; existingKeys?: string[] } }>('/api/doi', async 
 
 // --- Projeler ------------------------------------------------------------
 
-app.get('/api/projects', async () => {
-  await mkdir(PROJECTS_DIR, { recursive: true });
-  const entries = await readdir(PROJECTS_DIR, { withFileTypes: true });
-  return entries
-    .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
-    .map((e) => e.name)
-    .sort((a, b) => a.localeCompare(b));
+app.get('/api/projects', () => listProjects());
+
+// Adds a folder outside the projects folder to the list, leaving it in place.
+app.post<{ Body: { path?: string } }>('/api/projects/link', async (req) => ({
+  name: await linkFolder(req.body?.path ?? ''),
+}));
+
+app.delete<P>('/api/projects/:project/link', async (req) => {
+  await unlinkProject(req.params.project);
+  return { ok: true };
 });
 
 app.post<{ Body: { name?: string; template?: string } }>('/api/projects', async (req) => {
   const name = (req.body?.name ?? '').trim();
   if (!isValidProjectName(name)) {
-    throw new HttpError(400, 'Proje adı harf veya rakamla başlamalı; yalnızca harf, rakam, boşluk, . _ - içerebilir');
+    throw new HttpError(400, 'Project names must start with a letter or digit and may only contain letters, digits, spaces, . _ -');
   }
   const dir = resolve(PROJECTS_DIR, name);
-  if (existsSync(dir)) throw new HttpError(409, `"${name}" adında bir proje zaten var`);
+  if (existsSync(dir)) throw new HttpError(409, `A project named "${name}" already exists`);
   const tpl = TEMPLATES[req.body?.template ?? 'article'];
-  if (!tpl) throw new HttpError(400, 'Bilinmeyen şablon');
+  if (!tpl) throw new HttpError(400, 'Unknown template');
   for (const [path, content] of Object.entries(tpl.files)) {
     const full = safeJoin(dir, path);
     await mkdir(dirname(full), { recursive: true });
@@ -159,8 +180,8 @@ app.put<P & { Body: ProjectConfig }>('/api/projects/:project/config', async (req
   const dir = projectDir(req.params.project);
   const cfg = await readConfig(dir);
   if (req.body?.main !== undefined) {
-    if (!req.body.main.endsWith('.tex')) throw new HttpError(400, 'Ana dosya .tex olmalı');
-    if (!existsSync(safeJoin(dir, req.body.main))) throw new HttpError(404, 'Dosya bulunamadı');
+    if (!req.body.main.endsWith('.tex')) throw new HttpError(400, 'The main file must be a .tex file');
+    if (!existsSync(safeJoin(dir, req.body.main))) throw new HttpError(404, 'File not found');
     cfg.main = req.body.main;
   }
   await writeConfig(dir, cfg);
@@ -172,7 +193,7 @@ app.put<P & { Body: ProjectConfig }>('/api/projects/:project/config', async (req
 app.get<PF>('/api/projects/:project/file', async (req, reply) => {
   const dir = projectDir(req.params.project);
   const full = safeJoin(dir, requirePath(req.query.path));
-  if (!existsSync(full)) throw new HttpError(404, 'Dosya bulunamadı');
+  if (!existsSync(full)) throw new HttpError(404, 'File not found');
   const ext = extname(full).toLowerCase();
   if (TEXT_EXT.has(ext)) return { content: await readFile(full, 'utf8') };
   reply.type(MIME[ext] ?? 'application/octet-stream').header('Cache-Control', 'no-cache');
@@ -181,9 +202,9 @@ app.get<PF>('/api/projects/:project/file', async (req, reply) => {
 
 app.put<PF & { Body: { content: string; create?: boolean } }>('/api/projects/:project/file', async (req) => {
   const dir = projectDir(req.params.project);
-  if (typeof req.body?.content !== 'string') throw new HttpError(400, 'content gerekli');
+  if (typeof req.body?.content !== 'string') throw new HttpError(400, 'content is required');
   const full = safeJoin(dir, requirePath(req.query.path));
-  if (req.body.create && existsSync(full)) throw new HttpError(409, 'Bu adda bir dosya zaten var');
+  if (req.body.create && existsSync(full)) throw new HttpError(409, 'A file with this name already exists');
   await mkdir(dirname(full), { recursive: true });
   await writeFile(full, req.body.content, 'utf8');
   return { ok: true };
@@ -191,7 +212,7 @@ app.put<PF & { Body: { content: string; create?: boolean } }>('/api/projects/:pr
 
 app.post<PF & { Body: Buffer }>('/api/projects/:project/upload', async (req) => {
   const dir = projectDir(req.params.project);
-  if (!Buffer.isBuffer(req.body)) throw new HttpError(400, 'Dosya içeriği gerekli');
+  if (!Buffer.isBuffer(req.body)) throw new HttpError(400, 'File content is required');
   const full = safeJoin(dir, requirePath(req.query.path));
   await mkdir(dirname(full), { recursive: true });
   await writeFile(full, req.body);
@@ -202,8 +223,8 @@ app.post<P & { Body: { from?: string; to?: string } }>('/api/projects/:project/r
   const dir = projectDir(req.params.project);
   const from = safeJoin(dir, requirePath(req.body?.from));
   const to = safeJoin(dir, requirePath(req.body?.to));
-  if (!existsSync(from)) throw new HttpError(404, 'Dosya bulunamadı');
-  if (existsSync(to)) throw new HttpError(409, 'Hedefte aynı adda bir dosya var');
+  if (!existsSync(from)) throw new HttpError(404, 'File not found');
+  if (existsSync(to)) throw new HttpError(409, 'A file with that name already exists at the target');
   await mkdir(dirname(to), { recursive: true });
   await rename(from, to);
   const cfg = await readConfig(dir);
@@ -211,12 +232,12 @@ app.post<P & { Body: { from?: string; to?: string } }>('/api/projects/:project/r
   return { ok: true };
 });
 
-/** Silinen dosyalar kalıcı olarak silinmez, .syntex/trash klasörüne taşınır. */
+/** Deleted files aren't removed permanently; they're moved to .syntex/trash. */
 app.delete<PF>('/api/projects/:project/file', async (req) => {
   const dir = projectDir(req.params.project);
   const rel = requirePath(req.query.path);
   const full = safeJoin(dir, rel);
-  if (!existsSync(full)) throw new HttpError(404, 'Dosya bulunamadı');
+  if (!existsSync(full)) throw new HttpError(404, 'File not found');
   const trash = join(dir, '.syntex', 'trash');
   await mkdir(trash, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -225,7 +246,7 @@ app.delete<PF>('/api/projects/:project/file', async (req) => {
   return { ok: true, trashedAs: relative(dir, target) };
 });
 
-// --- Dergi dönüştürme -----------------------------------------------------
+// --- Journal conversion ---------------------------------------------------
 
 app.get('/api/journals', async () =>
   JOURNALS.map((j) => ({
@@ -263,7 +284,7 @@ app.put<{ Body: { key?: string | null } }>('/api/ai/key', async (req) => {
 
 app.post<{ Body: FixInput }>('/api/ai/fix', async (req) => {
   const b = req.body;
-  if (!b?.path || typeof b.content !== 'string' || !Array.isArray(b.diagnostics)) throw new HttpError(400, 'Eksik istek');
+  if (!b?.path || typeof b.content !== 'string' || !Array.isArray(b.diagnostics)) throw new HttpError(400, 'Incomplete request');
   try {
     return await fixCompileError(b);
   } catch (e) {
@@ -271,12 +292,12 @@ app.post<{ Body: FixInput }>('/api/ai/fix', async (req) => {
   }
 });
 
-/** Akış: her satır bir JSON olayı (delta / done / error). */
+/** Stream: each line is a JSON event (delta / done / error). */
 app.post<{ Body: RewriteInput }>('/api/ai/rewrite', async (req, reply) => {
   const gen = rewrite(req.body ?? ({} as RewriteInput));
   let first: IteratorResult<RewriteEvent>;
   try {
-    first = await gen.next(); // doğrulama ve bağlantı hataları HTTP hatası olarak döner
+    first = await gen.next(); // validation and connection errors come back as HTTP errors
   } catch (e) {
     throw aiError(e);
   }
@@ -316,18 +337,18 @@ app.get<P & { Querystring: { main?: string } }>('/api/projects/:project/pdf', as
   const dir = projectDir(req.params.project);
   const pdfName = basename(req.query.main ?? 'main.tex').replace(/\.tex$/, '.pdf');
   const full = safeJoin(join(dir, BUILD_SUBDIR), pdfName);
-  if (!existsSync(full)) throw new HttpError(404, 'Henüz PDF yok, önce derle');
+  if (!existsSync(full)) throw new HttpError(404, 'No PDF yet; compile first');
   reply.header('Content-Type', 'application/pdf').header('Cache-Control', 'no-store');
   return reply.send(createReadStream(full));
 });
 
-// --- SyncTeX: PDF ↔ kaynak ------------------------------------------------------
+// --- SyncTeX: PDF ↔ source ------------------------------------------------------
 
 async function syncData(project: string, main = 'main.tex') {
   const dir = projectDir(project);
   const name = basename(main).replace(/\.tex$/, '.synctex.gz');
   const data = await loadSynctex(safeJoin(join(dir, BUILD_SUBDIR), name), dir);
-  if (!data) throw new HttpError(404, 'SyncTeX bilgisi yok; önce derle.');
+  if (!data) throw new HttpError(404, 'No SyncTeX data; compile first.');
   return data;
 }
 
@@ -335,7 +356,7 @@ app.get<P & { Querystring: { main?: string; file?: string; line?: string } }>(
   '/api/projects/:project/synctex/forward',
   async (req) => {
     const line = Number(req.query.line);
-    if (!req.query.file || !Number.isInteger(line) || line < 1) throw new HttpError(400, 'file ve line gerekli');
+    if (!req.query.file || !Number.isInteger(line) || line < 1) throw new HttpError(400, 'file and line are required');
     const data = await syncData(req.params.project, req.query.main);
     return { boxes: forwardSearch(data, req.query.file, line) };
   },
@@ -345,34 +366,34 @@ app.get<P & { Querystring: { main?: string; page?: string; x?: string; y?: strin
   '/api/projects/:project/synctex/inverse',
   async (req) => {
     const [page, x, y] = [req.query.page, req.query.x, req.query.y].map(Number);
-    if (![page, x, y].every(Number.isFinite)) throw new HttpError(400, 'page, x ve y gerekli');
+    if (![page, x, y].every(Number.isFinite)) throw new HttpError(400, 'page, x and y are required');
     const data = await syncData(req.params.project, req.query.main);
     const result = inverseSearch(data, page, x, y);
     if (result) {
-      // TeX bazen paragrafı bitiren boş satırı kaydeder (\maketitle, kaynakça): üstteki dolu satıra çık
+      // TeX sometimes records the blank line ending a paragraph (\maketitle, bibliography): move up to a non-blank line
       try {
         const lines = (await readFile(safeJoin(projectDir(req.params.project), result.file), 'utf8')).split('\n');
         while (result.line > 1 && !lines[result.line - 1]?.trim()) result.line--;
       } catch {
-        /* dosya okunamazsa satırı olduğu gibi döndür */
+        /* if the file can't be read, return the line as is */
       }
     }
     return { result };
   },
 );
 
-// Üretim modunda derlenmiş arayüzü de bu sunucu verir.
+// In production this server also serves the built interface.
 if (existsSync(WEB_DIST)) {
   await app.register(fastifyStatic, { root: WEB_DIST });
 }
 
 export interface StartOptions {
-  /** 0 verilirse işletim sistemi boş bir port seçer (masaüstü uygulaması böyle çalışır). */
+  /** With 0, the OS picks a free port (as the desktop app does). */
   port?: number;
   host?: string;
 }
 
-/** Sunucuyu başlatır ve dinlediği adresi döndürür (örn. http://127.0.0.1:3001). */
+/** Starts the server and returns the address it listens on (e.g. http://127.0.0.1:3001). */
 export async function startServer({ port = PORT, host = HOST }: StartOptions = {}): Promise<string> {
   await app.listen({ port, host });
   const addr = app.server.address();

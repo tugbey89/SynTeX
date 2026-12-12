@@ -1,16 +1,16 @@
-// SynTeX masaüstü uygulaması: Fastify sunucusunu bu süreçte başlatır ve arayüzü
-// bir Electron penceresinde açar. Sunucu yalnızca 127.0.0.1'den erişilebilir.
-import { BrowserWindow, Menu, app, dialog, shell, type MenuItemConstructorOptions } from 'electron';
+// SynTeX desktop app: starts the Fastify server in this process and opens the interface
+// in an Electron window. The server is reachable only from 127.0.0.1.
+import { BrowserWindow, Menu, app, dialog, ipcMain, shell, type MenuItemConstructorOptions } from 'electron';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const HERE = import.meta.dirname; // desktop/dist (geliştirme) ya da app.asar/dist (paket)
-const REPO_ROOT = join(HERE, '..', '..'); // yalnızca paketlenmemişken anlamlı
+const HERE = import.meta.dirname; // desktop/dist (development) or app.asar/dist (packaged)
+const REPO_ROOT = join(HERE, '..', '..'); // only meaningful when not packaged
 
 /**
- * Sabit bir port tercih edilir: arayüz ayarlarını (son proje, bölme oranı…) localStorage'da
- * tutar ve localStorage adrese (port dahil) bağlıdır. Port doluysa rastgele bir port alınır.
+* A fixed port is preferred: the interface keeps its settings (last project, split ratio…) in
+* localStorage, which is tied to the address (port included). If the port is taken, a random one is used.
  */
 const PREFERRED_PORT = 41731;
 
@@ -51,8 +51,8 @@ function configureEnvironment(): string {
 }
 
 /**
- * Geliştirme sürümü ilk kez açıldığında depodaki projects/ klasörünü yeni yere kopyalar
- * (taşımaz: depodaki kopya olduğu gibi kalır). Derleme çıktıları ve çöp kutusu atlanır.
+* On first launch, the development build copies the repository's projects/ folder to the new place
+* (it doesn't move it: the repository copy stays as is). Build output and trash are skipped.
  */
 function importRepoProjects(target: string) {
   if (app.isPackaged) return;
@@ -68,7 +68,7 @@ function importRepoProjects(target: string) {
 }
 
 async function startBackend(): Promise<string> {
-  // Ortam değişkenleri sunucu modülü yüklenmeden ayarlanmalı (paths.ts onları yüklenirken okur).
+  // Environment variables must be set before the server module loads (paths.ts reads them on import).
   const server = (await import(pathToFileURL(join(HERE, 'server.mjs')).href)) as {
     startServer(o: { port?: number; host?: string }): Promise<string>;
   };
@@ -105,7 +105,7 @@ function saveBounds(win: BrowserWindow) {
     const b = win.getNormalBounds();
     writeFileSync(boundsFile(), JSON.stringify({ ...b, maximized: win.isMaximized() }));
   } catch {
-    /* pencere konumu kaydedilemezse önemli değil */
+    /* not saving the window position is harmless */
   }
 }
 
@@ -122,11 +122,17 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     title: 'SynTeX',
-    // Paketlenmiş uygulamada simgeyi electron-builder yerleştirir.
+    // In the packaged app electron-builder provides the icon.
     icon: app.isPackaged ? undefined : join(HERE, '..', 'build', 'icon.png'),
     show: false,
     autoHideMenuBar: true,
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+    webPreferences: {
+      preload: join(HERE, 'preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
   });
   mainWindow = win;
   if (b.maximized) win.maximize();
@@ -134,7 +140,7 @@ function createWindow() {
   win.on('close', () => saveBounds(win));
   win.on('closed', () => (mainWindow = null));
 
-  // Kaynak bağlantıları (doi.org, dergi rehberleri) sistem tarayıcısında; PDF ayrı pencerede açılır.
+  // Reference links (doi.org, journal guidelines) open in the system browser; the PDF opens in its own window.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (isLocal(url)) {
       return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, width: 1000, height: 1100 } };
@@ -148,17 +154,17 @@ function createWindow() {
     openExternal(url);
   });
 
-  // Arayüz kaydedilmemiş değişiklik varken beforeunload ile çıkışı durdurur; Electron'da
-  // bunu kullanıcıya sormak bize düşer (yoksa pencere sessizce kapanmaz).
+  // With unsaved changes the interface blocks unloading via beforeunload; in Electron
+  // it's up to us to ask the user (otherwise the window silently refuses to close).
   win.webContents.on('will-prevent-unload', (e) => {
     const choice = dialog.showMessageBoxSync(win, {
       type: 'warning',
-      buttons: ['Kaydetmeden çık', 'İptal'],
+      buttons: ['Quit without saving', 'Cancel'],
       defaultId: 1,
       cancelId: 1,
       title: 'SynTeX',
-      message: 'Kaydedilmemiş değişiklikler var',
-      detail: 'Devam edersen son kayıttan sonraki değişiklikler kaybolur.',
+      message: 'You have unsaved changes',
+      detail: 'If you continue, changes since your last save will be lost.',
     });
     if (choice === 0) e.preventDefault();
   });
@@ -169,38 +175,43 @@ function createWindow() {
 function buildMenu(projectsDir: string) {
   const template: MenuItemConstructorOptions[] = [
     {
-      label: 'Dosya',
-      submenu: [
-        { label: 'Projeler klasörünü aç', click: () => void shell.openPath(projectsDir) },
-        { type: 'separator' },
-        { role: 'quit', label: 'Çıkış' },
-      ],
-    },
-    // macOS'ta kopyala/yapıştır kısayolları menü olmadan çalışmaz.
-    ...(process.platform === 'darwin' ? [{ role: 'editMenu' } as MenuItemConstructorOptions] : []),
-    {
-      label: 'Görünüm',
-      submenu: [
-        { role: 'reload', label: 'Yeniden yükle' },
-        { role: 'toggleDevTools', label: 'Geliştirici araçları' },
-        { type: 'separator' },
-        { role: 'resetZoom', label: 'Gerçek boyut' },
-        { role: 'zoomIn', label: 'Yakınlaştır' },
-        { role: 'zoomOut', label: 'Uzaklaştır' },
-        { type: 'separator' },
-        { role: 'togglefullscreen', label: 'Tam ekran' },
-      ],
-    },
-    {
-      label: 'Yardım',
+      label: 'File',
       submenu: [
         {
-          label: 'SynTeX hakkında',
+          label: 'Open Folder…',
+          accelerator: 'CmdOrCtrl+O',
+          click: () => mainWindow?.webContents.send('syntex:open-folder'),
+        },
+        { label: 'Show Projects Folder', click: () => void shell.openPath(projectsDir) },
+        { type: 'separator' },
+        { role: 'quit', label: 'Quit' },
+      ],
+    },
+    // On macOS copy/paste shortcuts don't work without a menu.
+    ...(process.platform === 'darwin' ? [{ role: 'editMenu' } as MenuItemConstructorOptions] : []),
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload', label: 'Reload' },
+        { role: 'toggleDevTools', label: 'Developer Tools' },
+        { type: 'separator' },
+        { role: 'resetZoom', label: 'Actual Size' },
+        { role: 'zoomIn', label: 'Zoom In' },
+        { role: 'zoomOut', label: 'Zoom Out' },
+        { type: 'separator' },
+        { role: 'togglefullscreen', label: 'Full Screen' },
+      ],
+    },
+    {
+      label: 'Help',
+      submenu: [
+        {
+          label: 'About SynTeX',
           click: () =>
             void dialog.showMessageBox({
               title: 'SynTeX',
               message: `SynTeX ${app.getVersion()}`,
-              detail: `AI destekli, yerel çalışan LaTeX editörü.\n\nProjeler: ${projectsDir}`,
+              detail: `AI-assisted LaTeX editor that runs locally.\n\nProjects: ${projectsDir}`,
             }),
         },
       ],
@@ -209,6 +220,19 @@ function buildMenu(projectsDir: string) {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+// Folder picker; only answers requests from the SynTeX interface.
+ipcMain.handle('syntex:pick-folder', async (e) => {
+  if (!isLocal(e.senderFrame?.url ?? '')) return null;
+  const win = BrowserWindow.fromWebContents(e.sender);
+  const opts = {
+    title: 'Choose a folder to open as a project',
+    buttonLabel: 'Open',
+    properties: ['openDirectory', 'createDirectory'] as ('openDirectory' | 'createDirectory')[],
+  };
+  const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+  return r.canceled ? null : (r.filePaths[0] ?? null);
+});
+
 async function main() {
   try {
     const projectsDir = configureEnvironment();
@@ -216,7 +240,7 @@ async function main() {
     buildMenu(projectsDir);
     createWindow();
   } catch (err) {
-    dialog.showErrorBox('SynTeX başlatılamadı', err instanceof Error ? (err.stack ?? err.message) : String(err));
+    dialog.showErrorBox('SynTeX couldn\'t start', err instanceof Error ? (err.stack ?? err.message) : String(err));
     app.quit();
   }
 }

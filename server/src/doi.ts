@@ -9,12 +9,12 @@ export interface DoiResult {
 }
 
 /**
- * DOI'yi doi.org üzerinden BibTeX olarak çeker (içerik pazarlığı; Crossref, DataCite vb.
- * kayıt kuruluşları yanıtlar), anahtarı ve biçimi düzenler.
+ * Fetches a DOI as BibTeX through doi.org (content negotiation; registration agencies such as
+ * Crossref and DataCite respond) and tidies the key and formatting.
  */
 export async function fetchDoi(input: string, existingKeys: string[]): Promise<DoiResult> {
   const doi = normalizeDoi(input);
-  if (!doi) throw new HttpError(400, 'Geçerli bir DOI değil (ör. 10.1103/PhysRev.47.777)');
+  if (!doi) throw new HttpError(400, 'Not a valid DOI (e.g. 10.1103/PhysRev.47.777)');
 
   let res: Response;
   try {
@@ -24,19 +24,19 @@ export async function fetchDoi(input: string, existingKeys: string[]): Promise<D
       signal: AbortSignal.timeout(15000),
     });
   } catch (e) {
-    throw new HttpError(502, `DOI servisine ulaşılamadı: ${(e as Error).message}`);
+    throw new HttpError(502, `Couldn't reach the DOI service: ${(e as Error).message}`);
   }
-  if (res.status === 404) throw new HttpError(404, `DOI bulunamadı: ${doi}`);
-  if (!res.ok) throw new HttpError(502, `DOI servisi hata döndürdü (HTTP ${res.status})`);
+  if (res.status === 404) throw new HttpError(404, `DOI not found: ${doi}`);
+  if (!res.ok) throw new HttpError(502, `The DOI service returned an error (HTTP ${res.status})`);
 
   const text = await res.text();
   const [entry] = parseBib(text);
-  if (!entry) throw new HttpError(502, 'DOI servisinden BibTeX alınamadı');
+  if (!entry) throw new HttpError(502, 'Couldn\'t get BibTeX from the DOI service');
 
   const f = entry.fields;
   if (f.pages) f.pages.value = f.pages.value.replace(/\s*[–—-]+\s*/g, '--');
   if (f.month) f.month = { value: f.month.value.toLowerCase().slice(0, 3), bare: true };
-  // doi alanı varken dx.doi.org bağlantısı gereksiz tekrar
+  // with a doi field, a dx.doi.org url is redundant
   if (f.url && /doi\.org\//i.test(f.url.value)) delete f.url;
   f.doi = { value: doi, bare: false };
   entry.key = makeKey(f, existingKeys);

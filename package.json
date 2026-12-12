@@ -2,7 +2,7 @@
   "name": "syntex",
   "private": true,
   "version": "0.1.0",
-  "description": "AI destekli, yerel çalışan LaTeX editörü",
+  "description": "AI-assisted LaTeX editor that runs locally",
   "workspaces": [
     "server",
     "web",
@@ -15,7 +15,8 @@
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web && npm run typecheck -w desktop",
     "test": "npm run test -w server",
     "desktop": "npm run build -w web && npm start -w desktop",
-    "dist:linux": "npm run build -w web && npm run dist -w desktop"
+    "dist:linux": "npm run build -w web && npm run dist -w desktop",
+    "desktop:install-launcher": "sh desktop/scripts/install-linux-launcher.sh"
   },
   "devDependencies": {
     "concurrently": "^9.2.5"

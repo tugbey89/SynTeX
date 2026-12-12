@@ -50,8 +50,7 @@ select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid 
   background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
-.logo { font-size: 18px; letter-spacing: -0.3px; margin-right: 6px; }
-.logo b { color: var(--accent); }
+.logo { display: flex; align-items: center; margin-right: 6px; }
 .toggle { display: flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; }
 
 .banner {
@@ -92,7 +91,10 @@ select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid 
 .file-tree li.active { background: var(--accent-soft); color: var(--accent); }
 .file-tree li.binary { color: var(--muted); }
 .file-tree .name { overflow: hidden; text-overflow: ellipsis; flex: 1; }
-.file-tree .icon { width: 16px; text-align: center; }
+.file-tree .icon { width: 16px; text-align: center; line-height: 1; flex: none; }
+.file-tree .chevron { width: 10px; margin-right: -2px; color: var(--muted); font-size: 10px; text-align: center; flex: none; }
+.file-tree li.folder .name { font-weight: 500; }
+.file-tree .count { font-size: 11px; color: var(--muted); }
 .file-tree .tag { font-size: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; color: var(--muted); }
 .file-tree .dirty { color: var(--accent); font-size: 10px; }
 
@@ -130,7 +132,7 @@ select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid 
 .placeholder { padding: 40px; text-align: center; color: var(--muted); }
 .placeholder.error { color: var(--fail); }
 
-/* --- 2. adım: dosya işlemleri, önizleme, pencereler --- */
+/* --- Step 2: file operations, preview, dialogs --- */
 .sep { width: 1px; height: 22px; background: var(--border); }
 button.danger { background: var(--fail); color: #fff; border-color: var(--fail); }
 .icon-btn { border: none; background: none; padding: 0 4px; font-size: 13px; color: var(--muted); line-height: 1; }
@@ -169,7 +171,7 @@ button.danger { background: var(--fail); color: #fff; border-color: var(--fail);
 .notice { padding: 8px 10px; background: #fff8c5; border: 1px solid #eedc82; border-radius: 6px; font-size: 13px; }
 code { font-family: ui-monospace, monospace; font-size: 12px; background: var(--bg); padding: 0 3px; border-radius: 3px; }
 
-/* --- 3. adım: dergi dönüştürme --- */
+/* --- Step 3: journal conversion --- */
 .dialog.wide:has(.convert) { width: min(900px, 96vw); }
 .convert { display: grid; grid-template-columns: 190px 1fr; gap: 16px; min-height: 360px; }
 .journal-list { display: flex; flex-direction: column; gap: 6px; }
@@ -202,7 +204,7 @@ code { font-family: ui-monospace, monospace; font-size: 12px; background: var(--
 .topbar kbd { display: none; }
 @media (min-width: 1100px) { .topbar kbd { display: inline; } }
 
-/* --- 4. adım: AI --- */
+/* --- Step 4: AI --- */
 .ai-status { font-size: 12px; padding: 4px 10px; }
 .ai-status.on { color: var(--ok); border-color: #b7e0c2; }
 .ai-status.off { color: var(--muted); }
@@ -247,7 +249,7 @@ code { font-family: ui-monospace, monospace; font-size: 12px; background: var(--
   .topbar .muted { display: none; }
 }
 
-/* --- 5. adım: SyncTeX --- */
+/* --- Step 5: SyncTeX --- */
 .pdf-page-wrap { position: relative; flex-shrink: 0; cursor: default; }
 .pdf-page-wrap canvas { display: block; }
 .pdf-highlight { position: absolute; pointer-events: none; background: rgba(255, 213, 0, 0.35);

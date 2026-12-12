@@ -6,7 +6,7 @@ import { parseDraft } from './parse.ts';
 
 const wrap = (pre: string, body: string) => `\\documentclass{article}\n${pre}\n\\begin{document}\n${body}\n\\end{document}\n`;
 
-test('authblk yazarları ve kurumları', () => {
+test('authblk authors and affiliations', () => {
   const d = parseDraft(
     wrap(
       String.raw`\usepackage{authblk}
@@ -32,7 +32,7 @@ test('authblk yazarları ve kurumları', () => {
   assert.match(d.body, /^\\section\{Intro\} x$/);
 });
 
-test('REVTeX gruplama: kurum, önceki tüm kurumsuz yazarlara uygulanır', () => {
+test('REVTeX grouping: an affiliation applies to all preceding authors without one', () => {
   const d = parseDraft(
     String.raw`\documentclass{revtex4-2}
 \begin{document}
@@ -52,7 +52,7 @@ test('REVTeX gruplama: kurum, önceki tüm kurumsuz yazarlara uygulanır', () =>
   assert.deepEqual(d.bibFiles, ['refs']);
 });
 
-test('standart article \\thanks yapısı', () => {
+test('standard article \\thanks structure', () => {
   const d = parseDraft(
     wrap(String.raw`\title{T}\author{Jane Doe\thanks{Dept. of Physics, Uni. \texttt{jane@uni.edu}} \and John Roe\thanks{Lab X.}}`, String.raw`\maketitle\section{A} b`),
   );
@@ -61,7 +61,7 @@ test('standart article \\thanks yapısı', () => {
   assert.equal(d.authors[0].email, 'jane@uni.edu');
 });
 
-test('kelime sayımı: denklem ve şekil başlıkları ayrı sayılır', () => {
+test('word count: equations and figure captions are counted separately', () => {
   const s = wordStats(String.raw`One two three \cite{x}.
 \begin{equation} a = b \\ c = d \end{equation}
 \begin{figure}\includegraphics{f.png}\caption{Four five.}\end{figure}`);
@@ -71,7 +71,7 @@ test('kelime sayımı: denklem ve şekil başlıkları ayrı sayılır', () => {
   assert.equal(s.figures, 1);
 });
 
-test('ACS Nano: giriş başlığı kalkar, anahtar kelimeler küçük harf olur', () => {
+test('ACS Nano: introduction heading is removed, keywords become lowercase', () => {
   const d = parseDraft(
     wrap(String.raw`\title{T}\author{A\thanks{U. \texttt{a@b.cd}}}`, String.raw`\maketitle
 \begin{abstract}x\end{abstract}

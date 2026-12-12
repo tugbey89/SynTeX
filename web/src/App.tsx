@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { asciiFold, parseBib, type BibEntry } from '../../shared/bibtex.ts';
-import { api, type AiSource, type CompileResult, type Diagnostic, type FileEntry, type FixEdit } from './api';
+import { api, type AiSource, type CompileResult, type Diagnostic, type FileEntry, type FixEdit, type ProjectInfo } from './api';
 import { AiSettingsDialog, AssistDialog, FixDialog } from './components/AiDialogs';
 import { ConvertDialog } from './components/ConvertDialog';
 import { ConfirmDialog, PromptDialog } from './components/Dialog';
 import { DoiDialog } from './components/DoiDialog';
+import { desktop } from './desktop';
 import { Editor, applyLineEditsToText, type EditorHandle, type TextSelection } from './components/Editor';
 import { FilePreview } from './components/FilePreview';
 import { FileTree } from './components/FileTree';
@@ -16,7 +17,7 @@ import { extractLabels, type CompletionData } from './lib/completions';
 const AUTO_COMPILE_DELAY = 1500;
 const FIGURE_EXT = /\.(png|jpe?g|gif|svg|pdf|eps)$/i;
 
-/** Yüklenen dosya adını LaTeX'te sorun çıkarmayacak hale getirir: "Şekil 1.PNG" → "sekil-1.png". */
+/** Makes an uploaded file name safe for LaTeX: "Şekil 1.PNG" → "sekil-1.png". */
 function safeFileName(name: string): string {
   const dot = name.lastIndexOf('.');
   const base = dot > 0 ? name.slice(0, dot) : name;
@@ -24,20 +25,20 @@ function safeFileName(name: string): string {
   const clean = asciiFold(base)
     .replace(/[^A-Za-z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  return (clean || 'dosya') + ext;
+  return (clean || 'file') + ext;
 }
 
 export function App() {
   const [tectonic, setTectonic] = useState<string | null | undefined>(undefined);
   const [templates, setTemplates] = useState<{ id: string; label: string }[]>([]);
-  const [projects, setProjects] = useState<string[]>([]);
+  const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [project, setProject] = useState<string | null>(null);
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [main, setMain] = useState<string | null>(null);
-  /** Dosya ağacında seçili dosya (metin ya da görsel). */
+  /** File selected in the file tree (text or image). */
   const [selected, setSelected] = useState<string | null>(null);
-  /** Editörde gösterilen metin dosyası; görsel seçilince değişmez. */
-  // Kimlik (proje/yol) ve içerik birlikte tutulur: proje değişirken ikisi asla uyumsuz olamaz.
+  /** Text file shown in the editor; unchanged when an image is selected. */
+  // Identity (project/path) and content are kept together, so they can never disagree while switching projects.
   const [editorDoc, setEditorDoc] = useState<{ id: string; path: string; content: string } | null>(null);
   const editorPath = editorDoc?.path ?? null;
   const [dirty, setDirty] = useState<Set<string>>(new Set());
@@ -53,7 +54,7 @@ export function App() {
   const [split, setSplit] = useState(() => Number(localStorage.getItem('syntex.split')) || 50);
   const [aiSource, setAiSource] = useState<AiSource | undefined>(undefined);
 
-  // Düzenlenen metinler burada tutulur; her tuş vuruşunda yeniden çizim olmasın diye state değil.
+  // Edited texts live here; not state, to avoid a re-render on every keystroke.
   const buffers = useRef(new Map<string, string>());
   const bibCache = useRef(new Map<string, { text: string; entries: BibEntry[] }>());
   const editor = useRef<EditorHandle>(null);
@@ -83,7 +84,7 @@ export function App() {
     api.projects().then((list) => {
       setProjects(list);
       const last = localStorage.getItem('syntex.project');
-      setProject(list.includes(last ?? '') ? last : (list[0] ?? null));
+      setProject(list.some((p) => p.name === last) ? last : (list[0]?.name ?? null));
     });
   }, []);
 
@@ -119,7 +120,7 @@ export function App() {
     setEditorDoc({ id: `${proj}/${f.path}`, path: f.path, content: text });
   }, []);
 
-  // Proje değişince: tüm metin dosyalarını yükle (atıf/etiket tamamlama için), ana dosyayı aç, derle.
+  // On project change: load all text files (for citation/label completion), open the main file, compile.
   useEffect(() => {
     if (!project) return;
     localStorage.setItem('syntex.project', project);
@@ -131,20 +132,34 @@ export function App() {
     setPdfVersion(0);
     setSelected(null);
     setEditorDoc(null);
+    let cancelled = false;
     (async () => {
       const { files, main } = await refreshFiles(project);
+      if (cancelled) return;
+      if (main) {
+        // Show the last build's PDF right away; the compile started below replaces it.
+        fetch(api.pdfUrl(project, main, 0), { method: 'HEAD' })
+          .then((r) => {
+            if (r.ok && !cancelled) setPdfVersion((v) => (v === 0 ? 1 : v));
+          })
+          .catch(() => {});
+        // Compile from disk while the editor loads; it doesn't need the buffers.
+        compileNow(project, main);
+      }
       await Promise.all(
         files
           .filter((f) => f.type === 'text' && f.size < 2_000_000)
           .map(async (f) => buffers.current.set(f.path, await api.read(project, f.path))),
       );
       const first = files.find((f) => f.path === main) ?? files.find((f) => f.type === 'text');
-      if (first) await openFile(project, first);
-      if (main) compileNow(project, main);
+      if (first && !cancelled) await openFile(project, first);
     })().catch((e) => setMessage((e as Error).message));
+    return () => {
+      cancelled = true;
+    };
   }, [project, openFile, compileNow, refreshFiles]);
 
-  /** Kaydedilmemiş tüm dosyaları kaydeder; hata olursa fırlatır. */
+  /** Saves all unsaved files; throws on error. */
   const saveAll = useCallback(async () => {
     if (!project) return;
     const toSave = [...dirtyRef.current];
@@ -158,7 +173,7 @@ export function App() {
     try {
       await saveAll();
     } catch (e) {
-      setMessage(`Kaydedilemedi: ${(e as Error).message}`);
+      setMessage(`Couldn't save: ${(e as Error).message}`);
       return;
     }
     await compileNow(project, main);
@@ -195,7 +210,7 @@ export function App() {
     return { bib, labels };
   }, []);
 
-  /** Metni son açılan .tex dosyasına (yoksa ana dosyaya) imlecin olduğu yere ekler. */
+  /** Inserts text at the cursor in the last opened .tex file (or the main file). */
   const insertIntoTex = useCallback(
     (text: string) => {
       const target = lastTex.current ?? main;
@@ -211,7 +226,7 @@ export function App() {
     [project, main, files, editorPath, selected, openFile],
   );
 
-  // Belge editöre yüklendikten sonra bekleyen eklemeyi yap.
+  // Apply the pending insertion once the document is loaded in the editor.
   useEffect(() => {
     if (pendingInsert && editorPath === pendingInsert.path && selected === pendingInsert.path) {
       editor.current?.insert(pendingInsert.text);
@@ -219,17 +234,17 @@ export function App() {
     }
   }, [pendingInsert, editorPath, selected]);
 
-  // --- Dosya işlemleri ---------------------------------------------------
+  // --- File operations ---------------------------------------------------
 
   const newFile = () => {
     if (!project) return;
     setDialog(
       <PromptDialog
-        title="Yeni dosya"
-        label="Dosya yolu"
+        title="New file"
+        label="File path"
         placeholder="sections/introduction.tex"
-        hint="Klasör içinde oluşturmak için yol yaz (ör. sections/method.tex). Uzantı yazmazsan .tex eklenir. Ana dosyaya \input{sections/method} ile eklersin."
-        confirmLabel="Oluştur"
+        hint="Include a folder to create it there (e.g. sections/method.tex). Without an extension, .tex is added. Include it in the main file with \input{sections/method}."
+        confirmLabel="Create"
         onClose={closeDialog}
         onSubmit={async (value) => {
           const path = /\.[a-z]+$/i.test(value) ? value : `${value}.tex`;
@@ -248,7 +263,7 @@ export function App() {
     for (const { file, path } of list) await api.upload(proj, path, file);
     const r = await refreshFiles(proj);
     setFileVersion((v) => v + 1);
-    // Üzerine yazılan metin dosyalarını editörde de güncelle
+    // Update overwritten text files in the editor too
     for (const { path } of list) {
       const f = r.files.find((x) => x.path === path);
       if (f?.type !== 'text') continue;
@@ -261,7 +276,7 @@ export function App() {
       const f = r.files.find((x) => x.path === list[0].path);
       if (f) await openFile(proj, f);
     }
-    setMessage(`${list.length} dosya yüklendi${list.length === 1 ? `: ${list[0].path}` : ''}`);
+    setMessage(`${list.length === 1 ? '1 file' : `${list.length} files`} uploaded${list.length === 1 ? `: ${list[0].path}` : ''}`);
   };
 
   const upload = (picked: File[]) => {
@@ -271,17 +286,17 @@ export function App() {
       return { file, path: FIGURE_EXT.test(name) ? `figures/${name}` : name };
     });
     const conflicts = list.filter((x) => files.some((f) => f.path === x.path)).map((x) => x.path);
-    const go = () => doUpload(project, list).catch((e) => setMessage(`Yüklenemedi: ${(e as Error).message}`));
+    const go = () => doUpload(project, list).catch((e) => setMessage(`Upload failed: ${(e as Error).message}`));
     if (!conflicts.length) return void go();
     setDialog(
       <ConfirmDialog
-        title="Dosyaların üzerine yazılsın mı?"
+        title="Replace existing files?"
         message={
           <>
-            Bu dosyalar projede zaten var: <b>{conflicts.join(', ')}</b>. Yenileriyle değiştirilecek.
+            These files already exist in the project: <b>{conflicts.join(', ')}</b>. They'll be replaced with the new ones.
           </>
         }
-        confirmLabel="Üzerine yaz"
+        confirmLabel="Replace"
         onClose={closeDialog}
         onConfirm={async () => {
           closeDialog();
@@ -295,10 +310,10 @@ export function App() {
     if (!project) return;
     setDialog(
       <PromptDialog
-        title="Yeniden adlandır / taşı"
-        label="Yeni yol"
+        title="Rename / move"
+        label="New path"
         initial={f.path}
-        confirmLabel="Kaydet"
+        confirmLabel="Save"
         onClose={closeDialog}
         onSubmit={async (to) => {
           if (to === f.path) return closeDialog();
@@ -331,15 +346,15 @@ export function App() {
     if (!project) return;
     setDialog(
       <ConfirmDialog
-        title="Dosya silinsin mi?"
+        title="Delete file?"
         message={
           <>
-            <b>{f.path}</b> projeden kaldırılacak. Dosya kalıcı olarak silinmez, projenin <code>.syntex/trash</code>{' '}
-            klasörüne taşınır.
-            {dirty.has(f.path) && <p className="form-error">Bu dosyada kaydedilmemiş değişiklikler var.</p>}
+            <b>{f.path}</b> will be removed from the project. It isn't deleted permanently; it's moved to the project's{' '}
+            <code>.syntex/trash</code> folder.
+            {dirty.has(f.path) && <p className="form-error">This file has unsaved changes.</p>}
           </>
         }
-        confirmLabel="Sil"
+        confirmLabel="Delete"
         danger
         onClose={closeDialog}
         onConfirm={async () => {
@@ -374,14 +389,14 @@ export function App() {
     }
   };
 
-  /** Proje değiştirmeden önce kaydedilmemiş değişiklikleri kaydeder; kayıp olmasın. */
+  /** Saves unsaved changes before switching projects so nothing is lost. */
   const switchProject = async (name: string) => {
     if (project && dirtyRef.current.size) {
       const toSave = [...dirtyRef.current];
       try {
         await Promise.all(toSave.map((p) => api.write(project, p, buffers.current.get(p) ?? '')));
       } catch (e) {
-        setMessage(`Proje değiştirilmedi, kaydedilemedi: ${(e as Error).message}`);
+        setMessage(`Didn't switch projects because saving failed: ${(e as Error).message}`);
         return;
       }
     }
@@ -401,6 +416,67 @@ export function App() {
         }}
       />,
     );
+
+  /** Adds a folder outside the projects folder to the project list, leaving it in place, and opens it. */
+  const openFolder = async () => {
+    const linkAndOpen = async (path: string) => {
+      const { name } = await api.linkFolder(path);
+      setProjects(await api.projects());
+      await switchProject(name);
+    };
+    if (desktop) {
+      const path = await desktop.pickFolder();
+      if (path) await linkAndOpen(path).catch((e) => setMessage((e as Error).message));
+      return;
+    }
+    setDialog(
+      <PromptDialog
+        title="Open folder"
+        label="Full path of the folder"
+        placeholder="/home/name/papers/new-paper"
+        hint="The folder stays where it is; SynTeX only adds it to its list. Build output goes to a .syntex/ subfolder inside it."
+        confirmLabel="Open"
+        onSubmit={async (path) => {
+          await linkAndOpen(path);
+          closeDialog();
+        }}
+        onClose={closeDialog}
+      />,
+    );
+  };
+  const openFolderRef = useRef(openFolder);
+  openFolderRef.current = openFolder;
+  useEffect(() => desktop?.onOpenFolder(() => openFolderRef.current()), []);
+
+  const current = projects.find((p) => p.name === project);
+
+  /** Removes an outside folder from the list; doesn't touch the folder. */
+  const unlinkCurrent = () => {
+    if (!current?.linked) return;
+    setDialog(
+      <ConfirmDialog
+        title="Remove from list"
+        message={
+          <p>
+            <b>{current.name}</b> will be removed from the SynTeX list. The folder and its files stay where they are:
+            <br />
+            <code>{current.path}</code>
+          </p>
+        }
+        confirmLabel="Remove from list"
+        onConfirm={async () => {
+          if (!current.missing) await saveAll();
+          await api.unlinkProject(current.name);
+          const list = await api.projects();
+          setDirty(new Set());
+          setProjects(list);
+          setProject(list[0]?.name ?? null);
+          closeDialog();
+        }}
+        onClose={closeDialog}
+      />,
+    );
+  };
 
   const openConvert = () => {
     if (!project || !main) return;
@@ -440,19 +516,24 @@ export function App() {
           markClean([bibPath]);
           if (!files.some((f) => f.path === bibPath)) await refreshFiles(project);
           if (cite) insertIntoTex(`\\cite{${key}}`);
-          setMessage(`"${key}" kaynağı ${bibPath} dosyasına eklendi.`);
+          setMessage(`Added "${key}" to ${bibPath}.`);
         }}
       />,
     );
   };
 
-  // --- Klavye, sayfadan çıkış, sürükleme -----------------------------------
+  // --- Keyboard, leaving the page, drag and drop ---------------------------
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         saveAndCompile();
+      }
+      // On desktop Ctrl+O comes from the menu; in the browser it's caught here.
+      if (!desktop && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        openFolderRef.current();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -503,7 +584,7 @@ export function App() {
     if (path === editorPath && !previewing) {
       return editor.current?.applyLineEdits(id, edits) ?? false;
     }
-    // Dosya editörde açık değil: metni güncelle, sonra dosyayı aç
+    // File isn't open in the editor: update the text, then open the file
     const next = applyLineEditsToText(buffers.current.get(path) ?? '', edits);
     if (next === null) return false;
     buffers.current.set(path, next);
@@ -517,7 +598,7 @@ export function App() {
   const assist = useCallback(() => {
     const sel = editor.current?.getSelection();
     if (!sel || !sel.text.trim()) {
-      setMessage('Yazım asistanı için editörde bir metin seç (ya da imleci bir paragrafın içine koy).');
+      setMessage('Select some text in the editor (or put the cursor inside a paragraph) to use the writing assistant.');
       return;
     }
     setDialog(
@@ -532,15 +613,15 @@ export function App() {
 
   // --- SyncTeX ---------------------------------------------------------------
 
-  /** PDF'te çift tıklanan yerin kaynağını aç. */
+  /** Open the source of the spot double-clicked in the PDF. */
   const syncFromPdf = useCallback(
     async (page: number, x: number, y: number) => {
       if (!project || !main) return;
       try {
         const { result } = await api.synctexInverse(project, main, page, x, y);
-        if (!result) return setMessage('PDF\'teki bu yer için kaynak satırı bulunamadı.');
+        if (!result) return setMessage('No source line found for this spot in the PDF.');
         const f = files.find((x) => x.path === result.file);
-        if (!f) return setMessage(`Kaynak dosya projede yok: ${result.file}`);
+        if (!f) return setMessage(`The source file isn't in the project: ${result.file}`);
         if (f.path !== editorPath || selected !== f.path) await openFile(project, f);
         setReveal({ line: result.line, nonce: Date.now() });
       } catch (e) {
@@ -550,7 +631,7 @@ export function App() {
     [project, main, files, editorPath, selected, openFile],
   );
 
-  /** İmlecin bulunduğu satırı PDF'te göster. */
+  /** Show the cursor's line in the PDF. */
   const syncToPdf = useCallback(async () => {
     if (!project || !main || !editorPath) return;
     const cur = editor.current?.getCursorLine();
@@ -560,8 +641,8 @@ export function App() {
       if (!boxes.length) {
         setMessage(
           dirtyRef.current.size
-            ? 'Bu satır PDF\'te bulunamadı. Kaydedilmemiş değişiklikler var; önce Ctrl+S ile derle.'
-            : 'Bu satır PDF\'te bulunamadı (önsöz, yorum ya da çıktısı olmayan bir satır olabilir).',
+            ? 'This line wasn\'t found in the PDF. You have unsaved changes; compile with Ctrl+S first.'
+            : 'This line wasn\'t found in the PDF (it may be in the preamble, a comment, or produce no output).',
         );
         return;
       }
@@ -610,22 +691,36 @@ export function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <span className="logo">
-          Syn<b>TeX</b>
+        <span className="logo" title="SynTeX">
+          <img src="/favicon.svg" alt="SynTeX" width={32} height={32} />
         </span>
-        <select value={project ?? ''} onChange={(e) => switchProject(e.target.value)} title="Proje">
+        <select
+          value={project ?? ''}
+          onChange={(e) => switchProject(e.target.value)}
+          title={current?.linked ? `Folder: ${current.path}` : 'Project'}
+        >
           {projects.map((p) => (
-            <option key={p}>{p}</option>
+            <option key={p.name} value={p.name} title={p.path}>
+              {p.linked ? `📂 ${p.name}${p.missing ? ' (not found)' : ''}` : p.name}
+            </option>
           ))}
         </select>
-        <button onClick={newProject} title="Yeni proje">
-          ＋ Proje
+        {current?.linked && (
+          <button className="icon-btn" onClick={unlinkCurrent} title="Remove this folder from the list (files aren't deleted)">
+            ✕
+          </button>
+        )}
+        <button onClick={newProject} title="Create a new project in the projects folder">
+          ＋ Project
+        </button>
+        <button onClick={openFolder} title="Open a folder on your computer as a project (Ctrl+O)">
+          📂 Open folder
         </button>
         <span className="sep" />
         <button className="primary" onClick={saveAndCompile} disabled={compiling || !main}>
-          {compiling ? 'Derleniyor…' : 'Kaydet ve derle'} <kbd>Ctrl+S</kbd>
+          {compiling ? 'Compiling…' : 'Save and compile'} <kbd>Ctrl+S</kbd>
         </button>
-        <label className="toggle" title="Yazarken otomatik derle">
+        <label className="toggle" title="Compile automatically as you type">
           <input
             type="checkbox"
             checked={autoCompile}
@@ -634,33 +729,33 @@ export function App() {
               localStorage.setItem('syntex.auto', e.target.checked ? '1' : '0');
             }}
           />
-          <span className="label">Otomatik derle</span>
-          <span className="short">Oto</span>
+          <span className="label">Auto-compile</span>
+          <span className="short">Auto</span>
         </label>
-        <button onClick={addFromDoi} disabled={!project} title="DOI'den BibTeX girdisi ekle">
-          📚<span className="label"> Kaynak ekle (DOI)</span>
+        <button onClick={addFromDoi} disabled={!project} title="Add a BibTeX entry from a DOI">
+          📚<span className="label"> Add reference (DOI)</span>
         </button>
-        <button onClick={openConvert} disabled={!project || !main} title="Taslağı dergi formatına dönüştür">
-          ⇄<span className="label"> Dergiye dönüştür</span>
+        <button onClick={openConvert} disabled={!project || !main} title="Convert the draft to a journal format">
+          ⇄<span className="label"> Convert to journal</span>
         </button>
-        <button onClick={assist} disabled={!editorDoc || previewing} title="Seçili metni AI ile düzenle (Ctrl+Shift+A)">
-          ✨<span className="label"> Yazım asistanı</span>
+        <button onClick={assist} disabled={!editorDoc || previewing} title="Edit the selected text with AI (Ctrl+Shift+A)">
+          ✨<span className="label"> Writing assistant</span>
         </button>
         <span className="spacer" />
         <button
           className={`ai-status ${aiSource ? 'on' : 'off'}`}
           onClick={openAiSettings}
-          title={aiSource ? 'Claude API bağlı' : 'Claude API bağlı değil: ayarlamak için tıkla'}
+          title={aiSource ? 'Claude API connected' : 'Claude API not connected: click to set up'}
         >
           AI {aiSource ? '●' : '○'}
         </button>
-        {tectonic === null && <span className="warn">Tectonic kurulu değil, derleme yapılamaz</span>}
+        {tectonic === null && <span className="warn">Tectonic isn't installed, so compiling won't work</span>}
         {tectonic && <span className="muted">{tectonic}</span>}
       </header>
 
       {message && (
         <div className="banner" onClick={() => setMessage(null)}>
-          {message} <span className="muted">(kapatmak için tıkla)</span>
+          {message} <span className="muted">(click to dismiss)</span>
         </div>
       )}
 
@@ -668,6 +763,8 @@ export function App() {
         <aside className="sidebar">
           {project && (
             <FileTree
+              key={project}
+              project={project}
               files={files}
               openPath={selected}
               main={main}
@@ -685,10 +782,10 @@ export function App() {
         <div className="panes" style={{ gridTemplateColumns: `${split}% 6px 1fr` }}>
           <section className="editor-pane">
             <div className="pane-title">
-              <span className="grow">{selected ?? 'Dosya seçilmedi'}</span>
+              <span className="grow">{selected ?? 'No file selected'}</span>
               {editorPath?.endsWith('.tex') && !previewing && pdfUrl && (
-                <button className="sync-btn" onClick={syncToPdf} title="İmlecin bulunduğu satırı PDF'te göster (Alt+Enter)">
-                  PDF'te göster →
+                <button className="sync-btn" onClick={syncToPdf} title="Show the cursor's line in the PDF (Alt+Enter)">
+                  Show in PDF →
                 </button>
               )}
             </div>

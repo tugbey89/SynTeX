@@ -3,9 +3,9 @@ import { findCommands, maskComments, tidy, wordStats, type WordStats } from './l
 import type { Draft } from './parse.ts';
 
 export interface ConvertOptions {
-  /** ACS içerik tablosu (TOC) görseli, proje içindeki yol */
+  /** ACS table of contents (TOC) graphic, path within the project */
   tocImage?: string;
-  /** Nano Letters: bölüm başlıklarını kaldır */
+  /** Nano Letters: remove section headings */
   removeHeadings?: boolean;
 }
 
@@ -17,7 +17,7 @@ export interface Check {
 
 export interface CheckContext {
   draft: Draft;
-  /** Gövdenin (\input dosyaları dahil) kelime istatistikleri */
+  /** Word statistics of the body (including \input files) */
   stats: WordStats;
   abstractWords: number;
   bib: BibEntry[];
@@ -32,25 +32,25 @@ export interface JournalProfile {
   name: string;
   publisher: string;
   articleType: string;
-  /** Çıktı projesinin adına eklenen sonek */
+  /** Suffix added to the output project's name */
   suffix: string;
-  /** Kuralların alındığı resmî sayfalar */
+  /** Official pages the requirements come from */
   sources: string[];
   options: (keyof ConvertOptions)[];
-  /** AI içerik denetiminin odaklanacağı noktalar (İngilizce, modele gider) */
+  /** What the AI content review should focus on (sent to the model) */
   reviewFocus: string;
   render(d: Draft, o: ConvertOptions): { tex: string; notes: string[] };
   check(ctx: CheckContext): Check[];
 }
 
-// --- Ortak parçalar ----------------------------------------------------------
+// --- Shared pieces -----------------------------------------------------------
 
 const ENCODING_BLOCK = String.raw`\usepackage{iftex}
 \ifXeTeX
   \usepackage{fontspec}   % Tectonic/XeTeX: Unicode fontlar
 \else
   \usepackage[utf8]{inputenc}
-  \usepackage[T1]{fontenc} % pdfLaTeX (dergi gönderim sistemleri)
+  \usepackage[T1]{fontenc} % pdfLaTeX (journal submission systems)
 \fi`;
 
 const ALWAYS_DROP = new Set(['iftex', 'inputenc', 'fontenc', 'fontspec', 'authblk']);
@@ -62,7 +62,7 @@ function packageLines(d: Draft, drop: string[], notes: string[]): string {
   for (const p of d.packages) {
     if (dropSet.has(p.name)) {
       if (!ALWAYS_DROP.has(p.name) && !seen.has(p.name)) {
-        notes.push(`\\usepackage{${p.name}} çıkarıldı: dergi sınıfı bu işi kendisi yapıyor ya da paketle çakışıyor.`);
+        notes.push(`Removed \\usepackage{${p.name}}: the journal class handles this itself or conflicts with the package.`);
       }
       seen.add(p.name);
       continue;
@@ -82,22 +82,22 @@ function bibliography(d: Draft): string {
   return d.bibFiles.length ? `\\bibliography{${d.bibFiles.join(',')}}` : '';
 }
 
-/** Gövdenin başındaki "Introduction" başlığını kaldırır (ACS: başlıksız giriş). */
+/** Removes the "Introduction" heading at the start of the body (ACS: no introduction heading). */
 function dropIntroHeading(body: string, notes: string[]): string {
   const re = /^\s*\\section\*?\s*\{\s*(Introduction|Giriş)\s*\}\s*(\\label\{([^}]*)\})?\s*/i;
   const m = re.exec(body);
   if (!m) return body;
-  notes.push('Giriş bölümünün başlığı kaldırıldı (ACS Nano girişi başlıksız istiyor).');
+  notes.push('Removed the Introduction heading (ACS Nano wants the introduction without a heading).');
   if (m[3] && new RegExp(`\\\\(?:ref|autoref|cref)\\{${escapeRe(m[3])}\\}`).test(body)) {
-    notes.push(`Uyarı: metinde \\ref{${m[3]}} geçiyor ama giriş başlığı artık yok; bu göndermeyi düzelt.`);
+    notes.push(`Warning: the text uses \\ref{${m[3]}} but the introduction heading is gone; fix this reference.`);
   }
   return body.slice(m[0].length);
 }
 
-/** Beyan bölümleri (veri erişimi, katkılar, finansman…) */
+/** Statement sections (data availability, contributions, funding…); also matches Turkish headings */
 const STATEMENT_HEADING = /data\s+availab|veri\s+eri[sş]|acknowledg|funding|author\s+contrib|competing|conflict|abbreviation/i;
 
-/** Bölüm başlıklarını yorum satırına çevirir (Nano Letters: alt başlıksız metin). Beyan bölümlerine dokunmaz. */
+/** Turns section headings into comments (Nano Letters: text without subheadings). Leaves statement sections alone. */
 function commentOutHeadings(body: string, notes: string[]): string {
   let count = 0;
   const removedLabels: string[] = [];
@@ -107,12 +107,12 @@ function commentOutHeadings(body: string, notes: string[]): string {
       if (STATEMENT_HEADING.test(title)) return all;
       count++;
       if (labelName) removedLabels.push(labelName);
-      return `${ind}% [SynTeX] Bölüm başlığı kaldırıldı: ${title}${label ? ` ${label}` : ''}`;
+      return `${ind}% [SynTeX] Section heading removed: ${title}${label ? ` ${label}` : ''}`;
     },
   );
-  if (count) notes.push(`${count} bölüm başlığı yorum satırına çevrildi (Nano Letters alt başlık kullanmıyor). Beyan bölümleri korundu.`);
+  if (count) notes.push(`Turned ${count} section ${count === 1 ? 'heading' : 'headings'} into comments (Nano Letters doesn't use subheadings). Statement sections were kept.`);
   const broken = removedLabels.filter((l) => new RegExp(`\\\\(?:ref|autoref|cref|Cref|nameref)\\{${escapeRe(l)}\\}`).test(out));
-  if (broken.length) notes.push(`Uyarı: metinde şu bölüm etiketlerine gönderme var ama başlıkları kaldırıldı: ${broken.join(', ')}. Bu göndermeleri düzelt.`);
+  if (broken.length) notes.push(`Warning: the text references these section labels, but their headings were removed: ${broken.join(', ')}. Fix these references.`);
   return out;
 }
 
@@ -122,7 +122,7 @@ function escapeRe(s: string) {
 
 const isAcronymLike = (w: string) => /^[A-Z0-9][A-Z0-9-]+$/.test(w) || /\d/.test(w) || /[A-Z].*[A-Z]/.test(w);
 
-/** ACS Nano: anahtar kelimeler küçük harf (kısaltmalar, MoS2 gibi formüller korunur). */
+/** ACS Nano: lowercase keywords (abbreviations and formulas such as MoS2 are kept). */
 function lowercaseKeywords(keywords: string[]): string[] {
   return keywords.map((k) =>
     k
@@ -137,35 +137,35 @@ function lowercaseKeywords(keywords: string[]): string[] {
 function commonChecks(ctx: CheckContext): Check[] {
   const { draft: d } = ctx;
   const out: Check[] = [];
-  if (!d.title) out.push({ level: 'error', message: 'Başlık (\\title) yok.' });
-  if (!d.authors.length) out.push({ level: 'error', message: 'Yazar listesi boş.' });
+  if (!d.title) out.push({ level: 'error', message: 'No title (\\title).' });
+  if (!d.authors.length) out.push({ level: 'error', message: 'The author list is empty.' });
   if (d.authors.length && !d.authors.some((a) => a.corresponding && a.email)) {
-    out.push({ level: 'warning', message: 'Sorumlu yazar e-postası bulunamadı (\\email ya da \\thanks içinde e-posta).' });
+    out.push({ level: 'warning', message: 'No corresponding author email found (an email in \\email or \\thanks).' });
   }
-  if (!d.abstract) out.push({ level: 'error', message: 'Özet (abstract) yok.' });
+  if (!d.abstract) out.push({ level: 'error', message: 'No abstract.' });
   if (/\\cite[a-z]*\{|\\footnote\{/.test(d.abstract)) {
-    out.push({ level: 'warning', message: 'Özette atıf ya da dipnot var; APS ve ACS özetin kendi başına okunabilmesini, atıf içermemesini istiyor.' });
+    out.push({ level: 'warning', message: 'The abstract contains a citation or footnote; APS and ACS want the abstract to stand alone without citations.' });
   }
 
   const keys = new Set(ctx.bib.map((e) => e.key));
   const missing = [...new Set(ctx.citeKeys.filter((k) => !keys.has(k)))];
   if (missing.length && d.bibFiles.length) {
-    out.push({ level: 'error', message: `.bib dosyasında bulunmayan atıflar: ${missing.join(', ')}` });
+    out.push({ level: 'error', message: `Citations missing from the .bib file: ${missing.join(', ')}` });
   }
   const used = new Set(ctx.citeKeys);
   const noTitle = ctx.bib.filter((e) => used.has(e.key) && !e.fields.title && e.type !== 'misc');
   if (noTitle.length) {
-    out.push({ level: 'warning', message: `Başlığı olmayan kaynaklar (PRB ve ACS başlık istiyor): ${noTitle.map((e) => e.key).join(', ')}` });
+    out.push({ level: 'warning', message: `References without a title (PRB and ACS require titles): ${noTitle.map((e) => e.key).join(', ')}` });
   }
   if (!d.bibFiles.length && !/\\begin\{thebibliography\}/.test(d.body)) {
-    out.push({ level: 'warning', message: 'Kaynakça (\\bibliography{…}) bulunamadı.' });
+    out.push({ level: 'warning', message: 'No bibliography (\\bibliography{…}) found.' });
   }
   return out;
 }
 
 function limitCheck(value: number, max: number, what: string, hard = true): Check {
-  if (value > max) return { level: hard ? 'error' : 'warning', message: `${what}: ${value} kelime, sınır ${max}.` };
-  return { level: 'ok', message: `${what}: ${value} kelime (sınır ${max}).` };
+  if (value > max) return { level: hard ? 'error' : 'warning', message: `${what}: ${value} words, limit ${max}.` };
+  return { level: 'ok', message: `${what}: ${value} words (limit ${max}).` };
 }
 
 const hasHeading = (ctx: CheckContext, re: RegExp) => ctx.headings.some((h) => re.test(h));
@@ -182,14 +182,14 @@ function renderRevtex(d: Draft, journalOpt: string): { tex: string; notes: strin
       return lines.join('\n');
     })
     .join('\n');
-  if (d.keywords.length) notes.push('Anahtar kelimeler çıkarıldı: APS anahtar kelimeleri (PhySH) başvuru sisteminde seçtiriyor.');
+  if (d.keywords.length) notes.push('Removed keywords: APS has you choose keywords (PhySH) in the submission system.');
   let suppNote = '';
   if (d.supportingInfo) {
-    suppNote = `\n% [SynTeX] Ek bilgi bölümü (APS'te "Supplemental Material" ayrı dosya olarak yüklenir;\n% metinde "See Supplemental Material at [URL will be inserted by publisher] for ..." diye atıf yapılır):\n${d.supportingInfo
+    suppNote = `\n% [SynTeX] Supporting information (at APS, "Supplemental Material" is uploaded as a separate file;\n% cite it in the text as "See Supplemental Material at [URL will be inserted by publisher] for ..."):\n${d.supportingInfo
       .split('\n')
       .map((l) => `% ${l}`)
       .join('\n')}\n`;
-    notes.push('Ek bilgi (Supporting Information) yorum satırı olarak sona taşındı; APS bunu ayrı dosya olarak istiyor.');
+    notes.push('Moved Supporting Information to the end as comments; APS wants it as a separate file.');
   }
 
   const tex = `\\documentclass[aps,${journalOpt},reprint,superscriptaddress]{revtex4-2}
@@ -224,25 +224,25 @@ function apsChecks(ctx: CheckContext): Check[] {
   if (ctx.abstractWords > 500) {
     out.push({
       level: 'warning',
-      message: `Özet ${ctx.abstractWords} kelime. PRB resmî bir sınır yazmıyor; APS'nin genel önerisi 500 kelimenin altı.`,
+      message: `Abstract is ${ctx.abstractWords} words. PRB states no official limit; APS generally recommends under 500 words.`,
     });
-  } else out.push({ level: 'ok', message: `Özet ${ctx.abstractWords} kelime.` });
+  } else out.push({ level: 'ok', message: `Abstract is ${ctx.abstractWords} words.` });
   if (!hasHeading(ctx, /data\s+availability|veri\s+eri[sş]/i)) {
     out.push({
       level: 'warning',
-      message: 'Veri Erişilebilirlik Beyanı (Data Availability Statement) bulunamadı. APS tüm makalelerde istiyor (başvuru sırasında girilir).',
+      message: 'No Data Availability Statement found. APS requires one for all papers (entered during submission).',
     });
-  } else out.push({ level: 'ok', message: 'Veri Erişilebilirlik Beyanı var.' });
+  } else out.push({ level: 'ok', message: 'Data Availability Statement present.' });
   return out;
 }
 
-/** APS uzunluk kılavuzuna göre yaklaşık kelime eşdeğeri. */
+/** Approximate word equivalents per the APS length guide. */
 function apsLength(s: WordStats): { total: number; detail: string } {
-  const fig = 150 / 1.5 + 20; // tek sütun, en/boy oranı 1.5 varsayımı
+  const fig = 150 / 1.5 + 20; // assumes single column, aspect ratio 1.5
   const total = Math.round(s.text + s.captions + s.displayRows * 16 + s.figures * fig + s.tables * 13 + s.tableRows * 6.5);
   return {
     total,
-    detail: `metin ${s.text} + şekil/tablo başlıkları ${s.captions} + ${s.displayRows} denklem satırı ×16 + ${s.figures} şekil ×${fig} + tablolar`,
+    detail: `text ${s.text} + figure/table captions ${s.captions} + ${s.displayRows} equation lines ×16 + ${s.figures} figures ×${fig} + tables`,
   };
 }
 
@@ -264,7 +264,7 @@ const prb: JournalProfile = {
   sources: PRB_SOURCES,
   options: [],
   render: (d) => renderRevtex(d, 'prb'),
-  check: (ctx) => [...commonChecks(ctx), ...apsChecks(ctx), { level: 'info', message: 'Regular Article için uzunluk sınırı yok.' }],
+  check: (ctx) => [...commonChecks(ctx), ...apsChecks(ctx), { level: 'info', message: 'Regular Articles have no length limit.' }],
 };
 
 const prbLetter: JournalProfile = {
@@ -282,13 +282,13 @@ const prbLetter: JournalProfile = {
     const len = apsLength(ctx.stats);
     const lenCheck: Check =
       len.total > 4500
-        ? { level: 'error', message: `Uzunluk ≈ ${len.total} kelime eşdeğeri, Letter sınırı 4500 (${len.detail}).` }
-        : { level: 'ok', message: `Uzunluk ≈ ${len.total} kelime eşdeğeri, sınır 4500 (${len.detail}).` };
+        ? { level: 'error', message: `Length ≈ ${len.total} word equivalents, Letter limit 4500 (${len.detail}).` }
+        : { level: 'ok', message: `Length ≈ ${len.total} word equivalents, limit 4500 (${len.detail}).` };
     return [
       ...commonChecks(ctx),
       ...apsChecks(ctx),
       lenCheck,
-      { level: 'info', message: 'Şekil eşdeğerleri tek sütun ve 1.5 en/boy oranı varsayılarak hesaplandı; başvuru mektubunda Letter biçimini gerekçelendirmen gerekiyor.' },
+      { level: 'info', message: 'Figure equivalents assume single-column figures with a 1.5 aspect ratio; you need to justify the Letter format in your cover letter.' },
     ];
   },
 };
@@ -309,7 +309,7 @@ function renderAchemso(d: Draft, o: ConvertOptions, journal: string, manuscript:
   let toc = d.tocEntry;
   if (o.tocImage) toc = `\\includegraphics[width=\\linewidth]{${o.tocImage}}`;
   if (!toc) {
-    toc = '% [SynTeX] İçerik tablosu (TOC) görselini buraya ekle:\n% \\includegraphics[width=\\linewidth]{figures/toc.png}\nTOC görseli eklenecek.';
+    toc = '% [SynTeX] Add the table of contents (TOC) graphic here:\n% \\includegraphics[width=\\linewidth]{figures/toc.png}\nTOC graphic to be added.';
   }
 
   const body = transform(d.body, notes);
@@ -342,23 +342,23 @@ ${d.backMatter}
 }
 
 function tocCheck(ctx: CheckContext, required: boolean): Check {
-  if (ctx.options.tocImage || ctx.draft.tocEntry) return { level: 'ok', message: 'İçerik tablosu (TOC) görseli var.' };
+  if (ctx.options.tocImage || ctx.draft.tocEntry) return { level: 'ok', message: 'Table of contents (TOC) graphic present.' };
   return {
     level: required ? 'warning' : 'info',
-    message: `İçerik tablosu (TOC) görseli seçilmedi; şablona yer tutucu konacak. ${required ? 'ACS Nano makalelerde zorunlu.' : 'ACS dergileri TOC görseli istiyor.'}`,
+    message: `No table of contents (TOC) graphic selected; a placeholder will be added. ${required ? 'ACS Nano requires one for articles.' : 'ACS journals ask for a TOC graphic.'}`,
   };
 }
 
 function figureNotesAcs(): Check {
   return {
     level: 'info',
-    message: 'ACS şekil genişliği: tek sütun en fazla 3.33 in (240 pt), çift sütun 4.17–7 in (300–504 pt).',
+    message: 'ACS figure widths: single column up to 3.33 in (240 pt), double column 4.17–7 in (300–504 pt).',
   };
 }
 
 const ACS_COI: Check = {
   level: 'info',
-  message: 'Çıkar çatışması beyanı başvuru sisteminde sorumlu yazar tarafından verilir; yoksa "The authors declare no competing financial interest." yazılır.',
+  message: 'The corresponding author gives the conflict of interest statement in the submission system; if none, it reads "The authors declare no competing financial interest."',
 };
 
 const acsNano: JournalProfile = {
@@ -379,27 +379,27 @@ const acsNano: JournalProfile = {
   render: (d, o) =>
     renderAchemso(d, o, 'ancac3', 'article', (b, n) => dropIntroHeading(b, n), lowercaseKeywords(d.keywords)),
   check: (ctx) => {
-    const out = [...commonChecks(ctx), limitCheck(ctx.abstractWords, 250, 'Özet')];
+    const out = [...commonChecks(ctx), limitCheck(ctx.abstractWords, 250, 'Abstract')];
     const k = ctx.draft.keywords.length;
     out.push(
       k >= 5 && k <= 7
-        ? { level: 'ok', message: `${k} anahtar kelime (5–7 isteniyor).` }
-        : { level: 'warning', message: `${k} anahtar kelime var; ACS Nano 5–7 küçük harfli anahtar kelime istiyor.` },
+        ? { level: 'ok', message: `${k} keywords (5–7 required).` }
+        : { level: 'warning', message: `${k} keywords; ACS Nano wants 5–7 lowercase keywords.` },
     );
     if (ctx.draft.keywords.some((w, i) => w !== lowercaseKeywords(ctx.draft.keywords)[i])) {
-      out.push({ level: 'info', message: 'Anahtar kelimeler küçük harfe çevrilecek (kısaltmalar ve formüller korunur).' });
+      out.push({ level: 'info', message: 'Keywords will be lowercased (abbreviations and formulas are kept).' });
     }
     out.push(tocCheck(ctx, true));
-    if (ctx.introWords !== null) out.push(limitCheck(ctx.introWords, 1000, 'Giriş', false));
-    if (!hasHeading(ctx, /results|discussion|sonuç|tartışma/i)) out.push({ level: 'warning', message: '"Results and Discussion" bölümü bulunamadı.' });
-    if (!hasHeading(ctx, /conclusion|sonuç/i)) out.push({ level: 'warning', message: '"Conclusions" bölümü bulunamadı.' });
-    // Beyan bölümleri (veri erişimi, katkılar, finansman…) metin bölümü sayılmaz.
+    if (ctx.introWords !== null) out.push(limitCheck(ctx.introWords, 1000, 'Introduction', false));
+    if (!hasHeading(ctx, /results|discussion|sonuç|tartışma/i)) out.push({ level: 'warning', message: 'No "Results and Discussion" section found.' });
+    if (!hasHeading(ctx, /conclusion|sonuç/i)) out.push({ level: 'warning', message: 'No "Conclusions" section found.' });
+    // Statement sections (data availability, contributions, funding…) don't count as text sections.
     const textHeadings = ctx.headings.filter((h) => !STATEMENT_HEADING.test(h));
     const methodsIdx = textHeadings.findIndex((h) => /method|experimental|yöntem/i.test(h));
-    if (methodsIdx < 0) out.push({ level: 'warning', message: '"Methods" ya da "Experimental Section" bölümü bulunamadı (ACS Nano zorunlu tutuyor).' });
+    if (methodsIdx < 0) out.push({ level: 'warning', message: 'No "Methods" or "Experimental Section" found (ACS Nano requires one).' });
     else if (methodsIdx !== textHeadings.length - 1) {
-      out.push({ level: 'warning', message: `"${textHeadings[methodsIdx]}" son metin bölümü olmalı (ACS Nano'da Methods sonda yer alır).` });
-    } else out.push({ level: 'ok', message: `"${textHeadings[methodsIdx]}" son metin bölümü.` });
+      out.push({ level: 'warning', message: `"${textHeadings[methodsIdx]}" should be the last text section (ACS Nano puts Methods at the end).` });
+    } else out.push({ level: 'ok', message: `"${textHeadings[methodsIdx]}" is the last text section.` });
     out.push(figureNotesAcs(), ACS_COI);
     return out;
   },
@@ -423,39 +423,39 @@ const nanoLetters: JournalProfile = {
   check: (ctx) => {
     const s = ctx.stats;
     const words = s.text + s.captions;
-    const out = [...commonChecks(ctx), limitCheck(ctx.abstractWords, 150, 'Özet')];
+    const out = [...commonChecks(ctx), limitCheck(ctx.abstractWords, 150, 'Abstract')];
     out.push(
       words > 4000
-        ? { level: 'error', message: `Metin ≈ ${words} kelime; Nano Letters 1500–4000 kelime öneriyor.` }
+        ? { level: 'error', message: `Text ≈ ${words} words; Nano Letters recommends 1500–4000 words.` }
         : words < 1500
-          ? { level: 'info', message: `Metin ≈ ${words} kelime; önerilen aralık 1500–4000.` }
-          : { level: 'ok', message: `Metin ≈ ${words} kelime (önerilen 1500–4000).` },
+          ? { level: 'info', message: `Text ≈ ${words} words; the recommended range is 1500–4000.` }
+          : { level: 'ok', message: `Text ≈ ${words} words (recommended 1500–4000).` },
     );
     out.push(
       s.figures > 5
-        ? { level: 'warning', message: `${s.figures} şekil var. Rehber bir yerde 3–6, başka bir yerde en fazla 5 şekil diyor; 5'i aşma.` }
+        ? { level: 'warning', message: `${s.figures} figures. The guidelines say 3–6 in one place and at most 5 in another; don't exceed 5.` }
         : s.figures < 3
-          ? { level: 'info', message: `${s.figures} şekil var; önerilen 3–6 (şemalar dahil).` }
-          : { level: 'ok', message: `${s.figures} şekil (önerilen 3–6, en fazla 5).` },
+          ? { level: 'info', message: `${s.figures} figures; 3–6 recommended (including schemes).` }
+          : { level: 'ok', message: `${s.figures} figures (3–6 recommended, at most 5).` },
     );
     const contentHeadings = ctx.headings.filter((h) => !STATEMENT_HEADING.test(h));
     if (contentHeadings.length && !ctx.options.removeHeadings) {
-      out.push({ level: 'warning', message: `${contentHeadings.length} bölüm başlığı var; Nano Letters ayrı alt başlık istemiyor. "Bölüm başlıklarını kaldır" seçeneğini kullanabilirsin.` });
+      out.push({ level: 'warning', message: `${contentHeadings.length} section headings; Nano Letters doesn't want separate subheadings. You can use the "Remove section headings" option.` });
     }
     out.push(tocCheck(ctx, false), figureNotesAcs(), ACS_COI);
-    out.push({ level: 'info', message: 'Deneysel ayrıntıların çoğu Supporting Information\'a taşınmalı.' });
+    out.push({ level: 'info', message: 'Most experimental details should move to the Supporting Information.' });
     return out;
   },
 };
 
-// --- Genel taslak (article + authblk) ----------------------------------------------
+// --- General draft (article + authblk) ---------------------------------------------
 
 const draftArticle: JournalProfile = {
   id: 'draft',
-  name: 'Genel taslak',
+  name: 'General draft',
   publisher: 'article',
-  articleType: 'Dergiden bağımsız',
-  suffix: 'taslak',
+  articleType: 'Journal-independent',
+  suffix: 'draft',
   reviewFocus: `General physics/nanoscience journal article draft. Assess clarity of the abstract and introduction, whether the novelty is stated, whether claims are supported by the results, reproducibility of methods, and consistency of terminology, notation and figure references.`,
   sources: [],
   options: [],
@@ -465,7 +465,7 @@ const draftArticle: JournalProfile = {
     const authors = d.authors
       .map((a) => {
         const ids = a.affiliations.map((i) => affIds[i]).join(',');
-        const thanks = a.corresponding && a.email ? `\\thanks{Sorumlu yazar: \\texttt{${a.email}}}` : '';
+        const thanks = a.corresponding && a.email ? `\\thanks{Corresponding author: \\texttt{${a.email}}}` : '';
         return `\\author[${ids}]{${a.name}${thanks}}`;
       })
       .join('\n');
@@ -503,12 +503,12 @@ ${d.backMatter}
 
 export const JOURNALS: JournalProfile[] = [prb, prbLetter, acsNano, nanoLetters, draftArticle];
 
-/** Gövdedeki bölüm başlıkları (yalnızca \section düzeyi). */
+/** Section headings in the body (\section level only). */
 export function sectionHeadings(body: string): string[] {
   return findCommands(maskComments(body), ['section']).map((c) => c.arg.trim());
 }
 
-/** "Introduction" bölümünün kelime sayısı (varsa). */
+/** Word count of the "Introduction" section (if any). */
 export function introWordCount(body: string): number | null {
   const m = maskComments(body);
   const secs = findCommands(m, ['section']);

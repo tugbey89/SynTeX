@@ -6,7 +6,7 @@ interface Props {
   project: string;
   main: string;
   images: string[];
-  /** Pencere açılmadan önce kaydedilmemiş değişiklikleri kaydeder. */
+  /** Saves unsaved changes before the dialog opens. */
   beforeAnalyse: () => Promise<void>;
   onOpenProject: (name: string) => void;
   onOpenAiSettings: () => void;
@@ -14,9 +14,9 @@ interface Props {
 }
 
 const SEVERITY: Record<AiReview['items'][number]['severity'], string> = {
-  major: 'Önemli',
-  minor: 'Küçük',
-  suggestion: 'Öneri',
+  major: 'Major',
+  minor: 'Minor',
+  suggestion: 'Suggestion',
 };
 
 const ICON: Record<CheckLevel, string> = { error: '✖', warning: '⚠', info: 'ℹ', ok: '✓' };
@@ -39,7 +39,7 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
   useEffect(() => {
     api.journals().then(setJournals);
     beforeAnalyse().then(() => setSaved(true));
-    // yalnızca açılışta
+    // only on open
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -68,32 +68,32 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
 
   return (
     <Dialog
-      title="Dergi formatına dönüştür"
+      title="Convert to journal format"
       onClose={onClose}
       wide
       footer={
         done ? (
           <>
-            <span className="footer-note ok-text">✓ "{done}" projesi oluşturuldu.</span>
-            <button onClick={onClose}>Kapat</button>
+            <span className="footer-note ok-text">✓ Created project "{done}".</span>
+            <button onClick={onClose}>Close</button>
             <button className="primary" onClick={() => onOpenProject(done)}>
-              Projeyi aç
+              Open project
             </button>
           </>
         ) : (
           <>
             {preview && (
               <span className="footer-note">
-                Çıktı: <code>projects/{preview.outputProject}</code>
+                Output: <code>projects/{preview.outputProject}</code>
               </span>
             )}
-            <button onClick={onClose}>Vazgeç</button>
+            <button onClick={onClose}>Cancel</button>
             <button
               className="primary"
               onClick={run}
               disabled={!preview || analyse.busy || convert.busy || (preview.outputExists && !overwrite)}
             >
-              {convert.busy ? 'Dönüştürülüyor…' : errors ? `Yine de dönüştür (${errors} hata)` : 'Dönüştür'}
+              {convert.busy ? 'Converting…' : errors ? `Convert anyway (${errors} ${errors === 1 ? 'error' : 'errors'})` : 'Convert'}
             </button>
           </>
         )
@@ -114,12 +114,12 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
         <div className="convert-main">
           {current?.options.includes('tocImage') && (
             <label className="field inline">
-              <span>TOC görseli</span>
+              <span>TOC graphic</span>
               <select
                 value={options.tocImage ?? ''}
                 onChange={(e) => setOptions((o) => ({ ...o, tocImage: e.target.value || undefined }))}
               >
-                <option value="">Seçilmedi (yer tutucu)</option>
+                <option value="">None (placeholder)</option>
                 {images.map((i) => (
                   <option key={i}>{i}</option>
                 ))}
@@ -133,38 +133,38 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
                 checked={!!options.removeHeadings}
                 onChange={(e) => setOptions((o) => ({ ...o, removeHeadings: e.target.checked }))}
               />
-              Bölüm başlıklarını kaldır (Nano Letters alt başlık kullanmıyor; başlıklar yorum satırı olarak kalır)
+              Remove section headings (Nano Letters doesn't use subheadings; headings are kept as comments)
             </label>
           )}
 
-          {analyse.busy && !preview && <p className="muted">Taslak inceleniyor…</p>}
+          {analyse.busy && !preview && <p className="muted">Analyzing the draft…</p>}
           {analyse.error && <p className="form-error">{analyse.error}</p>}
           {convert.error && <p className="form-error">{convert.error}</p>}
 
           {preview && (
             <div className={analyse.busy ? 'stale' : ''}>
               <section className="summary">
-                <div className="summary-title">{preview.draft.title || <i>Başlık yok</i>}</div>
+                <div className="summary-title">{preview.draft.title || <i>No title</i>}</div>
                 <ul className="authors">
                   {preview.draft.authors.map((a, i) => (
                     <li key={i}>
                       <b>{a.name}</b>
                       {a.corresponding && <span title={a.email}> ✉</span>}
-                      <span className="muted"> — {a.affiliations.join('; ') || 'kurum yok'}</span>
+                      <span className="muted"> — {a.affiliations.join('; ') || 'no affiliation'}</span>
                     </li>
                   ))}
                 </ul>
                 <div className="stats">
-                  <span>Özet: {preview.draft.abstractWords} kelime</span>
-                  <span>Metin: ≈{preview.draft.bodyWords} kelime</span>
-                  <span>{preview.draft.figures} şekil</span>
-                  <span>{preview.draft.tables} tablo</span>
-                  <span>{preview.draft.keywords.length} anahtar kelime</span>
-                  <span className="muted">kaynak sınıf: {preview.draft.sourceClass}</span>
+                  <span>Abstract: {preview.draft.abstractWords} words</span>
+                  <span>Text: ≈{preview.draft.bodyWords} words</span>
+                  <span>{preview.draft.figures} figures</span>
+                  <span>{preview.draft.tables} tables</span>
+                  <span>{preview.draft.keywords.length} keywords</span>
+                  <span className="muted">source class: {preview.draft.sourceClass}</span>
                 </div>
               </section>
 
-              <h4>Dergi kuralları</h4>
+              <h4>Journal requirements</h4>
               <ul className="checks">
                 {preview.checks.map((c, i) => (
                   <li key={i} className={c.level}>
@@ -175,23 +175,23 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
               </ul>
 
               <h4>
-                AI içerik denetimi{' '}
+                AI content review{' '}
                 <button className="ai-review-btn" onClick={runReview} disabled={review.busy}>
-                  {review.busy ? 'Claude makaleyi okuyor…' : aiReview?.journal === journal ? '✨ Yeniden denetle' : '✨ AI ile denetle'}
+                  {review.busy ? 'Claude is reading the paper…' : aiReview?.journal === journal ? '✨ Review again' : '✨ Review with AI'}
                 </button>
               </h4>
               {!aiReview && !review.busy && !review.error && (
                 <p className="hint">
-                  Özetin, girişin ve iddiaların {current?.name} beklentilerine uygunluğunu Claude'a okut. Bu, makalenin tamamını
-                  Anthropic'e gönderir ve bir-iki dakika sürebilir.
+                  Have Claude check whether the abstract, introduction and claims meet {current?.name}'s expectations. This sends
+                  the whole paper to Anthropic and can take a minute or two.
                 </p>
               )}
               {review.error && (
                 <p className="form-error">
                   {review.error}{' '}
-                  {/bağlantısı yok|anahtarı geçersiz/.test(review.error) && (
+                  {/not connected|Invalid API key/.test(review.error) && (
                     <button className="link" onClick={onOpenAiSettings}>
-                      AI ayarlarını aç
+                      Open AI settings
                     </button>
                   )}
                 </p>
@@ -213,12 +213,12 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
                 </div>
               )}
               {aiReview && aiReview.journal !== journal && (
-                <p className="hint">Son AI denetimi başka bir dergi için yapıldı; bu dergi için yeniden denetle.</p>
+                <p className="hint">The last AI review was for another journal; review again for this one.</p>
               )}
 
               {preview.notes.length > 0 && (
                 <>
-                  <h4>Dönüştürmede yapılacaklar</h4>
+                  <h4>What the conversion will do</h4>
                   <ul className="notes">
                     {preview.notes.map((n, i) => (
                       <li key={i}>{n}</li>
@@ -229,7 +229,7 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
 
               {preview.journal.sources.length > 0 && (
                 <p className="hint">
-                  Kurallar şu resmî sayfalara göre:{' '}
+                  Requirements are based on these official pages:{' '}
                   {preview.journal.sources.map((s, i) => (
                     <span key={s}>
                       {i > 0 && ', '}
@@ -238,18 +238,18 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
                       </a>
                     </span>
                   ))}
-                  . Dergiler rehberlerini değiştirebilir; göndermeden önce kontrol et.
+                  . Journals may change their guidelines; check before you submit.
                 </p>
               )}
 
               {preview.outputExists && !done && (
                 <label className="check warn-box">
                   <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
-                  "{preview.outputProject}" projesi zaten var. Yenisiyle değiştir (eskisi <code>projects/.trash</code>{' '}
-                  klasörüne taşınır).
+                  Project "{preview.outputProject}" already exists. Replace it (the old one is moved to{' '}
+                  <code>projects/.trash</code>).
                 </label>
               )}
-              <p className="hint">Kaynak projen değişmez; dönüştürülmüş hali ayrı bir projeye yazılır.</p>
+              <p className="hint">Your source project isn't changed; the converted version is written to a separate project.</p>
             </div>
           )}
         </div>

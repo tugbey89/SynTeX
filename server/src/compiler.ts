@@ -21,7 +21,7 @@ export interface CompileResult {
   output: string;
 }
 
-/** Tectonic'i sırayla arar: TECTONIC ortam değişkeni, ./bin/tectonic, PATH. */
+/** Looks for Tectonic in order: the TECTONIC environment variable, ./bin/tectonic, PATH. */
 export function findTectonic(): string | null {
   const candidates = [process.env.TECTONIC, resolve(ROOT, 'bin', 'tectonic'), 'tectonic'];
   for (const c of candidates) {
@@ -37,7 +37,7 @@ export function tectonicVersion(bin: string): string {
   return spawnSync(bin, ['--version'], { encoding: 'utf8' }).stdout.trim();
 }
 
-// Aynı proje için derlemeleri sıraya koyar; aynı anda iki derleme çalışmaz.
+// Queues compiles per project; two compiles never run at once.
 const queues = new Map<string, Promise<unknown>>();
 
 export function compile(projectPath: string, mainFile: string): Promise<CompileResult> {
@@ -61,7 +61,7 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
           line: null,
           severity: 'error',
           message:
-            'Tectonic bulunamadı. Kurulum için README.md dosyasına bak (bin/tectonic ya da PATH).',
+            'Tectonic not found. See README.md for installation (bin/tectonic or PATH).',
         },
       ],
     };
@@ -87,7 +87,7 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
 
   const diagnostics = parseTectonicOutput(output.text);
   if (output.code !== 0 && !diagnostics.some((d) => d.severity === 'error')) {
-    // Tectonic hatayı konsola yazmadıysa TeX log dosyasına bak.
+    // If Tectonic didn't print the error, look at the TeX log file.
     const log = existsSync(logPath) ? await readFile(logPath, 'utf8') : '';
     diagnostics.push(...parseTexLog(log, mainFile));
   }
@@ -101,7 +101,7 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
   };
 }
 
-/** "error: main.tex:12: Undefined control sequence" biçimindeki satırları ayrıştırır. */
+/** Parses lines like "error: main.tex:12: Undefined control sequence". */
 export function parseTectonicOutput(text: string): Diagnostic[] {
   const out: Diagnostic[] = [];
   let prevWasFileless = false;
@@ -113,10 +113,10 @@ export function parseTectonicOutput(text: string): Diagnostic[] {
       continue;
     }
     const [, sev, file, ln, msg] = m;
-    // Tectonic'in "halted on potentially-recoverable error" gibi özet satırları
+    // Tectonic summary lines such as "halted on potentially-recoverable error"
     if (/^(the (Xe)?TeX engine had an|halted on|something bad happened inside)/i.test(msg)) continue;
     const last = out[out.length - 1];
-    // Çok satırlı uyarılar her satırda "warning:" ile başlar; bunları tek mesajda birleştir.
+    // Multi-line warnings start each line with "warning:"; join them into one message.
     if (!file && prevWasFileless && last && last.severity === sev) {
       if (msg) last.message += ` ${msg}`;
       continue;
@@ -133,7 +133,7 @@ export function parseTectonicOutput(text: string): Diagnostic[] {
   return out;
 }
 
-/** Klasik TeX log'undaki "! Hata" + "l.12" bloklarını ayrıştırır. */
+/** Parses "! Error" + "l.12" blocks in a classic TeX log. */
 export function parseTexLog(log: string, mainFile: string): Diagnostic[] {
   const out: Diagnostic[] = [];
   const lines = log.split('\n');

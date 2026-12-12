@@ -15,7 +15,7 @@ function shortAuthors(author: string): string {
   return names.join(' & ');
 }
 
-/** \cite{…} içinde kaynak anahtarlarını, \ref{…} içinde etiketleri önerir. */
+/** Suggests reference keys inside \cite{…} and labels inside \ref{…}. */
 export function latexCompletionSource(getData: () => CompletionData) {
   return (ctx: CompletionContext): CompletionResult | null => {
     const before = ctx.state.sliceDoc(Math.max(0, ctx.pos - 300), ctx.pos);
@@ -54,7 +54,7 @@ const LABEL_RE = /\\label\{([^}]+)\}/g;
 
 export function extractLabels(text: string): string[] {
   const out: string[] = [];
-  // Yorum satırlarındaki etiketleri atla
+  // Skip labels in comment lines
   const clean = text.replace(/(^|[^\\])%.*$/gm, '$1');
   for (const m of clean.matchAll(LABEL_RE)) out.push(m[1]);
   return out;

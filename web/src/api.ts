@@ -1,3 +1,11 @@
+export interface ProjectInfo {
+  name: string;
+  path: string;
+  /** A folder outside the projects folder, added with "Open folder". */
+  linked: boolean;
+  missing?: boolean;
+}
+
 export interface FileEntry {
   path: string;
   type: 'text' | 'binary';
@@ -91,7 +99,7 @@ export interface AiReview {
   items: { severity: 'major' | 'minor' | 'suggestion'; area: string; message: string; quote: string; suggestion: string }[];
 }
 
-/** NDJSON akışını olay olay okur. */
+/** Reads an NDJSON stream event by event. */
 async function* ndjson<T>(url: string, init: RequestInit, signal?: AbortSignal): AsyncGenerator<T> {
   const res = await fetch(url, { ...init, signal });
   if (!res.ok) {
@@ -138,7 +146,9 @@ export const api = {
   rawUrl: (project: string, path: string, version = 0) =>
     `${p(project)}/file?path=${encodeURIComponent(path)}&v=${version}`,
   doi: (doi: string, existingKeys: string[]) => req<DoiResult>('/api/doi', json('POST', { doi, existingKeys })),
-  projects: () => req<string[]>('/api/projects'),
+  projects: () => req<ProjectInfo[]>('/api/projects'),
+  linkFolder: (path: string) => req<{ name: string }>('/api/projects/link', json('POST', { path })),
+  unlinkProject: (project: string) => req<{ ok: true }>(`${p(project)}/link`, { method: 'DELETE' }),
   journals: () => req<Journal[]>('/api/journals'),
   synctexForward: (project: string, main: string, file: string, line: number) =>
     req<{ boxes: { page: number; x: number; y: number; w: number; h: number }[] }>(

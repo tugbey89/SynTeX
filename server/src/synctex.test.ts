@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { forwardSearch, inverseSearch, parseSynctex } from './synctex.ts';
 
-const SP = (65536 * 72.27) / 72; // 1 bp kaç sp
-const n = (bp: number) => Math.round(bp * SP); // SyncTeX tam sayı sp yazar
+const SP = (65536 * 72.27) / 72; // sp per bp
+const n = (bp: number) => Math.round(bp * SP); // SyncTeX writes integer sp
 
-// İki metin satırı: satır 5 (main.tex) ve satır 2 (sections/a.tex); 131 paket dosyası (adsız)
+// Two text lines: line 5 (main.tex) and line 2 (sections/a.tex); 131 is a package file (unnamed)
 const sample = `SyncTeX Version:1
 Input:1:/p/main.tex
 Input:7:/p/sections/a.tex
@@ -31,7 +31,7 @@ g7,2:${n(90)},${n(120)}
 Postamble:
 `;
 
-test('SyncTeX: girdiler proje içi göreli yollara çevrilir', () => {
+test('SyncTeX: inputs become paths relative to the project', () => {
   const d = parseSynctex(sample, '/p');
   assert.deepEqual([...d.inputs.entries()], [
     [1, 'main.tex'],
@@ -39,21 +39,21 @@ test('SyncTeX: girdiler proje içi göreli yollara çevrilir', () => {
   ]);
 });
 
-test('SyncTeX: PDF → kaynak, tıklanan kelimenin solundaki düğümün satırı', () => {
+test('SyncTeX: PDF → source gives the line of the node left of the click', () => {
   const d = parseSynctex(sample, '/p');
   assert.deepEqual(inverseSearch(d, 1, 100, 97), { file: 'main.tex', line: 5 });
   assert.deepEqual(inverseSearch(d, 1, 250, 97), { file: 'main.tex', line: 6 });
   assert.deepEqual(inverseSearch(d, 1, 150, 118), { file: 'sections/a.tex', line: 2 });
-  // Kenar boşluğu: en yakın satıra
+  // Margin: nearest line
   assert.deepEqual(inverseSearch(d, 1, 20, 125), { file: 'sections/a.tex', line: 2 });
   assert.equal(inverseSearch(d, 2, 10, 10), null);
 });
 
-test('SyncTeX: kaynak → PDF, satır kutusu; satır yoksa sonraki satır', () => {
+test('SyncTeX: source → PDF gives the line box, or the next line if missing', () => {
   const d = parseSynctex(sample, '/p');
   const [b] = forwardSearch(d, 'sections/a.tex', 2);
   assert.equal(b.page, 1);
   assert.ok(Math.abs(b.x - 72) < 0.01 && Math.abs(b.y - 112) < 0.01 && Math.abs(b.w - 300) < 0.01 && Math.abs(b.h - 10) < 0.01);
-  assert.equal(forwardSearch(d, 'main.tex', 3)[0].y, b.y - 20); // 3 yok → 5
+  assert.equal(forwardSearch(d, 'main.tex', 3)[0].y, b.y - 20); // no 3 → 5
   assert.deepEqual(forwardSearch(d, 'yok.tex', 1), []);
 });

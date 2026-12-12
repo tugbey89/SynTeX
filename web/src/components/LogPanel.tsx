@@ -13,13 +13,13 @@ export function LogPanel({ result, compiling, onJump, onAiFix }: Props) {
   const errors = result?.diagnostics.filter((d) => d.severity === 'error') ?? [];
   const warnings = result?.diagnostics.filter((d) => d.severity === 'warning') ?? [];
 
-  let summary = 'Henüz derlenmedi';
-  if (compiling) summary = 'Derleniyor…';
+  let summary = 'Not compiled yet';
+  if (compiling) summary = 'Compiling…';
   else if (result) {
     summary = result.ok
-      ? `Derleme başarılı (${(result.durationMs / 1000).toFixed(1)} sn)`
-      : `Derleme başarısız: ${errors.length} hata`;
-    if (warnings.length) summary += `, ${warnings.length} uyarı`;
+      ? `Compiled successfully (${(result.durationMs / 1000).toFixed(1)} s)`
+      : `Compile failed: ${errors.length} ${errors.length === 1 ? 'error' : 'errors'}`;
+    if (warnings.length) summary += `, ${warnings.length} ${warnings.length === 1 ? 'warning' : 'warnings'}`;
   }
 
   return (
@@ -29,13 +29,13 @@ export function LogPanel({ result, compiling, onJump, onAiFix }: Props) {
         <span>{summary}</span>
         <span className="spacer" />
         {!compiling && errors.length > 0 && onAiFix && (
-          <button className="ai-fix" onClick={onAiFix} title="Hatayı Claude ile düzelt">
-            ✨ AI ile düzelt
+          <button className="ai-fix" onClick={onAiFix} title="Fix the error with Claude">
+            ✨ Fix with AI
           </button>
         )}
         {result?.output && (
           <button className="link" onClick={() => setShowRaw((s) => !s)}>
-            {showRaw ? 'Listeyi göster' : 'Ham çıktıyı göster'}
+            {showRaw ? 'Show list' : 'Show raw output'}
           </button>
         )}
       </div>
@@ -46,7 +46,7 @@ export function LogPanel({ result, compiling, onJump, onAiFix }: Props) {
           <ul>
             {[...errors, ...warnings].map((d, i) => (
               <li key={i} className={d.severity} onClick={() => onJump(d)}>
-                <span className="badge">{d.severity === 'error' ? 'Hata' : 'Uyarı'}</span>
+                <span className="badge">{d.severity === 'error' ? 'Error' : 'Warning'}</span>
                 {d.file && (
                   <span className="loc">
                     {d.file}

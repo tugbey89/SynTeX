@@ -28,11 +28,11 @@ export interface ConvertPreview {
 
 export function getJournal(id: string): JournalProfile {
   const j = JOURNALS.find((x) => x.id === id);
-  if (!j) throw new HttpError(400, `Bilinmeyen dergi: ${id}`);
+  if (!j) throw new HttpError(400, `Unknown journal: ${id}`);
   return j;
 }
 
-/** \input/\include dosyalarını (yalnızca analiz için) içeriğe katar. */
+/** Inlines \input/\include files (for analysis only). */
 async function expandInputs(dir: string, tex: string, depth = 0): Promise<string> {
   if (depth > 5) return tex;
   const re = /\\(?:input|include)\{([^}]+)\}/g;
@@ -60,7 +60,7 @@ async function loadBib(dir: string, files: string[]): Promise<BibEntry[]> {
     try {
       entries.push(...parseBib(await readFile(safeJoin(dir, `${f}.bib`), 'utf8')));
     } catch {
-      /* dosya yoksa denetim "bulunmayan atıf" olarak raporlar */
+      /* if the file is missing, the checks report it as a missing citation */
     }
   }
   return entries;
@@ -142,9 +142,9 @@ const ORDER = { error: 0, warning: 1, info: 2, ok: 3 };
 const sortChecks = (c: Check[]) => [...c].sort((a, b) => ORDER[a.level] - ORDER[b.level]);
 
 /**
- * Projeyi yeni bir projeye kopyalar ve ana dosyayı dergi şablonuyla yeniden yazar.
- * Kaynak proje değişmez. Hedef proje varsa ve overwrite istenmişse eskisi
- * projects/.trash altına taşınır (silinmez).
+ * Copies the project to a new project and rewrites the main file with the journal template.
+ * The source project is unchanged. If the target exists and overwrite is set, the old one
+ * is moved to projects/.trash (not deleted).
  */
 export async function convertProject(
   project: string,
@@ -159,11 +159,11 @@ export async function convertProject(
   const { tex, notes } = j.render(draft, options);
 
   const name = outputName(project, j);
-  if (!isValidProjectName(name)) throw new HttpError(400, `Geçersiz çıktı proje adı: ${name}`);
+  if (!isValidProjectName(name)) throw new HttpError(400, `Invalid output project name: ${name}`);
   const target = resolve(PROJECTS_DIR, name);
-  if (target === dir) throw new HttpError(400, 'Kaynak ve hedef proje aynı');
+  if (target === dir) throw new HttpError(400, 'Source and target project are the same');
   if (existsSync(target)) {
-    if (!overwrite) throw new HttpError(409, `"${name}" projesi zaten var`);
+    if (!overwrite) throw new HttpError(409, `Project "${name}" already exists`);
     const trash = join(PROJECTS_DIR, '.trash');
     await mkdir(trash, { recursive: true });
     await rename(target, join(trash, `${name}_${new Date().toISOString().replace(/[:.]/g, '-')}`));
@@ -171,9 +171,10 @@ export async function convertProject(
 
   await cp(dir, target, {
     recursive: true,
-    filter: (src) => !src.startsWith(join(dir, '.syntex')),
+    // Build output and git history (possible in folders opened from elsewhere) aren't copied.
+    filter: (src) => !src.startsWith(join(dir, '.syntex')) && !src.startsWith(join(dir, '.git')),
   });
-  // Ana dosya aynı adla yeniden yazılır; diğer dosyalar (şekiller, .bib, \input'lar) kopyalanmış olur.
+  // The main file is rewritten under the same name; other files (figures, .bib, \inputs) are already copied.
   const mainOut = safeJoin(target, mainFile);
   await mkdir(dirname(mainOut), { recursive: true });
   await writeFile(mainOut, tex, 'utf8');

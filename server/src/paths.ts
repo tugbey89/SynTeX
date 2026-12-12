@@ -1,12 +1,29 @@
-import { existsSync } from 'node:fs';
-import { dirname, resolve, sep } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const PROJECTS_DIR = process.env.SYNTEX_PROJECTS ?? resolve(ROOT, 'projects');
 export const WEB_DIST = process.env.SYNTEX_WEB_DIST ?? resolve(ROOT, 'web', 'dist');
 
-/** Derleme çıktılarının (PDF, log, synctex) tutulduğu gizli klasör. */
+/**
+ * Folders outside the projects folder added with "Open folder" (name → absolute path).
+ * The folders stay where they are; only the links are kept here.
+ */
+export const LINKS_FILE =
+  process.env.SYNTEX_LINKS ?? join(homedir(), '.config', 'syntex', 'linked-projects.json');
+
+export function readLinks(): Record<string, string> {
+  try {
+    const data = JSON.parse(readFileSync(LINKS_FILE, 'utf8')) as { projects?: Record<string, string> };
+    return data.projects && typeof data.projects === 'object' ? data.projects : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Hidden folder holding build output (PDF, log, synctex). */
 export const BUILD_SUBDIR = '.syntex/build';
 
 const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u;
@@ -16,17 +33,22 @@ export function isValidProjectName(name: string): boolean {
 }
 
 export function projectDir(name: string): string {
-  if (!isValidProjectName(name)) throw new HttpError(400, 'Geçersiz proje adı');
+  if (!isValidProjectName(name)) throw new HttpError(400, 'Invalid project name');
   const dir = resolve(PROJECTS_DIR, name);
-  if (!existsSync(dir)) throw new HttpError(404, `Proje bulunamadı: ${name}`);
-  return dir;
+  if (existsSync(dir)) return dir;
+  const linked = readLinks()[name];
+  if (linked) {
+    if (existsSync(linked)) return linked;
+    throw new HttpError(404, `Folder not found (it may have been moved or deleted): ${linked}`);
+  }
+  throw new HttpError(404, `Project not found: ${name}`);
 }
 
-/** Proje içindeki göreli yolu mutlak yola çevirir; proje dışına çıkmayı engeller. */
+/** Turns a path relative to the project into an absolute path; blocks escaping the project. */
 export function safeJoin(base: string, rel: string): string {
   const full = resolve(base, rel);
   if (full !== base && !full.startsWith(base + sep)) {
-    throw new HttpError(400, 'Proje dışına erişim engellendi');
+    throw new HttpError(400, 'Access outside the project is blocked');
   }
   return full;
 }

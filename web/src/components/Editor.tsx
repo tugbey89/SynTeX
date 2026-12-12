@@ -10,22 +10,22 @@ import type { Diagnostic } from '../api';
 import { latexCompletionSource, type CompletionData } from '../lib/completions';
 
 export interface EditorHandle {
-  /** Bir belgenin metnini dışarıdan değiştirir (geri alma geçmişi korunur). */
+  /** Replaces a document's text from outside (undo history is kept). */
   setText(docId: string, text: string): void;
-  /** Açık belgede imlecin bulunduğu yere metin ekler. */
+  /** Inserts text at the cursor in the open document. */
   insert(text: string): void;
-  /** Belgenin saklanan durumunu unutur (silinen/yeniden adlandırılan dosyalar için). */
+  /** Forgets a document's stored state (for deleted/renamed files). */
   forget(docId: string): void;
-  /** Açık belgedeki seçim; seçim boşsa imlecin bulunduğu paragraf. */
+  /** The selection in the open document; if empty, the paragraph at the cursor. */
   getSelection(): TextSelection | null;
-  /** Bir aralığı değiştirir; aralıktaki metin beklenenden farklıysa metni arar. Başarıyı döndürür. */
+  /** Replaces a range; if the text there isn't what's expected, searches for it. Returns whether it succeeded. */
   replaceRange(docId: string, from: number, to: number, expected: string, text: string): boolean;
   /**
-   * Satır düzenlemelerini tek işlemde uygular (tek adımda geri alınır).
-   * Belge editörde hiç açılmamışsa false döner.
+   * Applies line edits in one transaction (undone in one step).
+   * Returns false if the document was never opened in the editor.
    */
   applyLineEdits(docId: string, edits: LineEdit[]): boolean;
-  /** Açık belgede imlecin bulunduğu satır (1 tabanlı). */
+  /** The cursor's line in the open document (1-based). */
   getCursorLine(): { docId: string; line: number } | null;
 }
 
@@ -45,7 +45,7 @@ export interface LineEdit {
   replacement: string;
 }
 
-/** Satır düzenlemelerini bir metne uygular; asıl satırlar eşleşmezse null döner. */
+/** Applies line edits to a text; returns null if the original lines don't match. */
 export function applyLineEditsToText(text: string, edits: LineEdit[]): string | null {
   const lines = text.split('\n');
   for (const e of [...edits].sort((a, b) => b.startLine - a.startLine)) {
@@ -57,23 +57,23 @@ export function applyLineEditsToText(text: string, edits: LineEdit[]): string | 
 
 interface Props {
   ref?: Ref<EditorHandle>;
-  /** Belgeyi benzersiz tanımlayan anahtar (proje + yol). Değişince editör o belgeye geçer. */
+  /** Key that uniquely identifies the document (project + path). When it changes, the editor switches to that document. */
   docId: string | null;
-  /** docId için yüklenmiş içerik; editör o belgeyi ilk kez açarken kullanır. */
+  /** Loaded content for docId; used when the editor first opens that document. */
   content: string | null;
   diagnostics: Diagnostic[];
   reveal: { line: number; nonce: number } | null;
   onChange: (text: string) => void;
   getCompletionData: () => CompletionData;
-  /** Ctrl+Shift+A: yazım asistanı */
+  /** Ctrl+Shift+A: writing assistant */
   onAssist?: () => void;
-  /** Alt+Enter: imlecin bulunduğu yeri PDF'te göster */
+  /** Alt+Enter: show the cursor position in the PDF */
   onSyncToPdf?: () => void;
 }
 
 const texLanguage = StreamLanguage.define(stex);
 
-/** Gidilen satırı kısa süre vurgular (hata satırı, PDF'ten gelinen satır). */
+/** Briefly highlights the target line (error line, line reached from the PDF). */
 const flashLine = StateEffect.define<number | null>();
 const flashField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
@@ -99,7 +99,7 @@ const theme = EditorView.theme({
 export function Editor({ ref, docId, content, diagnostics, reveal, onChange, getCompletionData, onAssist, onSyncToPdf }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
-  // Her belgenin kendi durumu (geri alma geçmişi, imleç) dosyalar arasında geçişte korunur.
+  // Each document's own state (undo history, cursor) is kept when switching files.
   const states = useRef(new Map<string, EditorState>());
   const current = useRef<string | null>(null);
   const onChangeRef = useRef(onChange);
@@ -110,8 +110,8 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
   assistRef.current = onAssist;
   const syncRef = useRef(onSyncToPdf);
   syncRef.current = onSyncToPdf;
-  // Kaynak fonksiyonu bir kez oluşturulmalı: CodeMirror sonuçları kaynağın kimliğiyle eşleştirir,
-  // her sorguda yeni fonksiyon verilirse sonuçlar "eski" sayılıp atılır.
+  // The source function must be created once: CodeMirror matches results by the source's identity,
+  // and a new function on every query makes results count as stale and get dropped.
   const completionSource = useRef(latexCompletionSource(() => dataRef.current())).current;
 
   useEffect(() => {
@@ -134,7 +134,7 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
       const v = view.current;
       if (!v || !current.current) return;
       let { from, to } = v.state.selection.main;
-      // İmleç önsözdeyse (\begin{document} öncesi) metni belge gövdesinin sonuna, kaynakçadan önceye koy.
+      // If the cursor is in the preamble (before \begin{document}), put the text at the end of the body, before the bibliography.
       const doc = v.state.doc.toString();
       const BEGIN = '\\begin{document}';
       const begin = doc.indexOf(BEGIN);
@@ -149,7 +149,7 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
       }
       v.dispatch({
         changes: { from, to, insert: text },
-        // İmleci eklenen bloğun sonunda bırak (sondaki boş satırların önünde)
+        // Leave the cursor at the end of the inserted block (before trailing blank lines)
         selection: { anchor: from + text.trimEnd().length },
         scrollIntoView: true,
       });
@@ -165,10 +165,10 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
       const doc = v.state.doc;
       let { from, to } = v.state.selection.main;
       if (from === to) {
-        // Boş satırlarla sınırlı paragrafı seç
+        // Select the paragraph bounded by blank lines
         let first = doc.lineAt(from).number;
         let last = first;
-        // Boş satırlar ve yapı satırları (\begin, \end, \section, \label, yorum) paragraf sınırıdır
+        // Blank lines and structural lines (\begin, \end, \section, \label, comments) bound a paragraph
         const STRUCT = /^\s*(\\(begin|end)\{[^}]*\}(\[[^\]]*\])?|\\(chapter|section|subsection|subsubsection|paragraph)\*?\{.*\}(\s*\\label\{[^}]*\})?|\\label\{[^}]*\}|\\maketitle|\\centering|%.*)\s*$/;
         const blank = (n: number) => !doc.line(n).text.trim() || STRUCT.test(doc.line(n).text);
         if (blank(first)) return null;
@@ -276,7 +276,7 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
         }),
     );
     current.current = docId;
-    // Açılan dosyada hemen yazılabilsin; bir form alanı odaktaysa onu bölme.
+    // Let the user type in the opened file right away; don't steal focus from a form field.
     const active = document.activeElement;
     if (!(active instanceof HTMLInputElement || active instanceof HTMLSelectElement || active instanceof HTMLTextAreaElement)) {
       v.focus();
