@@ -1,14 +1,33 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { GlobalWorkerOptions, getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
-interface Props {
-  url: string | null;
+/** PDF noktası (bp) cinsinden, sayfanın sol üst köşesine göre bir dikdörtgen. */
+export interface PdfBox {
+  page: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
-export const PdfViewer = memo(function PdfViewer({ url }: Props) {
+export interface PdfViewerHandle {
+  /** Kutuları görünür yap ve kısa süre vurgula (kaynak → PDF). */
+  showBoxes(boxes: PdfBox[]): void;
+}
+
+interface Props {
+  ref?: Ref<PdfViewerHandle>;
+  url: string | null;
+  /** Sayfaya çift tıklanınca: sayfa numarası ve PDF noktası (PDF → kaynak). */
+  onInverse?: (page: number, x: number, y: number) => void;
+}
+
+const HIGHLIGHT_MS = 2500;
+
+export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const pagesHost = useRef<HTMLDivElement>(null);
   const docRef = useRef<PDFDocumentProxy | null>(null);
@@ -17,6 +36,8 @@ export const PdfViewer = memo(function PdfViewer({ url }: Props) {
   const [zoom, setZoom] = useState(1);
   const [pageCount, setPageCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const onInverseRef = useRef(onInverse);
+  onInverseRef.current = onInverse;
 
   /** Tüm sayfaları yeni bir katmanda çizer, bitince eskisiyle değiştirir (titreme olmaz). */
   const render = useCallback(async () => {
@@ -36,13 +57,21 @@ export const PdfViewer = memo(function PdfViewer({ url }: Props) {
       if (gen !== generation.current) return;
       const base = page.getViewport({ scale: 1 });
       const viewport = page.getViewport({ scale: (available / base.width) * zoom });
+      const wrap = document.createElement('div');
+      wrap.className = 'pdf-page-wrap';
+      wrap.dataset.page = String(i);
+      wrap.dataset.scale = String(viewport.scale);
+      wrap.style.width = `${Math.floor(viewport.width)}px`;
+      wrap.style.height = `${Math.floor(viewport.height)}px`;
+      wrap.title = 'Kaynaktaki satıra gitmek için çift tıkla';
       const canvas = document.createElement('canvas');
       canvas.className = 'pdf-page';
       canvas.width = Math.floor(viewport.width * dpr);
       canvas.height = Math.floor(viewport.height * dpr);
       canvas.style.width = `${Math.floor(viewport.width)}px`;
       canvas.style.height = `${Math.floor(viewport.height)}px`;
-      layer.appendChild(canvas);
+      wrap.appendChild(canvas);
+      layer.appendChild(wrap);
       await page.render({
         canvas,
         viewport,
@@ -87,6 +116,46 @@ export const PdfViewer = memo(function PdfViewer({ url }: Props) {
     render();
   }, [render]);
 
+  useImperativeHandle(ref, () => ({
+    showBoxes(boxes) {
+      const host = pagesHost.current;
+      const sc = scroller.current;
+      if (!host || !sc || !boxes.length) return;
+      host.querySelectorAll('.pdf-highlight').forEach((el) => el.remove());
+      let first: HTMLElement | null = null;
+      for (const b of boxes) {
+        const wrap = host.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${b.page}"]`);
+        if (!wrap) continue;
+        const k = Number(wrap.dataset.scale);
+        const pad = 2;
+        const el = document.createElement('div');
+        el.className = 'pdf-highlight';
+        el.style.left = `${b.x * k - pad}px`;
+        el.style.top = `${b.y * k - pad}px`;
+        el.style.width = `${b.w * k + 2 * pad}px`;
+        el.style.height = `${b.h * k + 2 * pad}px`;
+        wrap.appendChild(el);
+        first ??= el;
+        window.setTimeout(() => el.remove(), HIGHLIGHT_MS);
+      }
+      if (first) {
+        // Vurgulanan yeri görünür alanın ortasına getir
+        const r = first.getBoundingClientRect();
+        const s = sc.getBoundingClientRect();
+        sc.scrollTo({ top: sc.scrollTop + r.top - s.top - sc.clientHeight / 3, behavior: 'smooth' });
+      }
+    },
+  }));
+
+  const onDoubleClick = (e: React.MouseEvent) => {
+    const wrap = (e.target as HTMLElement).closest<HTMLElement>('.pdf-page-wrap');
+    if (!wrap || !onInverseRef.current) return;
+    const rect = wrap.getBoundingClientRect();
+    const k = Number(wrap.dataset.scale);
+    window.getSelection()?.removeAllRanges();
+    onInverseRef.current(Number(wrap.dataset.page), (e.clientX - rect.left) / k, (e.clientY - rect.top) / k);
+  };
+
   useEffect(() => {
     const sc = scroller.current;
     if (!sc) return;
@@ -120,7 +189,7 @@ export const PdfViewer = memo(function PdfViewer({ url }: Props) {
       <div className="pdf-scroll" ref={scroller}>
         {!url && <div className="placeholder">Henüz PDF yok. Derlemek için Ctrl+S'ye bas.</div>}
         {error && <div className="placeholder error">PDF yüklenemedi: {error}</div>}
-        <div ref={pagesHost} />
+        <div ref={pagesHost} onDoubleClick={onDoubleClick} />
       </div>
     </div>
   );

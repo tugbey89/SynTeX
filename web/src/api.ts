@@ -140,6 +140,14 @@ export const api = {
   doi: (doi: string, existingKeys: string[]) => req<DoiResult>('/api/doi', json('POST', { doi, existingKeys })),
   projects: () => req<string[]>('/api/projects'),
   journals: () => req<Journal[]>('/api/journals'),
+  synctexForward: (project: string, main: string, file: string, line: number) =>
+    req<{ boxes: { page: number; x: number; y: number; w: number; h: number }[] }>(
+      `${p(project)}/synctex/forward?${new URLSearchParams({ main, file, line: String(line) })}`,
+    ),
+  synctexInverse: (project: string, main: string, page: number, x: number, y: number) =>
+    req<{ result: { file: string; line: number } | null }>(
+      `${p(project)}/synctex/inverse?${new URLSearchParams({ main, page: String(page), x: x.toFixed(2), y: y.toFixed(2) })}`,
+    ),
   aiStatus: () => req<{ source: AiSource; model: string }>('/api/ai/status'),
   aiSetKey: (key: string | null) => req<{ source: AiSource }>('/api/ai/key', json('PUT', { key })),
   aiFix: (body: { path: string; content: string; diagnostics: Diagnostic[]; log?: string }) =>

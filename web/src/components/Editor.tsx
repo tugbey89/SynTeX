@@ -1,7 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, type Ref } from 'react';
 import { basicSetup } from 'codemirror';
-import { EditorState } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
+import { EditorState, StateEffect, StateField } from '@codemirror/state';
+import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
 import { StreamLanguage } from '@codemirror/language';
 import { stex } from '@codemirror/legacy-modes/mode/stex';
@@ -25,6 +25,8 @@ export interface EditorHandle {
    * Belge editörde hiç açılmamışsa false döner.
    */
   applyLineEdits(docId: string, edits: LineEdit[]): boolean;
+  /** Açık belgede imlecin bulunduğu satır (1 tabanlı). */
+  getCursorLine(): { docId: string; line: number } | null;
 }
 
 export interface TextSelection {
@@ -65,9 +67,27 @@ interface Props {
   getCompletionData: () => CompletionData;
   /** Ctrl+Shift+A: yazım asistanı */
   onAssist?: () => void;
+  /** Alt+Enter: imlecin bulunduğu yeri PDF'te göster */
+  onSyncToPdf?: () => void;
 }
 
 const texLanguage = StreamLanguage.define(stex);
+
+/** Gidilen satırı kısa süre vurgular (hata satırı, PDF'ten gelinen satır). */
+const flashLine = StateEffect.define<number | null>();
+const flashField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const e of tr.effects) {
+      if (e.is(flashLine)) {
+        deco = e.value === null ? Decoration.none : Decoration.set([Decoration.line({ class: 'cm-flash-line' }).range(e.value)]);
+      }
+    }
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 const theme = EditorView.theme({
   '&': { height: '100%', fontSize: '14px' },
@@ -76,7 +96,7 @@ const theme = EditorView.theme({
   '.cm-tooltip-autocomplete ul li[aria-selected]': { background: '#2f5fd0' },
 });
 
-export function Editor({ ref, docId, content, diagnostics, reveal, onChange, getCompletionData, onAssist }: Props) {
+export function Editor({ ref, docId, content, diagnostics, reveal, onChange, getCompletionData, onAssist, onSyncToPdf }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   // Her belgenin kendi durumu (geri alma geçmişi, imleç) dosyalar arasında geçişte korunur.
@@ -88,6 +108,8 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
   dataRef.current = getCompletionData;
   const assistRef = useRef(onAssist);
   assistRef.current = onAssist;
+  const syncRef = useRef(onSyncToPdf);
+  syncRef.current = onSyncToPdf;
   // Kaynak fonksiyonu bir kez oluşturulmalı: CodeMirror sonuçları kaynağın kimliğiyle eşleştirir,
   // her sorguda yeni fonksiyon verilirse sonuçlar "eski" sayılıp atılır.
   const completionSource = useRef(latexCompletionSource(() => dataRef.current())).current;
@@ -183,6 +205,11 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
       v.focus();
       return true;
     },
+    getCursorLine() {
+      const v = view.current;
+      if (!v || !current.current) return null;
+      return { docId: current.current, line: v.state.doc.lineAt(v.state.selection.main.head).number };
+    },
     applyLineEdits(id, edits) {
       const v = view.current;
       const state = current.current === id && v ? v.state : states.current.get(id);
@@ -222,6 +249,13 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
             keymap.of([
               indentWithTab,
               {
+                key: 'Alt-Enter',
+                run: () => {
+                  syncRef.current?.();
+                  return true;
+                },
+              },
+              {
                 key: 'Mod-Shift-a',
                 run: () => {
                   assistRef.current?.();
@@ -233,6 +267,7 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
             EditorState.languageData.of(() => [{ autocomplete: completionSource }]),
             EditorView.lineWrapping,
             lintGutter(),
+            flashField,
             theme,
             EditorView.updateListener.of((u) => {
               if (u.docChanged) onChangeRef.current(u.state.doc.toString());
@@ -266,8 +301,12 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
     if (!v || !reveal || current.current !== docId) return;
     const doc = v.state.doc;
     const line = doc.line(Math.min(Math.max(reveal.line, 1), doc.lines));
-    v.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: 'center' }) });
+    v.dispatch({
+      selection: { anchor: line.from },
+      effects: [EditorView.scrollIntoView(line.from, { y: 'center' }), flashLine.of(line.from)],
+    });
     v.focus();
+    window.setTimeout(() => v.dispatch({ effects: flashLine.of(null) }), 1500);
   }, [reveal, docId]);
 
   return <div className="editor" ref={host} />;

@@ -65,6 +65,13 @@ AI destekli, bilgisayarında yerel çalışan bir LaTeX editörü. Akademik maka
 > **AI** düğmesinden gir; o zaman anahtar `~/.config/syntex/settings.json` dosyasında yalnızca senin okuyabileceğin
 > izinlerle saklanır. AI istekleri seçilen metni ya da makale içeriğini Anthropic'e gönderir ve API hesabından ücretlendirilir.
 
+**PDF ↔ kaynak gezinmesi (Adım 5, SyncTeX)**
+- PDF önizlemede bir yere **çift tıkla**: editör o metni üreten dosyayı ve satırı açar, satır kısa süre vurgulanır
+  (`\input` ile eklenen bölüm dosyaları dahil).
+- Editörde imleç bir satırdayken **Alt+Enter** ya da **PDF'te göster →**: PDF o konuma kayar ve satır sarıyla vurgulanır.
+- Konumlar son derlemeye göredir; kaydedilmemiş değişiklik varsa satırlar kayabilir, önce Ctrl+S ile derle.
+  Derleme hata satırına tıklayınca da satır vurgulanır.
+
 ## Kurulum
 
 Gerekenler: Node.js 22+ ve [Tectonic](https://tectonic-typesetting.github.io).
@@ -107,7 +114,7 @@ Ardından tarayıcıda http://127.0.0.1:5173 adresini aç. Testler için `npm te
 ```
 server/   Fastify sunucusu: proje/dosya işlemleri, yükleme, DOI sorgusu, Tectonic ile derleme,
           dergi dönüştürme (src/convert: ayrıştırıcı, dergi profilleri, kural denetimi),
-          Claude API (src/ai: hata düzeltme, yazım asistanı, içerik denetimi)
+          Claude API (src/ai: hata düzeltme, yazım asistanı, içerik denetimi), SyncTeX (src/synctex.ts)
 web/      React arayüzü: editör, PDF önizleme, derleme günlüğü, dosya ağacı, pencereler
 shared/   Sunucu ve arayüzün ortak kodu (BibTeX ayrıştırıcı, kelime farkı)
 projects/ Makale projeleri (derleme çıktıları her projenin .syntex/ klasöründe)
@@ -119,4 +126,4 @@ projects/ Makale projeleri (derleme çıktıları her projenin .syntex/ klasör�
 2. ~~Proje ve kaynakça yönetimi: yeni proje/dosya oluşturma, görsel yükleme, DOI'den BibTeX~~
 3. ~~Dergi dönüştürme: PRB, ACS Nano, Nano Letters~~ (sonra: diğer dergiler)
 4. ~~AI özellikleri: yazım asistanı, hata düzeltme, dergi kurallarının denetimi~~
-5. Cilalama: SyncTeX (PDF ↔ kaynak), masaüstü paketi
+5. Cilalama: ~~SyncTeX (PDF ↔ kaynak)~~, masaüstü paketi

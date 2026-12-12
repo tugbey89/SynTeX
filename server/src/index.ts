@@ -19,6 +19,7 @@ import {
   projectDir,
   safeJoin,
 } from './paths.ts';
+import { forwardSearch, inverseSearch, loadSynctex } from './synctex.ts';
 import { TEMPLATES } from './templates.ts';
 
 const PORT = Number(process.env.SYNTEX_PORT ?? 3001);
@@ -319,6 +320,46 @@ app.get<P & { Querystring: { main?: string } }>('/api/projects/:project/pdf', as
   reply.header('Content-Type', 'application/pdf').header('Cache-Control', 'no-store');
   return reply.send(createReadStream(full));
 });
+
+// --- SyncTeX: PDF ↔ kaynak ------------------------------------------------------
+
+async function syncData(project: string, main = 'main.tex') {
+  const dir = projectDir(project);
+  const name = basename(main).replace(/\.tex$/, '.synctex.gz');
+  const data = await loadSynctex(safeJoin(join(dir, BUILD_SUBDIR), name), dir);
+  if (!data) throw new HttpError(404, 'SyncTeX bilgisi yok; önce derle.');
+  return data;
+}
+
+app.get<P & { Querystring: { main?: string; file?: string; line?: string } }>(
+  '/api/projects/:project/synctex/forward',
+  async (req) => {
+    const line = Number(req.query.line);
+    if (!req.query.file || !Number.isInteger(line) || line < 1) throw new HttpError(400, 'file ve line gerekli');
+    const data = await syncData(req.params.project, req.query.main);
+    return { boxes: forwardSearch(data, req.query.file, line) };
+  },
+);
+
+app.get<P & { Querystring: { main?: string; page?: string; x?: string; y?: string } }>(
+  '/api/projects/:project/synctex/inverse',
+  async (req) => {
+    const [page, x, y] = [req.query.page, req.query.x, req.query.y].map(Number);
+    if (![page, x, y].every(Number.isFinite)) throw new HttpError(400, 'page, x ve y gerekli');
+    const data = await syncData(req.params.project, req.query.main);
+    const result = inverseSearch(data, page, x, y);
+    if (result) {
+      // TeX bazen paragrafı bitiren boş satırı kaydeder (\maketitle, kaynakça): üstteki dolu satıra çık
+      try {
+        const lines = (await readFile(safeJoin(projectDir(req.params.project), result.file), 'utf8')).split('\n');
+        while (result.line > 1 && !lines[result.line - 1]?.trim()) result.line--;
+      } catch {
+        /* dosya okunamazsa satırı olduğu gibi döndür */
+      }
+    }
+    return { result };
+  },
+);
 
 // Üretim modunda derlenmiş arayüzü de bu sunucu verir.
 if (existsSync(WEB_DIST)) {

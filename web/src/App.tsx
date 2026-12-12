@@ -10,7 +10,7 @@ import { FilePreview } from './components/FilePreview';
 import { FileTree } from './components/FileTree';
 import { LogPanel } from './components/LogPanel';
 import { NewProjectDialog } from './components/NewProjectDialog';
-import { PdfViewer } from './components/PdfViewer';
+import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import { extractLabels, type CompletionData } from './lib/completions';
 
 const AUTO_COMPILE_DELAY = 1500;
@@ -57,6 +57,7 @@ export function App() {
   const buffers = useRef(new Map<string, string>());
   const bibCache = useRef(new Map<string, { text: string; entries: BibEntry[] }>());
   const editor = useRef<EditorHandle>(null);
+  const pdfViewer = useRef<PdfViewerHandle>(null);
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const lastTex = useRef<string | null>(null);
@@ -529,6 +530,47 @@ export function App() {
     );
   }, [openAiSettings, closeDialog]);
 
+  // --- SyncTeX ---------------------------------------------------------------
+
+  /** PDF'te çift tıklanan yerin kaynağını aç. */
+  const syncFromPdf = useCallback(
+    async (page: number, x: number, y: number) => {
+      if (!project || !main) return;
+      try {
+        const { result } = await api.synctexInverse(project, main, page, x, y);
+        if (!result) return setMessage('PDF\'teki bu yer için kaynak satırı bulunamadı.');
+        const f = files.find((x) => x.path === result.file);
+        if (!f) return setMessage(`Kaynak dosya projede yok: ${result.file}`);
+        if (f.path !== editorPath || selected !== f.path) await openFile(project, f);
+        setReveal({ line: result.line, nonce: Date.now() });
+      } catch (e) {
+        setMessage((e as Error).message);
+      }
+    },
+    [project, main, files, editorPath, selected, openFile],
+  );
+
+  /** İmlecin bulunduğu satırı PDF'te göster. */
+  const syncToPdf = useCallback(async () => {
+    if (!project || !main || !editorPath) return;
+    const cur = editor.current?.getCursorLine();
+    if (!cur) return;
+    try {
+      const { boxes } = await api.synctexForward(project, main, editorPath, cur.line);
+      if (!boxes.length) {
+        setMessage(
+          dirtyRef.current.size
+            ? 'Bu satır PDF\'te bulunamadı. Kaydedilmemiş değişiklikler var; önce Ctrl+S ile derle.'
+            : 'Bu satır PDF\'te bulunamadı (önsöz, yorum ya da çıktısı olmayan bir satır olabilir).',
+        );
+        return;
+      }
+      pdfViewer.current?.showBoxes(boxes);
+    } catch (e) {
+      setMessage((e as Error).message);
+    }
+  }, [project, main, editorPath]);
+
   const jumpTo = useCallback(
     async (d: Diagnostic) => {
       if (!project || d.line === null) return;
@@ -642,7 +684,14 @@ export function App() {
 
         <div className="panes" style={{ gridTemplateColumns: `${split}% 6px 1fr` }}>
           <section className="editor-pane">
-            <div className="pane-title">{selected ?? 'Dosya seçilmedi'}</div>
+            <div className="pane-title">
+              <span className="grow">{selected ?? 'Dosya seçilmedi'}</span>
+              {editorPath?.endsWith('.tex') && !previewing && pdfUrl && (
+                <button className="sync-btn" onClick={syncToPdf} title="İmlecin bulunduğu satırı PDF'te göster (Alt+Enter)">
+                  PDF'te göster →
+                </button>
+              )}
+            </div>
             {previewing && project && selectedFile && (
               <FilePreview
                 file={selectedFile}
@@ -661,13 +710,14 @@ export function App() {
                 onChange={onChange}
                 getCompletionData={getCompletionData}
                 onAssist={assist}
+                onSyncToPdf={syncToPdf}
               />
             </div>
             <LogPanel result={result} compiling={compiling} onJump={jumpTo} onAiFix={aiFix} />
           </section>
           <div className="divider" onMouseDown={startDrag} />
           <section className="pdf-pane">
-            <PdfViewer url={pdfUrl} />
+            <PdfViewer ref={pdfViewer} url={pdfUrl} onInverse={syncFromPdf} />
           </section>
         </div>
       </div>
