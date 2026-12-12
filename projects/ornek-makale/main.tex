@@ -1,0 +1,85 @@
+\documentclass[11pt]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usepackage[numbers]{natbib}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{hyperref}
+
+\title{A Sample Draft for Testing SynTeX}
+\author{
+  Jane Doe\thanks{Department of Physics, Example University. \texttt{jane@example.edu}}
+  \and
+  John Smith\thanks{Institute of Applied Science, Sample Institute.}
+}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This short draft exists to exercise the editor: it has an abstract, sections,
+an equation, a figure drawn with TikZ, a table and citations. Edit any line and
+press Ctrl+S to recompile.
+\end{abstract}
+
+\noindent\textbf{Keywords:} LaTeX editor; journal templates; reproducibility
+
+\section{Introduction}
+\label{sec:intro}
+Typesetting scientific work with \LaTeX{} has a long history~\cite{knuth1984,lamport1994}.
+Preparing the same manuscript for several journals, however, still takes
+considerable manual effort~\cite{mittelbach2004}.
+
+\section{Method}
+\label{sec:method}
+We model the signal as a damped oscillator,
+\begin{equation}
+  x(t) = A\, e^{-\gamma t} \cos(\omega t + \varphi),
+  \label{eq:oscillator}
+\end{equation}
+where $A$ is the amplitude and $\gamma$ the damping rate.
+Figure~\ref{fig:signal} shows Eq.~\eqref{eq:oscillator} for $\gamma = 0.3$.
+
+\begin{figure}[ht]
+  \centering
+  \begin{tikzpicture}[scale=0.9]
+    \draw[->] (0,0) -- (8.5,0) node[right] {$t$};
+    \draw[->] (0,-2) -- (0,2.2) node[above] {$x(t)$};
+    \draw[thick, blue, domain=0:8, samples=200]
+      plot (\x, {2*exp(-0.3*\x)*cos(deg(2.5*\x))});
+  \end{tikzpicture}
+  \caption{A damped oscillation.}
+  \label{fig:signal}
+\end{figure}
+
+\section{Results}
+\label{sec:results}
+Table~\ref{tab:results} lists the fitted parameters.
+
+\begin{table}[ht]
+  \centering
+  \caption{Fitted parameters.}
+  \label{tab:results}
+  \begin{tabular}{lcc}
+    \toprule
+    Sample & $\gamma$ & $\omega$ \\
+    \midrule
+    A & 0.31 & 2.48 \\
+    B & 0.29 & 2.53 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+\label{sec:conclusion}
+The draft compiles, so the editor works.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}

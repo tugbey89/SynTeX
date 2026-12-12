@@ -1,0 +1,127 @@
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { GlobalWorkerOptions, getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist';
+import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+
+GlobalWorkerOptions.workerSrc = workerUrl;
+
+interface Props {
+  url: string | null;
+}
+
+export const PdfViewer = memo(function PdfViewer({ url }: Props) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const pagesHost = useRef<HTMLDivElement>(null);
+  const docRef = useRef<PDFDocumentProxy | null>(null);
+  const taskRef = useRef<PDFDocumentLoadingTask | null>(null);
+  const generation = useRef(0);
+  const [zoom, setZoom] = useState(1);
+  const [pageCount, setPageCount] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+
+  /** Tüm sayfaları yeni bir katmanda çizer, bitince eskisiyle değiştirir (titreme olmaz). */
+  const render = useCallback(async () => {
+    const doc = docRef.current;
+    const host = pagesHost.current;
+    const sc = scroller.current;
+    if (!doc || !host || !sc) return;
+    const gen = ++generation.current;
+    const available = sc.clientWidth - 32;
+    const dpr = window.devicePixelRatio || 1;
+    const layer = document.createElement('div');
+    layer.className = 'pdf-pages';
+
+    try {
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i);
+      if (gen !== generation.current) return;
+      const base = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: (available / base.width) * zoom });
+      const canvas = document.createElement('canvas');
+      canvas.className = 'pdf-page';
+      canvas.width = Math.floor(viewport.width * dpr);
+      canvas.height = Math.floor(viewport.height * dpr);
+      canvas.style.width = `${Math.floor(viewport.width)}px`;
+      canvas.style.height = `${Math.floor(viewport.height)}px`;
+      layer.appendChild(canvas);
+      await page.render({
+        canvas,
+        viewport,
+        transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+      }).promise;
+      if (gen !== generation.current) return;
+    }
+    } catch (e) {
+      // Yeni bir çizim başladıysa eskisinin hatası önemsizdir.
+      if (gen === generation.current) setError((e as Error).message);
+      return;
+    }
+
+    const ratio = sc.scrollHeight > 0 ? sc.scrollTop / sc.scrollHeight : 0;
+    host.replaceChildren(layer);
+    sc.scrollTop = ratio * sc.scrollHeight;
+  }, [zoom]);
+
+  useEffect(() => {
+    if (!url) return;
+    let cancelled = false;
+    const task = getDocument({ url });
+    task.promise
+      .then((doc) => {
+        if (cancelled) return task.destroy();
+        const oldTask = taskRef.current;
+        docRef.current = doc;
+        taskRef.current = task;
+        setPageCount(doc.numPages);
+        setError(null);
+        return render().finally(() => oldTask?.destroy());
+      })
+      .catch((e: Error) => !cancelled && setError(e.message));
+    return () => {
+      cancelled = true;
+    };
+    // render bilerek bağımlılık değil: zoom değişimi aşağıdaki effect ile ele alınır
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url]);
+
+  useEffect(() => {
+    render();
+  }, [render]);
+
+  useEffect(() => {
+    const sc = scroller.current;
+    if (!sc) return;
+    let t: number | undefined;
+    let lastWidth = sc.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (Math.abs(sc.clientWidth - lastWidth) < 4) return;
+      lastWidth = sc.clientWidth;
+      clearTimeout(t);
+      t = window.setTimeout(() => render(), 150);
+    });
+    ro.observe(sc);
+    return () => ro.disconnect();
+  }, [render]);
+
+  return (
+    <div className="pdf-viewer">
+      <div className="pdf-toolbar">
+        <button onClick={() => setZoom((z) => Math.max(0.3, +(z - 0.1).toFixed(2)))} title="Uzaklaş">−</button>
+        <span className="zoom-label">{Math.round(zoom * 100)}%</span>
+        <button onClick={() => setZoom((z) => Math.min(3, +(z + 0.1).toFixed(2)))} title="Yakınlaş">+</button>
+        <button onClick={() => setZoom(1)} title="Genişliğe sığdır">Sığdır</button>
+        <span className="spacer" />
+        {pageCount > 0 && <span className="muted">{pageCount} sayfa</span>}
+        {url && (
+          <a href={url} target="_blank" rel="noreferrer" className="muted">
+            PDF'i aç
+          </a>
+        )}
+      </div>
+      <div className="pdf-scroll" ref={scroller}>
+        {!url && <div className="placeholder">Henüz PDF yok. Derlemek için Ctrl+S'ye bas.</div>}
+        {error && <div className="placeholder error">PDF yüklenemedi: {error}</div>}
+        <div ref={pagesHost} />
+      </div>
+    </div>
+  );
+});
