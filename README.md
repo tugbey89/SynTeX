@@ -25,11 +25,19 @@ to different journal formats in one click.
   the local SynTeX server (node-pty) and only SynTeX's own page can connect to it.
 
 **Projects and references (step 2)**
-- Create new projects from a template (with Unicode support, so non-English names and text work)
+- **☰ Projects** lists every project, most recently opened first (or by name or last change), with where it is, when
+  it was opened and changed, and whether it's synced with Google Drive; type to search, Enter opens the first match.
+  From there: **New project** (from a template, with Unicode support, so non-English names and text work), **Open
+  folder**, **Open shared** (Google Drive), and per project **Rename**, **Duplicate** (a fresh copy in the projects
+  folder, without build output, history or the Drive link), **Show folder** (desktop app) and **Move to trash** (to the
+  projects folder's `.trash`, from where it can be moved back) or, for an outside folder, **Remove from list**. Opening
+  times are kept in `~/.config/syntex/recent-projects.json`. The selector in the top bar switches quickly, most recent first.
 - **Open folder** (<kbd>Ctrl+O</kbd>): open any folder on your computer as a project without moving it. The folder stays
-  where it is and shows up in the list with 📂; **✕** removes it from the list without touching its files. Build output goes
-  to the folder's `.syntex/` subfolder. The list of added folders is kept in `~/.config/syntex/linked-projects.json`.
-  The desktop app shows the system folder picker; in the browser you type the folder's full path.
+  where it is and shows up in the list with 📂; removing it from the list doesn't touch its files, and renaming it only
+  changes its name in SynTeX. Build output goes to the folder's `.syntex/` subfolder. The list of added folders is kept
+  in `~/.config/syntex/linked-projects.json`. The desktop app shows the system folder picker; in the browser you type the
+  folder's full path.
+- Files added or changed by other programs (file manager, terminal, another editor) show up within a few seconds.
 - Create files (with folder paths such as `sections/intro.tex`), rename/move, delete (deleted files are moved to the
   `.syntex/trash` folder, not removed permanently), and choose the main file
 - Upload files with the button or by drag and drop; figures go to `figures/` with LaTeX-safe names

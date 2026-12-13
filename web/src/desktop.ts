@@ -4,6 +4,7 @@ export interface SyntexDesktop {
   onOpenFolder(cb: () => void): () => void;
   // Optional: missing when the desktop bundle is older than the interface.
   onCheckUpdates?(cb: () => void): () => void;
+  showFolder?(path: string): Promise<boolean>;
   restart?(): Promise<void>;
 }
 

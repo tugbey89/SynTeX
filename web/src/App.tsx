@@ -28,6 +28,7 @@ import { FilePreview } from './components/FilePreview';
 import { FileTree } from './components/FileTree';
 import { LogPanel } from './components/LogPanel';
 import { NewProjectDialog } from './components/NewProjectDialog';
+import { ProjectsDialog } from './components/ProjectsDialog';
 import { UpdateDialog } from './components/UpdateDialog';
 import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import { extractLabels, type CompletionData } from './lib/completions';
@@ -186,6 +187,7 @@ export function App() {
   useEffect(() => {
     if (!project) return;
     localStorage.setItem('syntex.project', project);
+    api.markOpened(project).catch(() => {});
     buffers.current.clear();
     onDisk.current.clear();
     bibCache.current.clear();
@@ -590,33 +592,39 @@ export function App() {
 
   const current = projects.find((p) => p.name === project);
 
-  /** Removes an outside folder from the list; doesn't touch the folder. */
-  const unlinkCurrent = () => {
-    if (!current?.linked) return;
+  // The dialog outlives this render: it calls the latest versions.
+  const switchProjectRef = useRef(switchProject);
+  switchProjectRef.current = switchProject;
+
+  /** The project selector lists the most recently opened first. */
+  const projectsByRecent = useMemo(
+    () => [...projects].sort((a, b) => (b.opened ?? 0) - (a.opened ?? 0) || a.name.localeCompare(b.name)),
+    [projects],
+  );
+
+  const openProjects = () =>
     setDialog(
-      <ConfirmDialog
-        title="Remove from list"
-        message={
-          <p>
-            <b>{current.name}</b> will be removed from the SynTeX list. The folder and its files stay where they are:
-            <br />
-            <code>{current.path}</code>
-          </p>
-        }
-        confirmLabel="Remove from list"
-        onConfirm={async () => {
-          if (!current.missing) await saveAll();
-          await api.unlinkProject(current.name);
-          const list = await api.projects();
-          setDirty(new Set());
+      <ProjectsDialog
+        current={project}
+        update={update}
+        saveCurrent={() => saveAllRef.current()}
+        onOpen={(name) => switchProjectRef.current(name)}
+        onNew={newProject}
+        onOpenFolder={openFolder}
+        onOpenShared={openGoogle}
+        onCheckUpdates={() => openUpdates(true)}
+        onChanged={(list, change) => {
           setProjects(list);
-          setProject(list[0]?.name ?? null);
-          closeDialog();
+          if (change?.renamed && change.renamed[0] === project) setProject(change.renamed[1]);
+          if (change?.removed && change.removed === project) {
+            setDirty(new Set());
+            const next = [...list].filter((p) => !p.missing).sort((a, b) => (b.opened ?? 0) - (a.opened ?? 0))[0];
+            setProject(next?.name ?? null);
+          }
         }}
         onClose={closeDialog}
       />,
     );
-  };
 
   const openConvert = () => {
     if (!project || !main) return;
@@ -1087,22 +1095,14 @@ export function App() {
           onChange={(e) => switchProject(e.target.value)}
           title={current?.linked ? `Folder: ${current.path}` : 'Project'}
         >
-          {projects.map((p) => (
+          {projectsByRecent.map((p) => (
             <option key={p.name} value={p.name} title={p.path}>
               {p.linked ? `📂 ${p.name}${p.missing ? ' (not found)' : ''}` : p.name}
             </option>
           ))}
         </select>
-        {current?.linked && (
-          <button className="icon-btn" onClick={unlinkCurrent} title="Remove this folder from the list (files aren't deleted)">
-            ✕
-          </button>
-        )}
-        <button onClick={newProject} title="Create a new project in the projects folder">
-          ＋ Project
-        </button>
-        <button onClick={openFolder} title="Open a folder on your computer as a project (Ctrl+O)">
-          📂 Open folder
+        <button onClick={openProjects} title="All projects: open, create, rename, duplicate, remove">
+          ☰ Projects
         </button>
         <span className="sep" />
         <button className="primary" onClick={saveAndCompile} disabled={compiling || !main}>

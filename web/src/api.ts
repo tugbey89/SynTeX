@@ -4,6 +4,12 @@ export interface ProjectInfo {
   /** A folder outside the projects folder, added with "Open folder". */
   linked: boolean;
   missing?: boolean;
+  /** Last opened in SynTeX (ms) */
+  opened?: number;
+  /** Last change at the top of the project folder (ms) */
+  modified?: number;
+  /** Synced with Google Drive */
+  drive?: boolean;
 }
 
 export interface FileEntry {
@@ -258,6 +264,11 @@ export const api = {
   projects: () => req<ProjectInfo[]>('/api/projects'),
   linkFolder: (path: string) => req<{ name: string }>('/api/projects/link', json('POST', { path })),
   unlinkProject: (project: string) => req<{ ok: true }>(`${p(project)}/link`, { method: 'DELETE' }),
+  markOpened: (project: string) => req<{ ok: true }>(`${p(project)}/opened`, { method: 'POST' }),
+  renameProject: (project: string, name: string) => req<{ name: string }>(`${p(project)}/name`, json('PUT', { name })),
+  duplicateProject: (project: string, name: string) => req<{ name: string }>(`${p(project)}/duplicate`, json('POST', { name })),
+  /** A project in the projects folder goes to its .trash; an outside folder only leaves the list */
+  removeProject: (project: string) => req<{ trashedTo?: string }>(p(project), { method: 'DELETE' }),
   journals: () => req<Journal[]>('/api/journals'),
   synctexForward: (project: string, main: string, file: string, line: number) =>
     req<{ boxes: { page: number; x: number; y: number; w: number; h: number }[] }>(

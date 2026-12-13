@@ -1,0 +1,172 @@
+// The Projects screen: every project with when it was last opened and changed, and renaming,
+// duplicating and removing projects.
+import { existsSync, readFileSync } from 'node:fs';
+import { cp, mkdir, readdir, rename, stat, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { flushBeforeCompile, stopEngine } from './google/sync.ts';
+import { listProjects, type ProjectInfo } from './links.ts';
+import { HttpError, LINKS_FILE, PROJECTS_DIR, isPortableProjectName, projectDir, readLinks } from './paths.ts';
+
+/** When each project was last opened (name → ms), kept next to the list of outside folders. */
+export const RECENT_FILE = process.env.SYNTEX_RECENT ?? join(dirname(LINKS_FILE), 'recent-projects.json');
+
+export interface ProjectSummary extends ProjectInfo {
+  /** Last opened in SynTeX (ms) */
+  opened?: number;
+  /** Last change to a file or folder at the top of the project (ms) */
+  modified?: number;
+  /** Synced with Google Drive */
+  drive?: boolean;
+}
+
+function readRecent(): Record<string, number> {
+  try {
+    const data = JSON.parse(readFileSync(RECENT_FILE, 'utf8')) as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(data).filter((e): e is [string, number] => typeof e[1] === 'number'));
+  } catch {
+    return {};
+  }
+}
+
+async function writeRecent(recent: Record<string, number>) {
+  await mkdir(dirname(RECENT_FILE), { recursive: true });
+  await writeFile(RECENT_FILE, JSON.stringify(recent, null, 2) + '\n', { mode: 0o600 });
+}
+
+async function writeLinks(projects: Record<string, string>) {
+  await mkdir(dirname(LINKS_FILE), { recursive: true });
+  await writeFile(LINKS_FILE, JSON.stringify({ projects }, null, 2) + '\n', { mode: 0o600 });
+}
+
+/** The newest change among the project's top-level files and folders; cheap enough for a list. */
+async function lastModified(dir: string): Promise<number | undefined> {
+  try {
+    let newest = 0;
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      if (e.name.startsWith('.')) continue;
+      const s = await stat(join(dir, e.name)).catch(() => null);
+      if (s && s.mtimeMs > newest) newest = s.mtimeMs;
+    }
+    return newest ? Math.round(newest) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function listProjectSummaries(): Promise<ProjectSummary[]> {
+  const recent = readRecent();
+  return Promise.all(
+    (await listProjects()).map(async (p) => ({
+      ...p,
+      opened: recent[p.name],
+      ...(p.missing
+        ? {}
+        : { modified: await lastModified(p.path), drive: existsSync(join(p.path, '.syntex', 'gdrive.json')) }),
+    })),
+  );
+}
+
+export async function markOpened(name: string) {
+  projectDir(name); // must exist
+  const recent = readRecent();
+  recent[name] = Date.now();
+  await writeRecent(recent);
+}
+
+function checkNewName(name: string) {
+  if (!isPortableProjectName(name)) {
+    throw new HttpError(
+      400,
+      'Project names must start with a letter or digit, may only contain letters, digits, spaces, . _ - and can\'t end with a dot or a space',
+    );
+  }
+  if (existsSync(resolve(PROJECTS_DIR, name)) || name in readLinks()) {
+    throw new HttpError(409, `A project named "${name}" already exists`);
+  }
+}
+
+/** Lets Drive sync send what's pending, then stops it, before the folder moves. */
+async function quiesce(dir: string) {
+  await flushBeforeCompile(dir, 10_000).catch(() => {});
+  stopEngine(dir);
+}
+
+/**
+ * Renames a project. A project in the projects folder is renamed on disk; an outside folder
+ * only gets a new name in the list (the folder keeps its name and place).
+ */
+export async function renameProject(from: string, to: string): Promise<void> {
+  to = to.trim();
+  if (to === from) return;
+  const links = readLinks();
+  const managed = resolve(PROJECTS_DIR, from);
+  checkNewName(to);
+  if (existsSync(managed)) {
+    await quiesce(managed);
+    await rename(managed, resolve(PROJECTS_DIR, to));
+  } else if (from in links) {
+    links[to] = links[from];
+    delete links[from];
+    await writeLinks(links);
+  } else {
+    throw new HttpError(404, `Project not found: ${from}`);
+  }
+  const recent = readRecent();
+  if (from in recent) {
+    recent[to] = recent[from];
+    delete recent[from];
+    await writeRecent(recent);
+  }
+}
+
+/** Build output, trash, history and the Drive link aren't copied: the copy starts fresh and unshared. */
+const SKIP_IN_COPY = ['.syntex/build', '.syntex/trash', '.syntex/history', '.syntex/gdrive.json', '.git', 'node_modules'];
+
+/** Copies a project into the projects folder under a new name. */
+export async function duplicateProject(from: string, to: string): Promise<void> {
+  to = to.trim();
+  const src = projectDir(from);
+  checkNewName(to);
+  const skip = SKIP_IN_COPY.map((p) => join(src, ...p.split('/')));
+  await cp(src, resolve(PROJECTS_DIR, to), {
+    recursive: true,
+    errorOnExist: true,
+    filter: (path) => !skip.some((s) => path === s || path.startsWith(s + sep)),
+  });
+}
+
+/**
+ * Removes a project from the projects folder by moving it to the projects folder's .trash
+ * (not shown in SynTeX; restore by moving it back). Outside folders are only taken off the list.
+ */
+export async function trashProject(name: string): Promise<{ trashedTo?: string }> {
+  const managed = resolve(PROJECTS_DIR, name);
+  const links = readLinks();
+  let result: { trashedTo?: string } = {};
+  // A project in the projects folder wins over an outside folder of the same name, as in the list.
+  if (existsSync(managed)) {
+    projectDir(name); // validates the name
+    await quiesce(managed);
+    const trash = join(PROJECTS_DIR, '.trash');
+    await mkdir(trash, { recursive: true });
+    // Local time, as the file manager shows it: "paper 2026-12-13 19-17"
+    const d = new Date();
+    const two = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}`;
+    const target = join(trash, `${name} ${stamp}`);
+    await rename(managed, target);
+    result = { trashedTo: relative(PROJECTS_DIR, target).split(sep).join('/') };
+  } else if (name in links) {
+    if (existsSync(links[name])) await quiesce(links[name]);
+    delete links[name];
+    await writeLinks(links);
+  } else {
+    throw new HttpError(404, `Project not found: ${name}`);
+  }
+  const recent = readRecent();
+  if (name in recent) {
+    delete recent[name];
+    await writeRecent(recent);
+  }
+  return result;
+}

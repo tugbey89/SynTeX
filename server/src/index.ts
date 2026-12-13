@@ -23,7 +23,8 @@ import {
   samePath,
 } from './paths.ts';
 import { keepOriginal, listVersions, moveHistory, readVersion, recordVersion } from './history.ts';
-import { linkFolder, listProjects, unlinkProject } from './links.ts';
+import { linkFolder, unlinkProject } from './links.ts';
+import { duplicateProject, listProjectSummaries, markOpened, renameProject, trashProject } from './projects.ts';
 import { forwardSearch, inverseSearch, loadSynctex } from './synctex.ts';
 import { isSameOrigin, registerTerminal } from './terminal.ts';
 import { applyUpdate, checkForUpdates } from './update.ts';
@@ -160,7 +161,26 @@ app.post<{ Body: { doi?: string; existingKeys?: string[] } }>('/api/doi', async 
 
 // --- Projeler ------------------------------------------------------------
 
-app.get('/api/projects', () => listProjects());
+app.get('/api/projects', () => listProjectSummaries());
+
+app.post<P>('/api/projects/:project/opened', async (req) => {
+  await markOpened(req.params.project);
+  return { ok: true };
+});
+
+// Renames the project itself (/rename renames a file in it).
+app.put<P & { Body: { name?: string } }>('/api/projects/:project/name', async (req) => {
+  await renameProject(req.params.project, req.body?.name ?? '');
+  return { name: (req.body?.name ?? '').trim() };
+});
+
+app.post<P & { Body: { name?: string } }>('/api/projects/:project/duplicate', async (req) => {
+  await duplicateProject(req.params.project, req.body?.name ?? '');
+  return { name: (req.body?.name ?? '').trim() };
+});
+
+// A project in the projects folder goes to its .trash; an outside folder only leaves the list.
+app.delete<P>('/api/projects/:project', async (req) => trashProject(req.params.project));
 
 // Adds a folder outside the projects folder to the list, leaving it in place.
 app.post<{ Body: { path?: string } }>('/api/projects/link', async (req) => ({

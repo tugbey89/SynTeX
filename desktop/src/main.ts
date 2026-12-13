@@ -1,7 +1,7 @@
 // SynTeX desktop app: starts the Fastify server in this process and opens the interface
 // in an Electron window. The server is reachable only from 127.0.0.1.
 import { BrowserWindow, Menu, app, dialog, ipcMain, shell, type MenuItemConstructorOptions } from 'electron';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -239,6 +239,25 @@ ipcMain.handle('syntex:pick-folder', async (e) => {
   };
   const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
   return r.canceled ? null : (r.filePaths[0] ?? null);
+});
+
+// Opens a project folder in the file manager. Only folders: opening a file could run it.
+ipcMain.handle('syntex:show-folder', (e, path: unknown) => {
+  if (!isLocal(e.senderFrame?.url ?? '') || typeof path !== 'string') return false;
+  try {
+    if (!statSync(path).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  void shell.openPath(path);
+  return true;
+});
+
+// Restarts after an update was installed; only the SynTeX interface may ask.
+ipcMain.handle('syntex:restart', (e) => {
+  if (!isLocal(e.senderFrame?.url ?? '')) return;
+  app.relaunch();
+  app.quit();
 });
 
 async function main() {

@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('syntexDesktop', {
     ipcRenderer.on('syntex:check-updates', handler);
     return () => ipcRenderer.removeListener('syntex:check-updates', handler);
   },
+  /** Opens a folder in the file manager; false if it isn't a folder. */
+  showFolder: (path: string): Promise<boolean> => ipcRenderer.invoke('syntex:show-folder', path),
   /** Restarts SynTeX (after an update). */
   restart: (): Promise<void> => ipcRenderer.invoke('syntex:restart'),
 });

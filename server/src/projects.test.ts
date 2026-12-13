@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+
+// Environment variables must be set before the modules load (paths.ts reads them on import).
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'syntex-projects-')));
+process.env.SYNTEX_PROJECTS = join(root, 'projects');
+process.env.SYNTEX_LINKS = join(root, 'config', 'links.json');
+after(() => rmSync(root, { recursive: true, force: true }));
+
+const put = (path: string, content = '') => {
+  assert.ok(path.startsWith(root));
+  mkdirSync(join(path, '..'), { recursive: true });
+  writeFileSync(path, content);
+};
+put(join(root, 'projects', 'alpha', 'main.tex'), 'A');
+put(join(root, 'projects', 'alpha', '.syntex', 'config.json'), '{"main":"main.tex"}');
+put(join(root, 'projects', 'alpha', '.syntex', 'gdrive.json'), '{}');
+put(join(root, 'projects', 'alpha', '.syntex', 'build', 'main.pdf'), 'pdf');
+put(join(root, 'projects', 'alpha', '.syntex', 'history', 'x'), 'old');
+put(join(root, 'projects', 'alpha', 'figures', 'a.png'), 'png');
+put(join(root, 'outside', 'Thesis', 'thesis.tex'), 'T');
+
+const { linkFolder } = await import('./links.ts');
+const { RECENT_FILE, duplicateProject, listProjectSummaries, markOpened, renameProject, trashProject } = await import('./projects.ts');
+
+test('the Projects screen: summaries, opening order, rename, duplicate, remove', async () => {
+  assert.ok(RECENT_FILE.startsWith(root));
+  const thesis = await linkFolder(join(root, 'outside', 'Thesis'));
+  let list = await listProjectSummaries();
+  const alpha = list.find((p) => p.name === 'alpha')!;
+  assert.equal(alpha.drive, true);
+  assert.ok(alpha.modified! > 0);
+  assert.equal(alpha.opened, undefined);
+
+  await markOpened(thesis);
+  list = await listProjectSummaries();
+  assert.ok(list.find((p) => p.name === thesis)!.opened! > 0);
+
+  // Duplicate: a fresh, unshared copy without build output or history
+  await duplicateProject('alpha', 'alpha copy');
+  const copy = join(root, 'projects', 'alpha copy');
+  assert.equal(readFileSync(join(copy, 'main.tex'), 'utf8'), 'A');
+  assert.ok(existsSync(join(copy, 'figures', 'a.png')));
+  assert.ok(existsSync(join(copy, '.syntex', 'config.json')));
+  assert.ok(!existsSync(join(copy, '.syntex', 'gdrive.json')));
+  assert.ok(!existsSync(join(copy, '.syntex', 'build')));
+  assert.ok(!existsSync(join(copy, '.syntex', 'history')));
+  await assert.rejects(duplicateProject('alpha', 'alpha copy'), /already exists/);
+  await assert.rejects(duplicateProject('alpha', 'bad/name'), /Project names/);
+
+  // Rename: on disk for the projects folder, only in the list for an outside folder
+  await renameProject('alpha copy', 'beta');
+  assert.ok(existsSync(join(root, 'projects', 'beta', 'main.tex')));
+  await renameProject(thesis, 'My thesis');
+  assert.ok(existsSync(join(root, 'outside', 'Thesis', 'thesis.tex')));
+  list = await listProjectSummaries();
+  assert.deepEqual(list.map((p) => p.name).sort(), ['My thesis', 'alpha', 'beta']);
+  assert.ok(list.find((p) => p.name === 'My thesis')!.opened! > 0, 'the opening time follows the new name');
+  await assert.rejects(renameProject('beta', 'alpha'), /already exists/);
+
+  // Remove: the projects folder's project goes to .trash; the outside folder stays where it is
+  const r = await trashProject('beta');
+  assert.match(r.trashedTo!, /^\.trash\/beta /);
+  assert.ok(!existsSync(join(root, 'projects', 'beta')));
+  assert.equal(readdirSync(join(root, 'projects', '.trash')).length, 1);
+  await trashProject('My thesis');
+  assert.ok(existsSync(join(root, 'outside', 'Thesis', 'thesis.tex')));
+  assert.deepEqual((await listProjectSummaries()).map((p) => p.name), ['alpha']);
+});
