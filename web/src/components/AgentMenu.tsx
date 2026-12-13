@@ -28,12 +28,24 @@ export function currentAgent(agents: AgentInfo[] | null, s: AgentSettings): Agen
   return agents.find((a) => a.id === s.agent && a.installed) ?? agents.find((a) => a.installed) ?? agents.find((a) => a.id === s.agent) ?? null;
 }
 
-/** "Claude Code · opus · high" */
-export function agentLabel(agent: AgentInfo, s: AgentSettings): string {
-  return [agent.name, s.model[agent.id], agent.efforts.length ? s.effort[agent.id] : ''].filter(Boolean).join(' · ');
+/** A model name that already ends in an effort level (Antigravity: `claude-opus-5-5-high`). */
+const levelled = (agent: AgentInfo, model: string) => agent.levelInName && agent.efforts.some((l) => model.endsWith(`-${l}`));
+
+/** The effort that goes with the chosen model: none when the model name carries it. */
+export function chosenEffort(agent: AgentInfo, s: AgentSettings): string {
+  const model = s.model[agent.id] ?? '';
+  return agent.efforts.length && !levelled(agent, model) ? (s.effort[agent.id] ?? '') : '';
 }
 
-interface Props {
+/** "Claude Code · opus · high" */
+export function agentLabel(agent: AgentInfo, s: AgentSettings): string {
+  return [agent.name, s.model[agent.id], chosenEffort(agent, s)].filter(Boolean).join(' · ');
+}
+
+/** Models listed by the agent itself, fetched once per session */
+const listed: Record<string, Promise<AgentModel[]>> = {};
+
+interface MenuProps {
   agents: AgentInfo[];
   settings: AgentSettings;
   onChange: (s: AgentSettings) => void;
@@ -42,14 +54,14 @@ interface Props {
   anchor: HTMLElement;
 }
 
-/** Picks the agent that fixes compile problems in the terminal, its model and its effort. */
-export function AgentMenu({ agents, settings, onChange, onClose, anchor }: Props) {
+/** Picks the terminal agent, its model and its effort. */
+export function AgentMenu({ agents, settings, onChange, onClose, anchor }: MenuProps) {
   const menu = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ right: number; bottom: number } | null>(null);
   const agent = currentAgent(agents, settings);
-  const [listed, setListed] = useState<Record<string, AgentModel[] | 'loading'>>({});
+  const [models, setModels] = useState<Record<string, AgentModel[] | 'loading'>>({});
 
-  // Above the button: the log panel hides what overflows it
+  // Above the button: the panels hide what overflows them
   useLayoutEffect(() => {
     const r = anchor.getBoundingClientRect();
     setPos({ right: Math.max(8, window.innerWidth - r.right), bottom: window.innerHeight - r.top + 4 });
@@ -70,19 +82,23 @@ export function AgentMenu({ agents, settings, onChange, onClose, anchor }: Props
 
   // Agents that list their own models (Antigravity) are asked once
   useEffect(() => {
-    if (!agent?.listsModels || !agent.installed || listed[agent.id]) return;
+    if (!agent?.listsModels || !agent.installed || models[agent.id]) return;
     const id = agent.id;
-    setListed((l) => ({ ...l, [id]: 'loading' }));
-    api
-      .agentModels(id)
-      .then((models) => setListed((l) => ({ ...l, [id]: models })))
-      .catch(() => setListed((l) => ({ ...l, [id]: [] })));
-  }, [agent, listed]);
+    setModels((l) => ({ ...l, [id]: 'loading' }));
+    listed[id] ??= api.agentModels(id).catch(() => {
+      delete listed[id];
+      return [];
+    });
+    void listed[id].then((m) => setModels((l) => ({ ...l, [id]: m })));
+  }, [agent, models]);
 
   if (!agent) return null;
-  const models = Array.isArray(listed[agent.id]) ? (listed[agent.id] as AgentModel[]) : agent.models;
+  const list = Array.isArray(models[agent.id]) ? (models[agent.id] as AgentModel[]) : agent.models;
   const model = settings.model[agent.id] ?? '';
   const effort = settings.effort[agent.id] ?? '';
+  const known = list.find((m) => m.id === model);
+  // The levels the chosen model takes, when the agent lists them per model
+  const efforts = known?.efforts ?? agent.efforts;
   const set = (patch: Partial<AgentSettings>) => onChange({ ...settings, ...patch });
 
   return (
@@ -103,34 +119,46 @@ export function AgentMenu({ agents, settings, onChange, onClose, anchor }: Props
         <input
           list={`agent-models-${agent.id}`}
           value={model}
-          placeholder={listed[agent.id] === 'loading' ? 'Loading models…' : "Agent's default"}
+          placeholder={models[agent.id] === 'loading' ? 'Loading models…' : "Agent's default"}
           spellCheck={false}
-          onChange={(e) => set({ model: { ...settings.model, [agent.id]: e.target.value.trim() } })}
+          onChange={(e) => {
+            const next = e.target.value.trim();
+            const takes = list.find((m) => m.id === next)?.efforts;
+            // A level the new model doesn't take would make the agent ignore the model
+            const keep = !takes || takes.includes(effort);
+            set({ model: { ...settings.model, [agent.id]: next }, ...(!keep && { effort: { ...settings.effort, [agent.id]: '' } }) });
+          }}
         />
         <datalist id={`agent-models-${agent.id}`}>
-          {models.map((m) => (
+          {list.map((m) => (
             <option key={m.id} value={m.id}>
               {m.label}
             </option>
           ))}
         </datalist>
       </label>
-      {agent.efforts.length > 0 && (
-        <label>
-          Effort
-          <select value={effort} onChange={(e) => set({ effort: { ...settings.effort, [agent.id]: e.target.value } })}>
-            <option value="">Agent's default</option>
-            {agent.efforts.map((x) => (
-              <option key={x} value={x}>
-                {x}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
+      {agent.efforts.length > 0 &&
+        (levelled(agent, model) ? (
+          <p className="muted">The model name already sets the effort level.</p>
+        ) : (
+          efforts.length > 0 && (
+            <label>
+              Effort
+              <select value={efforts.includes(effort) ? effort : ''} onChange={(e) => set({ effort: { ...settings.effort, [agent.id]: e.target.value } })}>
+                <option value="">Agent's default</option>
+                {efforts.map((x) => (
+                  <option key={x} value={x}>
+                    {x}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )
+        ))}
       <p className="muted">
-        Runs <code>{agent.name}</code> in the terminal with the problems as its first message; it edits the files itself and
-        uses your own subscription. Leave a field empty for the agent's default.
+        <code>{agent.name}</code> runs in the terminal in the project folder: from the log panel with the compile problems as
+        its first message, or on its own from the terminal's header. It uses your own subscription. Leave a field empty for
+        the agent's default.
       </p>
       {agents.some((a) => !a.installed) && (
         <p className="muted">
@@ -142,5 +170,53 @@ export function AgentMenu({ agents, settings, onChange, onClose, anchor }: Props
         </p>
       )}
     </div>
+  );
+}
+
+interface ButtonProps {
+  agents: AgentInfo[] | null;
+  settings: AgentSettings;
+  onChange: (s: AgentSettings) => void;
+  /** Starts the chosen agent */
+  onRun: () => void;
+  /** Tooltip of the run button for an installed agent */
+  runTitle: (agent: AgentInfo) => string;
+  /** Run button text before the agent's label */
+  prefix?: string;
+  className?: string;
+}
+
+/** ">_ Claude Code · opus · high" with ▾ for the agent, model and effort. */
+export function AgentButton({ agents, settings, onChange, onRun, runTitle, prefix = '>_ ', className = '' }: ButtonProps) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const agent = agents ? currentAgent(agents, settings) : null;
+  if (!agents || !agent) return null;
+  return (
+    <span className={`agent-split ${className}`}>
+      <button
+        className="ai-fix claude-code"
+        onClick={onRun}
+        disabled={!agent.installed}
+        title={
+          agent.installed
+            ? `${runTitle(agent)} ▾ chooses the agent, model and effort.`
+            : `No terminal agent is installed (${agent.name}: ${agent.site})`
+        }
+      >
+        {prefix}
+        {agentLabel(agent, settings)}
+      </button>
+      <button
+        className="ai-fix claude-code agent-more"
+        onClick={(e) => {
+          const b = e.currentTarget;
+          setAnchor((m) => (m ? null : b));
+        }}
+        title="Choose the agent, model and effort"
+      >
+        ▾
+      </button>
+      {anchor && <AgentMenu agents={agents} settings={settings} onChange={onChange} onClose={() => setAnchor(null)} anchor={anchor} />}
+    </span>
   );
 }

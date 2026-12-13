@@ -150,10 +150,12 @@ export async function registerTerminal(app: FastifyInstance) {
         const shell = defaultShell();
         const env: Record<string, string> = { ...(process.env as Record<string, string>), TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'SynTeX' };
         let args = shell.args;
-        const choice = msg.agent?.main ? agentChoice(msg.agent.id, msg.agent.model, msg.agent.effort) : null;
-        if (choice && msg.agent?.main) {
-          Object.assign(env, agentEnv(choice, agentPrompt(msg.agent.main, asDiagnostics(msg.agent.diagnostics))));
-          args = agentShellArgs(choice, shell);
+        // An agent with the compile problems as its first message, or on its own (from the terminal's header)
+        const choice = msg.agent ? agentChoice(msg.agent.id, msg.agent.model, msg.agent.effort) : null;
+        if (choice) {
+          const prompt = msg.agent?.main ? agentPrompt(msg.agent.main, asDiagnostics(msg.agent.diagnostics)) : undefined;
+          Object.assign(env, agentEnv(choice, prompt));
+          args = agentShellArgs(choice, shell, platform(), prompt !== undefined);
         }
         try {
           term = pty.spawn(shell.file, args, {

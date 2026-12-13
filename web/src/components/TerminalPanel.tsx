@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import type { Diagnostic } from '../api';
+import type { AgentInfo, Diagnostic } from '../api';
+import { AgentButton, type AgentSettings } from './AgentMenu';
 import { IS_MAC } from '../lib/platform';
 
 /** Starts a coding agent in a new shell with the compile problems as its first message. */
@@ -14,8 +15,9 @@ export interface AgentRequest {
   /** Empty: the agent's own default */
   model?: string;
   effort?: string;
-  main: string;
-  diagnostics: Diagnostic[];
+  /** With the compile problems as the first message; without, the agent starts on its own */
+  main?: string;
+  diagnostics?: Diagnostic[];
 }
 
 interface Props {
@@ -25,6 +27,12 @@ interface Props {
   /** Hidden panels keep their shell running */
   visible: boolean;
   agent?: AgentRequest | null;
+  /** For the header's agent button */
+  agents?: AgentInfo[] | null;
+  agentSettings?: AgentSettings;
+  onAgentSettings?: (s: AgentSettings) => void;
+  /** Starts the chosen agent in a new shell */
+  onStartAgent?: () => void;
   onHide: () => void;
   /** Ends the shell and hides the panel */
   onClose: () => void;
@@ -64,7 +72,7 @@ export const isTerminalShortcut = (e: KeyboardEvent) => e.ctrlKey && !e.shiftKey
  * A shell in the project's folder, docked at the bottom of the window. The shell runs on the
  * SynTeX server (node-pty) and talks to this xterm.js view over a WebSocket.
  */
-export function TerminalPanel({ project, folder, visible, agent, onHide, onClose }: Props) {
+export function TerminalPanel({ project, folder, visible, agent, agents, agentSettings, onAgentSettings, onStartAgent, onHide, onClose }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
@@ -237,6 +245,16 @@ export function TerminalPanel({ project, folder, visible, agent, onHide, onClose
           </span>
         )}
         <span className="spacer" />
+        {agentSettings && onAgentSettings && onStartAgent && (
+          <AgentButton
+            agents={agents ?? null}
+            settings={agentSettings}
+            onChange={onAgentSettings}
+            onRun={onStartAgent}
+            prefix="▶ "
+            runTitle={(a) => `Start ${a.name} in a new shell in the project folder (this shell ends).`}
+          />
+        )}
         {ended && (
           <button className="link" onClick={() => setSession((n) => n + 1)}>
             Start new shell

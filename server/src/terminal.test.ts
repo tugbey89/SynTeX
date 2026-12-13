@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentChoice, agentEnv, agentShellArgs, parseModelList } from './agents.ts';
+import { agentChoice, agentEnv, agentShellArgs, groupByLevel, parseModelList } from './agents.ts';
 import { agentPrompt, defaultShell, isSameOrigin } from './terminal.ts';
 
 test('The terminal only accepts its own page as origin', () => {
@@ -33,7 +33,7 @@ test('Agents: prompt, model and effort go through environment variables, never t
   assert.equal(agentShellArgs(opus, bash, 'linux')[2], `claude --model "$SYNTEX_AGENT_MODEL" --effort "$SYNTEX_AGENT_EFFORT" "$SYNTEX_AGENT_PROMPT"; exec '/bin/bash' -l`);
   assert.deepEqual(agentEnv(opus, 'fix it'), { SYNTEX_AGENT_PROMPT: 'fix it', SYNTEX_AGENT_MODEL: 'opus', SYNTEX_AGENT_EFFORT: 'high' });
 
-  const agy = agentChoice('agy', 'gemini-4-neon-high', 'max')!;
+  const agy = agentChoice('agy', 'claude-opus-5-5', 'high')!;
   assert.equal(agentShellArgs(agy, bash, 'linux')[2], `agy --model "$SYNTEX_AGENT_MODEL" --effort "$SYNTEX_AGENT_EFFORT" -i "$SYNTEX_AGENT_PROMPT"; exec '/bin/bash' -l`);
   const codex = agentChoice('codex', 'gpt-5.2-codex', 'high')!;
   assert.equal(agentShellArgs(codex, bash, 'linux')[2], `codex -m "$SYNTEX_AGENT_MODEL" -c "model_reasoning_effort=$SYNTEX_AGENT_EFFORT" "$SYNTEX_AGENT_PROMPT"; exec '/bin/bash' -l`);
@@ -48,6 +48,36 @@ test('Agents: prompt, model and effort go through environment variables, never t
     { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
     { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)' },
   ]);
+});
+
+test('Agents: started on their own, and Antigravity models with their levels', () => {
+  const bash = { file: '/bin/bash', args: ['-l'] };
+  const opus = agentChoice('claude', 'opus', 'max')!;
+  assert.equal(agentShellArgs(opus, bash, 'linux', false)[2], `claude --model "$SYNTEX_AGENT_MODEL" --effort "$SYNTEX_AGENT_EFFORT"; exec '/bin/bash' -l`);
+  assert.equal(agentShellArgs(agentChoice('agy', undefined, undefined)!, bash, 'linux', false)[2], `agy; exec '/bin/bash' -l`, 'no -i without a prompt');
+  assert.deepEqual(agentShellArgs(agentChoice('claude', undefined, undefined)!, { file: 'pwsh.exe', args: [] }, 'win32', false), ['-NoExit', '-Command', '& claude']);
+  assert.deepEqual(agentEnv(opus), { SYNTEX_AGENT_MODEL: 'opus', SYNTEX_AGENT_EFFORT: 'max' });
+
+  // agy falls back to its default model when a name ending in a level gets a different --effort
+  assert.equal(agentChoice('agy', 'claude-opus-5-5-high', 'low')!.effort, undefined);
+  assert.equal(agentChoice('agy', 'claude-opus-5-5', 'low')!.effort, 'low');
+  assert.equal(agentChoice('agy', 'gemini-pro-orchestrator', 'low')!.effort, 'low');
+
+  const levels = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
+  assert.deepEqual(
+    groupByLevel(
+      parseModelList(
+        'gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\ngemini-4-neon-low\tGemini 4 Neon (Low)\n' +
+          'gemini-pro-orchestrator\tOrchestrator (Carbon)\nclaude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n',
+      ),
+      levels,
+    ),
+    [
+      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'high', 'xhigh'] },
+      { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)', efforts: [] },
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['medium'] },
+    ],
+  );
 });
 
 test('Agent prompt', () => {

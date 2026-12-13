@@ -247,6 +247,8 @@ const json = (method: string, body: unknown): RequestInit => ({
 export interface AgentModel {
   id: string;
   label: string;
+  /** The effort levels this model takes, when the agent lists them per model */
+  efforts?: string[];
 }
 export interface AgentInfo {
   id: string;
@@ -262,6 +264,8 @@ export interface AgentInfo {
   models: AgentModel[];
   /** It can list its own models (fetched with agentModels) */
   listsModels: boolean;
+  /** Its model names can end in an effort level (`claude-opus-5-5-high`); such a name takes no effort */
+  levelInName: boolean;
 }
 
 export const api = {

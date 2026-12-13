@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { AgentInfo, CompileResult, Diagnostic } from '../api';
-import { AgentMenu, agentLabel, currentAgent, type AgentSettings } from './AgentMenu';
+import { AgentButton, currentAgent, type AgentSettings } from './AgentMenu';
 
 interface Props {
   result: CompileResult | null;
@@ -21,7 +21,6 @@ const DEFAULT_HEIGHT = 170;
 
 export function LogPanel({ result, compiling, onJump, onAiFix, agents, agentSettings, onAgentSettings, onAgent }: Props) {
   const [showRaw, setShowRaw] = useState(false);
-  const [agentMenu, setAgentMenu] = useState<HTMLElement | null>(null);
   const agent = agents && agentSettings ? currentAgent(agents, agentSettings) : null;
   const canRunAgent = !!agent?.installed && !!onAgent;
   const [height, setHeight] = useState(() => Number(localStorage.getItem('syntex.logHeight')) || DEFAULT_HEIGHT);
@@ -94,34 +93,14 @@ export function LogPanel({ result, compiling, onJump, onAiFix, agents, agentSett
             ✨ Fix all <span className="via">· API key</span>
           </button>
         )}
-        {!compiling && errors.length + warnings.length > 0 && onAgent && agent && agentSettings && (
-          <span className="agent-split">
-            <button
-              className="ai-fix claude-code"
-              onClick={() => onAgent()}
-              disabled={!agent.installed}
-              title={
-                agent.installed
-                  ? `Open ${agent.name} in the terminal with these problems; it edits the files itself (uses your own subscription, no API key). ▾ chooses the agent, model and effort.`
-                  : `No coding agent is installed (${agent.name}: ${agent.site}); install one to fix problems with your own subscription`
-              }
-            >
-              &gt;_ {agentLabel(agent, agentSettings)}
-            </button>
-            <button
-              className="ai-fix claude-code agent-more"
-              onClick={(e) => {
-                const b = e.currentTarget;
-                setAgentMenu((m) => (m ? null : b));
-              }}
-              title="Choose the agent, model and effort"
-            >
-              ▾
-            </button>
-          </span>
-        )}
-        {agentMenu && agents && agentSettings && onAgentSettings && (
-          <AgentMenu agents={agents} settings={agentSettings} onChange={onAgentSettings} onClose={() => setAgentMenu(null)} anchor={agentMenu} />
+        {!compiling && errors.length + warnings.length > 0 && onAgent && agentSettings && onAgentSettings && (
+          <AgentButton
+            agents={agents ?? null}
+            settings={agentSettings}
+            onChange={onAgentSettings}
+            onRun={() => onAgent()}
+            runTitle={(a) => `Open ${a.name} in the terminal with these problems; it edits the files itself (your own subscription, no API key).`}
+          />
         )}
         {result?.output && (
           <button className="link" onClick={() => setShowRaw((s) => !s)}>

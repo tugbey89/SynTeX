@@ -26,8 +26,10 @@ to different journal formats in one click.
 - **>_ Coding agent**: when a compile reports problems, the log panel's **>_** button (and one on each row) opens a
   terminal agent with the problems as its first message; it edits the files itself with your own subscription, no API
   key. **▾** next to it picks the agent (Claude Code `claude`, Antigravity `agy`, Gemini CLI `gemini` or Codex CLI
-  `codex`, whichever are installed), the model (Antigravity's list comes from `agy models`; any model name can be
-  typed) and the effort level; empty means the agent's own default. The choice is remembered per agent.
+  `codex`, whichever are installed), the model (Antigravity's list comes from `agy models`, shown as models with the
+  effort levels each takes; any model name can be typed) and the effort level; empty means the agent's own default.
+  The choice is remembered per agent. The terminal's header has the same button (**▶**) to start the agent on its own,
+  without the compile problems.
 
 **Projects and references (step 2)**
 - **☰ Projects** lists every project, most recently opened first (or by name or last change), with where it is, when

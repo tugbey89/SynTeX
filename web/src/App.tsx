@@ -25,7 +25,7 @@ import { HistoryDialog } from './components/HistoryDialog';
 import { desktop } from './desktop';
 import { pickFromDrive, picksInBrowser } from './lib/picker';
 import { TerminalPanel, isTerminalShortcut, type AgentRequest } from './components/TerminalPanel';
-import { currentAgent, loadAgentSettings, saveAgentSettings, type AgentSettings } from './components/AgentMenu';
+import { chosenEffort, currentAgent, loadAgentSettings, saveAgentSettings, type AgentSettings } from './components/AgentMenu';
 import { Editor, applyLineEditsToText, type EditorHandle, type TextSelection } from './components/Editor';
 import { FilePreview } from './components/FilePreview';
 import { FileTree } from './components/FileTree';
@@ -955,6 +955,20 @@ export function App() {
     api.agents().then(setAgents).catch(() => setAgents([]));
   }, []);
 
+  /** The chosen agent with its model and effort, for a terminal request */
+  const agentFor = (id: string) => {
+    const agent = agents?.find((a) => a.id === id);
+    return { agent: id, model: agentSettings.model[id] || undefined, effort: (agent && chosenEffort(agent, agentSettings)) || undefined };
+  };
+
+  /** Starts the chosen agent on its own in a new shell (from the terminal's header). */
+  const startAgent = async () => {
+    const agent = currentAgent(agents, agentSettings);
+    if (!agent?.installed) return;
+    await saveAll().catch(() => {}); // the agent reads the files from disk
+    setAgentRequest({ id: Date.now(), ...agentFor(agent.id) });
+  };
+
   /** Opens the chosen coding agent in the terminal with the compile problems (or only one) as its first message. */
   const sendToAgent = async (only?: Diagnostic) => {
     const agent = currentAgent(agents, agentSettings);
@@ -968,14 +982,7 @@ export function App() {
     const diagnostics = only
       ? [only]
       : [...result.diagnostics.filter((d) => d.severity === 'error'), ...result.diagnostics.filter((d) => d.severity === 'warning')];
-    setAgentRequest({
-      id: Date.now(),
-      agent: agent.id,
-      model: agentSettings.model[agent.id] || undefined,
-      effort: (agent.efforts.length && agentSettings.effort[agent.id]) || undefined,
-      main,
-      diagnostics,
-    });
+    setAgentRequest({ id: Date.now(), ...agentFor(agent.id), main, diagnostics });
     setTerminal('open');
   };
 
@@ -1432,6 +1439,10 @@ export function App() {
           folder={current?.path}
           visible={terminal === 'open'}
           agent={agentRequest}
+          agents={agents}
+          agentSettings={agentSettings}
+          onAgentSettings={changeAgentSettings}
+          onStartAgent={startAgent}
           onHide={() => setTerminal('hidden')}
           onClose={() => setTerminal('closed')}
         />

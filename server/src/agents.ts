@@ -13,6 +13,8 @@ export type AgentId = 'claude' | 'agy' | 'gemini' | 'codex';
 export interface AgentModel {
   id: string;
   label: string;
+  /** The effort levels this model takes, when the agent lists them per model */
+  efforts?: string[];
 }
 
 interface AgentDef {
@@ -27,6 +29,13 @@ interface AgentDef {
   models: AgentModel[];
   /** Arguments that print the agent's models, one `id<TAB>label` per line */
   listModels?: string[];
+  /**
+   * Its model names can end in an effort level (Antigravity: `claude-opus-5-5-high`). Such a
+   * name with a different --effort makes agy quietly fall back to its default model, so the
+   * list is shown as models (`claude-opus-5-5`) with their levels, and a name that already
+   * ends in a level gets no --effort.
+   */
+  levelInName?: boolean;
   /** Effort levels the agent accepts; empty when it has no such setting */
   efforts: string[];
   /** Arguments for a model and an effort, with {model} / {effort} where the values go */
@@ -62,6 +71,7 @@ export const AGENTS: AgentDef[] = [
     site: 'antigravity.google',
     models: [],
     listModels: ['models'],
+    levelInName: true,
     efforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
     modelArgs: ['--model', '{model}'],
     effortArgs: ['--effort', '{effort}'],
@@ -108,17 +118,39 @@ export interface AgentChoice {
 export function agentChoice(id: unknown, model: unknown, effort: unknown): AgentChoice | null {
   const agent = findAgent(id);
   if (!agent) return null;
+  const m = isModelName(model) ? model : undefined;
+  const levelled = agent.levelInName && m && splitLevel(m, agent.efforts).level;
   return {
     agent,
-    model: isModelName(model) ? model : undefined,
-    effort: typeof effort === 'string' && agent.efforts.includes(effort) ? effort : undefined,
+    model: m,
+    effort: !levelled && typeof effort === 'string' && agent.efforts.includes(effort) ? effort : undefined,
   };
 }
 
+/** `claude-opus-5-5-high` → model `claude-opus-5-5`, level `high`; names without a level stay whole. */
+export function splitLevel(id: string, levels: string[]): { base: string; level?: string } {
+  const i = id.lastIndexOf('-');
+  const level = id.slice(i + 1);
+  return i > 0 && levels.includes(level) ? { base: id.slice(0, i), level } : { base: id };
+}
+
+/** One entry per model, with the levels the agent listed for it (in the agent's order). */
+export function groupByLevel(models: AgentModel[], levels: string[]): AgentModel[] {
+  const out = new Map<string, AgentModel>();
+  for (const m of models) {
+    const { base, level } = splitLevel(m.id, levels);
+    const entry = out.get(base) ?? { id: base, label: m.label.replace(/\s*\((none|low|medium|high|xhigh|max)\)$/i, ''), efforts: [] };
+    if (level && !entry.efforts!.includes(level)) entry.efforts!.push(level);
+    out.set(base, entry);
+  }
+  for (const e of out.values()) e.efforts!.sort((a, b) => levels.indexOf(a) - levels.indexOf(b));
+  return [...out.values()];
+}
+
 /** Environment variables the command reads: the prompt, and the model and effort if chosen. */
-export function agentEnv(choice: AgentChoice, prompt: string): Record<string, string> {
+export function agentEnv(choice: AgentChoice, prompt?: string): Record<string, string> {
   return {
-    SYNTEX_AGENT_PROMPT: prompt,
+    ...(prompt !== undefined && { SYNTEX_AGENT_PROMPT: prompt }),
     ...(choice.model && { SYNTEX_AGENT_MODEL: choice.model }),
     ...(choice.effort && { SYNTEX_AGENT_EFFORT: choice.effort }),
   };
@@ -129,7 +161,7 @@ export function agentEnv(choice: AgentChoice, prompt: string): Record<string, st
  * ordinary shell. Values go in as variable references inside double quotes, which the shell
  * expands without running anything in them.
  */
-export function agentShellArgs(choice: AgentChoice, shell: { file: string; args: string[] }, os = platform()): string[] {
+export function agentShellArgs(choice: AgentChoice, shell: { file: string; args: string[] }, os = platform(), withPrompt = true): string[] {
   const win = os === 'win32';
   const v = (name: string) => (win ? `$env:SYNTEX_AGENT_${name}` : `$SYNTEX_AGENT_${name}`);
   const arg = (a: string) => {
@@ -141,11 +173,11 @@ export function agentShellArgs(choice: AgentChoice, shell: { file: string; args:
     agent.command,
     ...(choice.model ? agent.modelArgs : []),
     ...(choice.effort ? agent.effortArgs : []),
-    ...agent.promptArgs,
+    ...(withPrompt ? agent.promptArgs : []),
   ].map(arg);
-  if (win) return [...shell.args, '-NoExit', '-Command', `& ${parts.join(' ')} $env:SYNTEX_AGENT_PROMPT`];
+  if (win) return [...shell.args, '-NoExit', '-Command', `& ${parts.join(' ')}${withPrompt ? ' $env:SYNTEX_AGENT_PROMPT' : ''}`];
   const self = `'${shell.file.replace(/'/g, `'\\''`)}'`;
-  return ['-l', '-c', `${parts.join(' ')} "$SYNTEX_AGENT_PROMPT"; exec ${self} -l`];
+  return ['-l', '-c', `${parts.join(' ')}${withPrompt ? ' "$SYNTEX_AGENT_PROMPT"' : ''}; exec ${self} -l`];
 }
 
 let installed: { at: number; ids: Set<AgentId> } | null = null;
@@ -195,7 +227,8 @@ export async function agentModels(agent: AgentDef): Promise<AgentModel[]> {
     if (platform() === 'win32') execFile(agent.command, agent.listModels!, { timeout: 20_000, windowsHide: true, shell: true }, done);
     else execFile(shell.file, ['-l', '-c', `${agent.command} ${agent.listModels!.join(' ')}`], { timeout: 20_000 }, done);
   });
-  const models = parseModelList(out);
+  const listed = parseModelList(out);
+  const models = agent.levelInName ? groupByLevel(listed, agent.efforts) : listed;
   if (models.length) modelCache.set(agent.id, { at: Date.now(), models });
   return models.length ? models : agent.models;
 }
@@ -212,5 +245,6 @@ export const agentList = () => {
     efforts: a.efforts,
     models: a.models,
     listsModels: !!a.listModels,
+    levelInName: !!a.levelInName,
   }));
 };
