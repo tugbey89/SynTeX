@@ -764,15 +764,28 @@ export function App() {
   }, [project, main, docId, compileNow, driveLinked, autoCompile]);
   syncFromDiskRef.current = syncFromDisk;
 
-  // While a terminal is open other programs may edit the files, and in a project synced with
-  // Google Drive co-authors' changes arrive: check regularly and on focus.
+  // Files are added and edited outside SynTeX too (file manager, terminal, other editors), and in a
+  // project synced with Google Drive co-authors' changes arrive: check regularly while the window
+  // is visible, and when it comes back. More often while a terminal is open or Drive is syncing.
   useEffect(() => {
-    if ((terminal === 'closed' && !driveLinked) || !project) return;
-    const id = window.setInterval(syncFromDisk, driveLinked ? 1500 : 2000);
-    window.addEventListener('focus', syncFromDisk);
+    if (!project) return;
+    let running = false;
+    const check = async () => {
+      if (document.hidden || running) return;
+      running = true;
+      try {
+        await syncFromDisk();
+      } finally {
+        running = false;
+      }
+    };
+    const id = window.setInterval(check, driveLinked ? 1500 : terminal !== 'closed' ? 2000 : 3000);
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
     return () => {
       window.clearInterval(id);
-      window.removeEventListener('focus', syncFromDisk);
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
     };
   }, [terminal, project, syncFromDisk, driveLinked]);
 
