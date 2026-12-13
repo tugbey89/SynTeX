@@ -94,6 +94,17 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
     const log = existsSync(logPath) ? (await readFile(logPath, 'utf8')).replace(/\r\n/g, '\n') : '';
     diagnostics.push(...parseTexLog(log, mainFile));
   }
+  // BibTeX's own messages (repeated entries, syntax errors, missing entries) are in the .blg
+  // file; Tectonic only says that BibTeX had errors.
+  const blgPath = join(outDir, basename(mainFile).replace(/\.tex$/, '.blg'));
+  if (existsSync(blgPath) && (await stat(blgPath)).mtimeMs >= started - 1000) {
+    const bib = parseBibtexLog((await readFile(blgPath, 'utf8')).replace(/\r\n/g, '\n'));
+    if (bib.length) {
+      const summary = diagnostics.findIndex((d) => !d.file && /(errors|warnings) were issued by BibTeX/.test(d.message));
+      if (summary >= 0) diagnostics.splice(summary, 1, ...bib);
+      else diagnostics.push(...bib);
+    }
+  }
   for (const d of diagnostics) if (d.file) d.file = resolveSourceFile(projectPath, mainFile, projectRelative(projectPath, d.file));
 
   return {
@@ -178,6 +189,31 @@ export function parseTectonicOutput(text: string): Diagnostic[] {
     open = !!msg;
   }
   return out.filter((d) => d.message);
+}
+
+/**
+ * Parses a BibTeX log (.blg): "Repeated entry---line 68 of file refs.bib" (with the entry's
+ * first line after it) and "Warning--I didn't find a database entry for "key"".
+ */
+export function parseBibtexLog(log: string): Diagnostic[] {
+  const out: Diagnostic[] = [];
+  const lines = log.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const located = /^(.+?)---line (\d+) of file (.+?)\s*$/.exec(lines[i]);
+    if (located) {
+      const [, msg, ln, file] = located;
+      const key = /^ : @\w+\s*[{(]\s*([^,\s]+)/.exec(lines[i + 1] ?? '')?.[1];
+      const message = /^Repeated entry/.test(msg) && key
+        ? `BibTeX: repeated entry "${key}". An entry with this key was already read (earlier in this file or from a .bib file listed before it); BibTeX ignores this copy, so it can be deleted.`
+        : `BibTeX: ${msg}${key ? ` (entry "${key}")` : ''}`;
+      out.push({ severity: 'warning', file, line: Number(ln), message });
+      continue;
+    }
+    const warn = /^Warning--(.+)$/.exec(lines[i]);
+    // apsrev's "jnrlst" notes are about the style file, not the bibliography
+    if (warn && !/jnrlst/.test(warn[1])) out.push({ severity: 'warning', file: null, line: null, message: `BibTeX: ${warn[1]}` });
+  }
+  return out;
 }
 
 /** Parses "! Error" + "l.12" blocks in a classic TeX log. */

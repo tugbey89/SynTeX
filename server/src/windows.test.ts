@@ -83,3 +83,24 @@ test('A bare location joins the message on the next lines; paths resolve next to
   assert.equal(resolveSourceFile(proj, 'paper/main.tex', 'paper/main.tex'), 'paper/main.tex');
   assert.equal(resolveSourceFile(proj, 'paper/main.tex', 'article.cls'), 'article.cls', 'files outside the project stay as they are');
 });
+
+test('BibTeX log: repeated entries get their .bib file and line', async () => {
+  const { parseBibtexLog } = await import('./compiler.ts');
+  const d = parseBibtexLog(
+    [
+      'Database file #3: Carbon_Nitrides.bib',
+      'Repeated entry---line 68 of file Carbon_Nitrides.bib',
+      ' : @article{ju2021',
+      ' :                ,',
+      "I'm skipping whatever remains of this entry",
+      'Warning--jnrlst (dependency: not reversed) set 1',
+      'Warning--I didn\'t find a database entry for "nokey"',
+      '(There were 1 error messages)',
+    ].join('\n'),
+  );
+  assert.equal(d.length, 2);
+  assert.deepEqual([d[0].file, d[0].line], ['Carbon_Nitrides.bib', 68]);
+  assert.match(d[0].message, /repeated entry "ju2021"/);
+  assert.equal(d[1].file, null);
+  assert.match(d[1].message, /didn't find a database entry for "nokey"/);
+});

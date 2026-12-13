@@ -44,6 +44,8 @@ You receive one source file with line numbers and the compiler diagnostics to ad
 - Each edit replaces whole lines start_line..end_line (inclusive) with the replacement text. Edits must not overlap.
 - Line numbers in diagnostics can point after the real cause (e.g. a missing brace earlier); look upward.
 - Typical warning fixes: overfull/underfull boxes (allow a break with \\allowbreak or \\linebreak, add hyphenation hints with \\-, wrap long URLs or code in \\url{}, scale a too-wide figure or table to \\linewidth); undefined references or citations (fix a misspelt key only if the intended key is clear from the file); deprecated commands.
+- "Object @figure.1 already defined" (also @table.N, @equation.N …) means duplicate PDF link targets, typical with revtex and hyperref. Fix it once in the preamble: add \\hypersetup{hypertexnames=false} on the line after \\usepackage{hyperref} (unless it is already set). This one edit fixes all of these warnings.
+- The file may be a .bib file. BibTeX "repeated entry" at a line: delete that whole entry (from its @type{key, line to its closing brace); BibTeX ignores it anyway because an entry with the same key was read earlier. Fix .bib syntax errors at the reported line.
 - Some warnings are harmless or have no source-level fix (e.g. a float placement note, "warnings were issued" summaries, a missing file elsewhere). Then return no edits and explain briefly whether it can be ignored or what the user should do.
 - If the problem cannot be fixed in this file (missing package, missing image file, problem in another file), return no edits and explain what the user should do.
 - With several problems, fix every one that can be fixed in this file, not only the first; group repeated messages.

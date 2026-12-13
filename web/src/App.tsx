@@ -590,22 +590,27 @@ export function App() {
   }, [closeDialog]);
 
   /**
-   * Without an argument fixes all errors and warnings of one file (the first file with an
-   * error, else the first with a warning); with a diagnostic, only that error or warning.
+   * Without an argument fixes all errors and warnings of one file; with a diagnostic, only that
+   * error or warning. Fix all takes the file of the first error, else the main file when it has
+   * warnings (warnings without a file count as the main file's), else the first file with a warning.
    */
   const aiFix = (only?: Diagnostic) => {
     if (!project || !result) return;
     const textFiles = new Set(files.filter((f) => f.type === 'text').map((f) => f.path));
+    const fileOf = (d: Diagnostic) => (d.file && textFiles.has(d.file) ? d.file : main);
     const errors = result.diagnostics.filter((d) => d.severity === 'error');
     const all = [...errors, ...result.diagnostics.filter((d) => d.severity === 'warning')];
-    const target = (only ? (only.file && textFiles.has(only.file) ? only.file : null) : all.find((d) => d.file && textFiles.has(d.file))?.file) ?? main;
+    let target: string | null;
+    if (only) target = fileOf(only);
+    else {
+      const firstError = errors.find((d) => d.file && textFiles.has(d.file));
+      target = firstError ? firstError.file : all.some((d) => fileOf(d) === main) ? main : (all[0] && fileOf(all[0]));
+    }
     if (!target) return;
     const content = buffers.current.get(target);
-    if (content === undefined) return;
-    // Diagnostics without a file (e.g. BibTeX summaries) go along with the target file's own.
-    const forTarget = all.filter((d) => !d.file || d.file === target).slice(0, 40);
-    const diagnostics = only ? [only] : forTarget.length ? forTarget : all.slice(0, 40);
-    const otherFiles = only ? [] : [...new Set(all.map((d) => d.file).filter((f): f is string => !!f && f !== target && textFiles.has(f)))];
+    if (content === undefined) return setMessage(`${target} isn't loaded in the editor, so it can't be fixed with AI.`);
+    const diagnostics = only ? [only] : all.filter((d) => fileOf(d) === target).slice(0, 40);
+    const otherFiles = only ? [] : [...new Set(all.map(fileOf).filter((f): f is string => !!f && f !== target))];
     setDialog(
       <FixDialog
         request={{ path: target, content, diagnostics, log: result.output }}
