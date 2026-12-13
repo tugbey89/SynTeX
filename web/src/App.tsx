@@ -1104,6 +1104,27 @@ export function App() {
         <button onClick={openProjects} title="All projects: open, create, rename, duplicate, remove">
           ☰ Projects
         </button>
+        {update?.available ? (
+          <button
+            className="update-status available"
+            onClick={() => openUpdates(false)}
+            title={
+              update.kind === 'git'
+                ? `A new version of SynTeX is available (${update.behind} change${update.behind === 1 ? '' : 's'})`
+                : `SynTeX ${update.latest} is available`
+            }
+          >
+            ⬆ Update
+          </button>
+        ) : (
+          <button
+            className="update-status"
+            onClick={() => openUpdates(true)}
+            title={update ? `SynTeX ${update.current}: check for a newer version` : 'Check for a newer version of SynTeX'}
+          >
+            ⬆ Updates
+          </button>
+        )}
         <span className="sep" />
         <button className="primary" onClick={saveAndCompile} disabled={compiling || !main}>
           {compiling ? 'Compiling…' : 'Save and compile'} <kbd>Ctrl+S</kbd>
@@ -1179,19 +1200,6 @@ export function App() {
                     ? '☁ Sending…'
                     : `☁ Synced${sync?.lastSync ? ` · ${ago(sync.lastSync)}` : ''}`}
         </button>
-        {update?.available && (
-          <button
-            className="update-available"
-            onClick={() => openUpdates(false)}
-            title={
-              update.kind === 'git'
-                ? `A new version of SynTeX is available (${update.behind} change${update.behind === 1 ? '' : 's'})`
-                : `SynTeX ${update.latest} is available`
-            }
-          >
-            ⬆ Update
-          </button>
-        )}
         <button
           className={`ai-status ${aiConnected ? 'on' : 'off'}`}
           onClick={openAiSettings}

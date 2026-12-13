@@ -367,7 +367,8 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .update-commits { margin: 0 0 12px; padding-left: 18px; max-height: 260px; overflow: auto; font-size: 13px; }
 .update-commits li { margin: 2px 0; }
 .update-commits code { color: var(--muted); }
-button.update-available { border-color: var(--accent); color: var(--accent); }
+.update-status { color: var(--muted); }
+.update-status.available { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 /* Projects screen */
 .dialog.wide:has(.projects) { width: min(860px, 96vw); max-height: 86vh; }
 .dialog:has(.projects) .dialog-body { padding-top: 10px; }
