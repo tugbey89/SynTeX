@@ -22,6 +22,7 @@ import { ConfirmDialog, PromptDialog } from './components/Dialog';
 import { DoiDialog } from './components/DoiDialog';
 import { HistoryDialog } from './components/HistoryDialog';
 import { desktop } from './desktop';
+import { pickFromDrive, picksInBrowser } from './lib/picker';
 import { TerminalPanel, isTerminalShortcut, type ClaudeRequest } from './components/TerminalPanel';
 import { Editor, applyLineEditsToText, type EditorHandle, type TextSelection } from './components/Editor';
 import { FilePreview } from './components/FilePreview';
@@ -93,6 +94,8 @@ export function App() {
   const [reveal, setReveal] = useState<{ line: number; nonce: number } | null>(null);
   const [autoCompile, setAutoCompile] = useState(() => localStorage.getItem('syntex.auto') === '1');
   const [message, setMessage] = useState<string | null>(null);
+  /** A button shown in the banner while it still shows the message it was made for */
+  const [messageAction, setMessageAction] = useState<{ for: string; label: string; run: () => void } | null>(null);
   const [dialog, setDialog] = useState<ReactNode>(null);
   const [pendingInsert, setPendingInsert] = useState<{ path: string; text: string } | null>(null);
   const [split, setSplit] = useState(() => Number(localStorage.getItem('syntex.split')) || 50);
@@ -824,10 +827,11 @@ export function App() {
     const unseen = (s.needsAccess ?? []).filter((p) => !announcedNeedsAccess.current.has(p));
     if (unseen.length) {
       unseen.forEach((p) => announcedNeedsAccess.current.add(p));
-      setMessage(
-        `${unseen.length === 1 ? `${unseen[0]} is` : `${unseen.length} files are`} in the shared project, but SynTeX can't open ` +
-          `${unseen.length === 1 ? 'it' : 'them'} until you choose ${unseen.length === 1 ? 'it' : 'them'} in Google Drive: click ☁ in the top bar.`,
-      );
+      const text =
+        `${unseen.length === 1 ? `${unseen[0]} is` : `${unseen.length} files are`} in the shared project, but Google only ` +
+        `lets SynTeX open ${unseen.length === 1 ? 'it' : 'them'} once you choose ${unseen.length === 1 ? 'it' : 'them'} in Google Drive.`;
+      setMessage(text);
+      setMessageAction({ for: text, label: 'Choose in Google Drive', run: () => chooseUnopenedRef.current() });
     }
   }, [project]);
 
@@ -865,6 +869,7 @@ export function App() {
 
   /** Shared files this Google account can't open yet (or all of them, before any were chosen) */
   const unopened = sync?.cantSeeFiles ? 1 : (sync?.needsAccess?.length ?? 0);
+  const driveNeedsChoice = driveLinked && !!unopened && !['offline', 'disconnected', 'error'].includes(sync?.state ?? '');
   const peers = sync?.presence ?? [];
   const peersKey = JSON.stringify(peers.map((p) => [p.id, p.file, p.line, p.name, p.color]));
   // Stable identities, so the editor and the file list only update when someone moved.
@@ -893,6 +898,39 @@ export function App() {
         }}
       />,
     );
+
+  /**
+   * Opens Google's chooser in the folder of the shared files this account can't open yet (drive.file
+   * access: a co-author's new files), and syncs as soon as they're chosen. Without a project folder
+   * to choose in, or if the chooser can't open, the Drive dialog says what's needed instead.
+   */
+  const choosing = useRef<AbortController | null>(null);
+  const chooseUnopened = async () => {
+    const folderId = sync?.needsAccessIn ?? sync?.folderUrl?.split('/').pop();
+    if (!project || !folderId) return openGoogle();
+    choosing.current?.abort();
+    const ctl = new AbortController();
+    choosing.current = ctl;
+    const hint = 'In the browser tab SynTeX opened, select the new files (or everything, Ctrl+A) and press Select.';
+    if (picksInBrowser) setMessage(hint);
+    try {
+      const picked = await pickFromDrive('files', folderId, ctl.signal);
+      if (picksInBrowser) setMessage((m) => (m === hint ? null : m));
+      if (picked.length) {
+        await api.syncNow(project);
+        await refreshSync();
+      }
+    } catch (e) {
+      setMessage(`Couldn't open Google's file chooser: ${(e as Error).message}`);
+      openGoogle();
+    } finally {
+      if (choosing.current === ctl) choosing.current = null;
+    }
+  };
+  const chooseUnopenedRef = useRef(chooseUnopened);
+  chooseUnopenedRef.current = chooseUnopened;
+  // Stop waiting for a choice in the browser when another project opens.
+  useEffect(() => () => choosing.current?.abort(), [project]);
 
   useEffect(() => {
     api.claudeCode().then((r) => setClaudeInstalled(r.installed)).catch(() => setClaudeInstalled(false));
@@ -1192,16 +1230,16 @@ export function App() {
           </span>
         )}
         <button
-          className={`drive-status ${!driveLinked ? 'off' : unopened && !['offline', 'disconnected', 'error'].includes(sync?.state ?? '') ? 'needs-access' : sync?.state ?? ''}`}
-          onClick={openGoogle}
+          className={`drive-status ${!driveLinked ? 'off' : driveNeedsChoice ? 'needs-access' : sync?.state ?? ''}`}
+          onClick={(e) => (driveNeedsChoice && !e.shiftKey ? void chooseUnopened() : openGoogle())}
           title={
             driveLinked
               ? sync?.error
                 ? `Google Drive: ${sync.error}`
                 : sync?.cantSeeFiles
-                  ? "SynTeX can't open this project's files in Drive yet: click to choose them"
+                  ? "SynTeX can't open this project's files in Drive yet: click to choose them (Drive settings: Shift+click)"
                   : unopened
-                    ? `SynTeX can't open ${sync!.needsAccess!.join(', ')} yet: click to choose ${unopened === 1 ? 'it' : 'them'} in Google Drive`
+                    ? `SynTeX can't open ${sync!.needsAccess!.join(', ')} yet: click to choose ${unopened === 1 ? 'it' : 'them'} in Google Drive (Drive settings: Shift+click)`
                     : 'Synced with Google Drive: click for sharing and sync settings'
               : 'Share this project with Google Drive, or open a shared one'
           }
@@ -1235,7 +1273,20 @@ export function App() {
 
       {message && (
         <div className="banner" onClick={() => setMessage(null)}>
-          {message} <span className="muted">(click to dismiss)</span>
+          {message}{' '}
+          {messageAction?.for === message && (
+            <button
+              className="link"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMessage(null);
+                messageAction.run();
+              }}
+            >
+              {messageAction.label}
+            </button>
+          )}{' '}
+          <span className="muted">(click to dismiss)</span>
         </div>
       )}
 
