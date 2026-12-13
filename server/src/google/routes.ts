@@ -1,9 +1,12 @@
-// HTTP endpoints for the Google connection.
+// HTTP endpoints for the Google connection and Drive sync.
 import type { FastifyInstance } from 'fastify';
-import { HttpError } from '../paths.ts';
+import { HttpError, projectDir } from '../paths.ts';
 import { isSameOrigin } from '../terminal.ts';
 import { account, accessToken, disconnect, finishSignIn, startSignIn } from './auth.ts';
 import { driveScope, googleConfig } from './config.ts';
+import { joinProject, readState, shareProject, syncStatus, unlinkDrive, engineFor } from './sync.ts';
+
+type P = { Params: { project: string } };
 
 const page = (title: string, text: string) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>${title}</title>
@@ -12,12 +15,12 @@ const page = (title: string, text: string) => `<!doctype html>
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export function registerGoogle(app: FastifyInstance) {
+export function registerGoogle(app: FastifyInstance, readMain: (dir: string) => Promise<string | null>) {
   // Requests that change something must come from SynTeX's own page: a browser sends the Origin
-  // of the page making a cross-site request, so another website can't connect or disconnect.
+  // of the page making a cross-site request, so another website can't connect or share.
   app.addHook('onRequest', async (req, reply) => {
     if (req.method === 'GET' || req.method === 'HEAD') return;
-    if (!req.url.startsWith('/api/google/')) return;
+    if (!/^\/api\/(google\/|projects\/[^/]+\/(gdrive|presence|sync))/.test(req.url) && !req.url.startsWith('/api/gdrive/')) return;
     if (req.headers.origin && !isSameOrigin(req.headers.origin, req.headers.host)) {
       return reply.code(403).send({ error: 'Only SynTeX itself can do this' });
     }
@@ -66,5 +69,44 @@ export function registerGoogle(app: FastifyInstance) {
     if (!cfg) throw new HttpError(400, 'Google isn\'t set up');
     if (!cfg.apiKey) throw new HttpError(400, 'The Google Picker needs an API key: set SYNTEX_GOOGLE_API_KEY (see the README).');
     return { token: await accessToken(), apiKey: cfg.apiKey, appId: cfg.appId };
+  });
+
+  // --- Projects -----------------------------------------------------------------
+
+  app.get<P>('/api/projects/:project/sync', async (req) => syncStatus(projectDir(req.params.project)));
+
+  /** Sync now (also after the user granted access to more files in the Picker). */
+  app.post<P>('/api/projects/:project/sync', async (req) => {
+    const dir = projectDir(req.params.project);
+    const e = engineFor(dir);
+    if (!e) throw new HttpError(400, 'This project isn\'t shared with Google Drive');
+    await e.flush().catch(() => {});
+    return e.getStatus();
+  });
+
+  app.post<P & { Body: { file?: string | null; line?: number | null } }>('/api/projects/:project/presence', async (req) => {
+    const e = engineFor(projectDir(req.params.project));
+    const file = typeof req.body?.file === 'string' ? req.body.file.slice(0, 500) : null;
+    const line = Number.isInteger(req.body?.line) ? (req.body!.line as number) : null;
+    e?.setPresence(file, line);
+    return { ok: true };
+  });
+
+  app.post<P>('/api/projects/:project/gdrive/share', async (req) => {
+    const dir = projectDir(req.params.project);
+    return shareProject(req.params.project, dir, await readMain(dir));
+  });
+
+  app.delete<P>('/api/projects/:project/gdrive', async (req) => {
+    const dir = projectDir(req.params.project);
+    if (!readState(dir)) throw new HttpError(404, 'This project isn\'t shared with Google Drive');
+    await unlinkDrive(dir);
+    return { ok: true };
+  });
+
+  app.post<{ Body: { folder?: string; target?: string } }>('/api/gdrive/join', async (req) => {
+    const target = req.body?.target?.trim() || undefined;
+    if (target && !/^([a-zA-Z]:[\\/]|\/)/.test(target)) throw new HttpError(400, 'Enter the full path of an empty folder');
+    return { name: await joinProject(req.body?.folder ?? '', target) };
   });
 }

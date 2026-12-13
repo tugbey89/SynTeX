@@ -10,9 +10,10 @@ import { HttpError } from './paths.ts';
  * so typing with auto-compile on gives one version every few minutes rather than one per save.
  * The first save of a file also keeps what was on disk before ("original"). "manual" versions are
  * saved with the History dialog's button, and "restore" versions hold the text that was replaced
- * by a restore. Only those two, and the original, are never merged.
+ * by a restore. "conflict" versions keep a text that Google Drive sync couldn't merge. Only
+ * manual, restore and conflict versions, and the original, are never merged.
  */
-export type VersionKind = 'auto' | 'manual' | 'original' | 'restore';
+export type VersionKind = 'auto' | 'manual' | 'original' | 'restore' | 'conflict';
 
 export interface Version {
   id: string;
@@ -26,7 +27,7 @@ export interface Version {
 export const GAP_MS = 5 * 60 * 1000;
 const MAX_AUTO = 150;
 const MAX_SIZE = 2_000_000;
-const ID_RE = /^(\d{13})-(auto|manual|original|restore)$/;
+const ID_RE = /^(\d{13})-(auto|manual|original|restore|conflict)$/;
 
 /** Text files with history. */
 export const HISTORY_EXT = /\.(tex|bib|cls|sty|bst|txt|md)$/i;

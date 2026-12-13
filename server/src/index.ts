@@ -27,6 +27,8 @@ import { linkFolder, listProjects, unlinkProject } from './links.ts';
 import { forwardSearch, inverseSearch, loadSynctex } from './synctex.ts';
 import { registerTerminal } from './terminal.ts';
 import { registerGoogle } from './google/routes.ts';
+import { flushBeforeCompile, stopAllEngines } from './google/sync.ts';
+import { createHash } from 'node:crypto';
 import { TEMPLATES } from './templates.ts';
 
 const PORT = Number(process.env.SYNTEX_PORT ?? 3001);
@@ -55,7 +57,6 @@ app.addHook('onRequest', async (req, reply) => {
 });
 
 await registerTerminal(app);
-registerGoogle(app);
 
 // Uploads arrive as raw bytes.
 app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) =>
@@ -180,16 +181,24 @@ app.post<{ Body: { name?: string; template?: string } }>('/api/projects', async 
   return { name };
 });
 
-app.get<P>('/api/projects/:project/files', async (req) => {
-  const dir = projectDir(req.params.project);
-  const files = await listFiles(dir);
+/** The main file: the one chosen in settings, else main.tex, else the first .tex file. */
+async function mainFile(dir: string, files?: FileEntry[]): Promise<string | null> {
+  files ??= await listFiles(dir);
   const cfg = await readConfig(dir);
-  const main =
+  return (
     (cfg.main && files.some((f) => f.path === cfg.main) ? cfg.main : null) ??
     files.find((f) => f.path === 'main.tex')?.path ??
     files.find((f) => f.path.endsWith('.tex'))?.path ??
-    null;
-  return { files, main };
+    null
+  );
+}
+
+registerGoogle(app, (dir) => mainFile(dir));
+
+app.get<P>('/api/projects/:project/files', async (req) => {
+  const dir = projectDir(req.params.project);
+  const files = await listFiles(dir);
+  return { files, main: await mainFile(dir, files) };
 });
 
 app.put<P & { Body: ProjectConfig }>('/api/projects/:project/config', async (req) => {
@@ -216,12 +225,17 @@ app.get<PF>('/api/projects/:project/file', async (req, reply) => {
   return reply.send(createReadStream(full));
 });
 
-app.put<PF & { Body: { content: string; create?: boolean } }>('/api/projects/:project/file', async (req) => {
+app.put<PF & { Body: { content: string; create?: boolean; ifMatch?: string } }>('/api/projects/:project/file', async (req, reply) => {
   const dir = projectDir(req.params.project);
   if (typeof req.body?.content !== 'string') throw new HttpError(400, 'content is required');
   const rel = requirePath(req.query.path);
   const full = safeJoin(dir, rel);
   if (req.body.create && existsSync(full)) throw new HttpError(409, 'A file with this name already exists');
+  // Only overwrite the text the editor last saw (Google Drive sync may have written a newer one).
+  if (typeof req.body.ifMatch === 'string' && existsSync(full)) {
+    const now = createHash('sha1').update(await readFile(full, 'utf8')).digest('hex');
+    if (now !== req.body.ifMatch) return reply.code(409).send({ error: 'The file changed on disk', changed: true });
+  }
   if (!existsSync(full)) checkNewPath(rel);
   await mkdir(dirname(full), { recursive: true });
   await history(() => keepOriginal(dir, rel, full));
@@ -251,12 +265,15 @@ app.get<PF & { Querystring: { id?: string } }>('/api/projects/:project/history/v
   return { content: await readVersion(dir, requirePath(req.query.path), req.query.id ?? '') };
 });
 
-/** Saves a version on request ("manual") or the text a restore is about to replace ("restore"). */
+/**
+ * Saves a version on request ("manual"), the text a restore is about to replace ("restore"), or a
+ * text the editor couldn't merge with Google Drive's version ("conflict").
+ */
 app.post<PF & { Body: { content?: string; kind?: string } }>('/api/projects/:project/history', async (req) => {
   const dir = projectDir(req.params.project);
   const rel = requirePath(req.query.path);
   if (typeof req.body?.content !== 'string') throw new HttpError(400, 'content is required');
-  const kind = req.body.kind === 'restore' ? 'restore' : 'manual';
+  const kind = req.body.kind === 'restore' || req.body.kind === 'conflict' ? req.body.kind : 'manual';
   const full = safeJoin(dir, rel);
   await keepOriginal(dir, rel, full);
   return { id: await recordVersion(dir, rel, req.body.content, kind) };
@@ -402,7 +419,9 @@ app.post<P & { Body: { main?: string } }>('/api/projects/:project/compile', asyn
   const dir = projectDir(req.params.project);
   const main = req.body?.main ?? 'main.tex';
   safeJoin(dir, main);
-  return compile(dir, main);
+  // A project shared with Google Drive: send pending changes and fetch everyone's latest text first.
+  const syncWarning = await flushBeforeCompile(dir);
+  return { ...(await compile(dir, main)), ...(syncWarning ? { syncWarning } : {}) };
 });
 
 app.get<P & { Querystring: { main?: string } }>('/api/projects/:project/pdf', async (req, reply) => {
@@ -474,6 +493,7 @@ export async function startServer({ port = PORT, host = HOST }: StartOptions = {
 }
 
 export async function stopServer() {
+  stopAllEngines();
   await app.close();
 }
 

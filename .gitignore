@@ -4,6 +4,7 @@ bin/
 projects/*/.syntex/build/
 projects/*/.syntex/trash/
 projects/*/.syntex/history/
+projects/*/.syntex/gdrive.json
 .env
 projects/.trash/
 desktop/release/
