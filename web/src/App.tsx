@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { asciiFold, parseBib, type BibEntry } from '../../shared/bibtex.ts';
 import { merge3 } from '../../shared/merge.ts';
 import {
@@ -871,6 +871,11 @@ export function App() {
   const unopened = sync?.cantSeeFiles ? 1 : (sync?.needsAccess?.length ?? 0);
   const driveNeedsChoice = driveLinked && !!unopened && !['offline', 'disconnected', 'error'].includes(sync?.state ?? '');
   const peers = sync?.presence ?? [];
+  /** Opens the file a co-author is in, at their line */
+  const goToPeer = (p: Peer) => {
+    const f = files.find((x) => x.path === p.file);
+    if (f && project) openFile(project, f).then(() => p.line && setReveal({ line: p.line, nonce: Date.now() }));
+  };
   const peersKey = JSON.stringify(peers.map((p) => [p.id, p.file, p.line, p.name, p.color]));
   // Stable identities, so the editor and the file list only update when someone moved.
   const peersByFile = useMemo(() => {
@@ -906,26 +911,32 @@ export function App() {
    */
   const choosing = useRef<AbortController | null>(null);
   const chooseUnopened = async () => {
-    const folderId = sync?.needsAccessIn ?? sync?.folderUrl?.split('/').pop();
+    let folderId = sync?.needsAccessIn ?? sync?.folderUrl?.split('/').pop();
     if (!project || !folderId) return openGoogle();
     choosing.current?.abort();
     const ctl = new AbortController();
     choosing.current = ctl;
     const hint = 'In the browser tab SynTeX opened, select the new files (or everything, Ctrl+A) and press Select.';
-    if (picksInBrowser) setMessage(hint);
     try {
-      const picked = await pickFromDrive('files', folderId, ctl.signal);
-      if (picksInBrowser) setMessage((m) => (m === hint ? null : m));
-      if (picked.length) {
-        await api.syncNow(project);
+      // A new folder needs choosing before the files in it, so this can take a round per folder.
+      for (let round = 0; round < 10 && !ctl.signal.aborted; round++) {
+        if (picksInBrowser) setMessage(round ? `Almost there: ${hint}` : hint);
+        const picked = await pickFromDrive('files', folderId, ctl.signal);
+        if (!picked.length) break;
+        const s = await api.syncNow(project);
         await refreshSync();
+        if (!s.cantSeeFiles && !s.needsAccess?.length) break;
+        if (!s.needsAccessIn || s.needsAccessIn === folderId) break; // nothing new to open: the button stays
+        folderId = s.needsAccessIn;
       }
     } catch (e) {
       setMessage(`Couldn't open Google's file chooser: ${(e as Error).message}`);
       openGoogle();
+      return;
     } finally {
       if (choosing.current === ctl) choosing.current = null;
     }
+    if (picksInBrowser) setMessage((m) => (m?.endsWith(hint) ? null : m));
   };
   const chooseUnopenedRef = useRef(chooseUnopened);
   chooseUnopenedRef.current = chooseUnopened;
@@ -1211,24 +1222,6 @@ export function App() {
           &gt;_<span className="label"> Terminal</span>
         </button>
         <span className="spacer" />
-        {peers.length > 0 && (
-          <span className="peers">
-            {peers.map((p) => (
-              <span
-                key={p.id}
-                className="peer"
-                style={{ background: p.color }}
-                title={`${p.name}${p.file ? ` — ${p.file}${p.line ? `, line ${p.line}` : ''}` : ''}`}
-                onClick={() => {
-                  const f = files.find((x) => x.path === p.file);
-                  if (f && project) openFile(project, f).then(() => p.line && setReveal({ line: p.line, nonce: Date.now() }));
-                }}
-              >
-                {initials(p.name)}
-              </span>
-            ))}
-          </span>
-        )}
         <button
           className={`drive-status ${!driveLinked ? 'off' : driveNeedsChoice ? 'needs-access' : sync?.state ?? ''}`}
           onClick={(e) => (driveNeedsChoice && !e.shiftKey ? void chooseUnopened() : openGoogle())}
@@ -1292,6 +1285,33 @@ export function App() {
 
       <div className="workspace">
         <aside className="sidebar">
+          {peers.length > 0 && (
+            <div className="here-now">
+              <div className="sidebar-title">Here now</div>
+              <ul>
+                {peers.map((p) => (
+                  <li
+                    key={p.id}
+                    className={p.file && p.file === editorPath ? 'same-file' : ''}
+                    style={{ '--peer': p.color } as CSSProperties}
+                    onClick={() => goToPeer(p)}
+                    title={p.file ? `Go to ${p.file}${p.line ? `, line ${p.line}` : ''}` : undefined}
+                  >
+                    <span className="peer" style={{ background: p.color }}>
+                      {initials(p.name)}
+                    </span>
+                    <span className="here-now-text">
+                      <span className="here-now-name">{p.name}</span>
+                      <span className="here-now-where">
+                        {p.file ? `${p.file}${p.line ? ` · line ${p.line}` : ''}` : 'No file open'}
+                        {p.file && p.file === editorPath && <b> · your file</b>}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {project && (
             <FileTree
               key={project}
@@ -1314,7 +1334,20 @@ export function App() {
         <div className="panes" style={{ gridTemplateColumns: `${split}% 6px 1fr` }}>
           <section className="editor-pane">
             <div className="pane-title">
-              <span className="grow">{selected ?? 'No file selected'}</span>
+              <span className="pane-file">{selected ?? 'No file selected'}</span>
+              {!previewing &&
+                (peersByFile.get(editorPath ?? '') ?? []).map((p) => (
+                  <button
+                    key={p.id}
+                    className="peer-here"
+                    style={{ background: p.color }}
+                    onClick={() => goToPeer(p)}
+                    title={`${p.name} is working in this file too${p.line ? `: click to go to line ${p.line}` : ''}`}
+                  >
+                    {p.name} is editing this file{p.line ? ` · line ${p.line}` : ''}
+                  </button>
+                ))}
+              <span className="grow" />
               {editorPath && !previewing && (
                 <>
                   <button
