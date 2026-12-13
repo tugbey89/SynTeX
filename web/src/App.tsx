@@ -7,6 +7,7 @@ import { ConfirmDialog, PromptDialog } from './components/Dialog';
 import { DoiDialog } from './components/DoiDialog';
 import { HistoryDialog } from './components/HistoryDialog';
 import { desktop } from './desktop';
+import { TerminalPanel, isTerminalShortcut } from './components/TerminalPanel';
 import { Editor, applyLineEditsToText, type EditorHandle, type TextSelection } from './components/Editor';
 import { FilePreview } from './components/FilePreview';
 import { FileTree } from './components/FileTree';
@@ -53,6 +54,9 @@ export function App() {
   const [dialog, setDialog] = useState<ReactNode>(null);
   const [pendingInsert, setPendingInsert] = useState<{ path: string; text: string } | null>(null);
   const [split, setSplit] = useState(() => Number(localStorage.getItem('syntex.split')) || 50);
+  /** closed: no shell; hidden: the shell keeps running behind the scenes */
+  const [terminal, setTerminal] = useState<'closed' | 'open' | 'hidden'>('closed');
+  const toggleTerminal = useCallback(() => setTerminal((t) => (t === 'open' ? 'hidden' : 'open')), []);
   const [hideComments, setHideComments] = useState(() => localStorage.getItem('syntex.hideComments') === '1');
   const [aiSource, setAiSource] = useState<Record<AiProvider, AiSource> | null | undefined>(undefined);
   const aiConnected = !!aiSource && Object.values(aiSource).some(Boolean);
@@ -561,6 +565,10 @@ export function App() {
         e.preventDefault();
         saveAndCompile();
       }
+      if (isTerminalShortcut(e)) {
+        e.preventDefault();
+        toggleTerminal();
+      }
       // On desktop Ctrl+O comes from the menu; in the browser it's caught here.
       if (!desktop && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
         e.preventDefault();
@@ -569,7 +577,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [saveAndCompile]);
+  }, [saveAndCompile, toggleTerminal]);
 
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
@@ -786,6 +794,14 @@ export function App() {
         <button onClick={assist} disabled={!editorDoc || previewing} title="Edit the selected text with AI (Ctrl+Shift+A)">
           ✨<span className="label"> Writing assistant</span>
         </button>
+        <button
+          className={terminal === 'open' ? 'on' : ''}
+          onClick={toggleTerminal}
+          disabled={!project}
+          title="Terminal in the project folder (Ctrl+`)"
+        >
+          &gt;_<span className="label"> Terminal</span>
+        </button>
         <span className="spacer" />
         <button
           className={`ai-status ${aiConnected ? 'on' : 'off'}`}
@@ -879,6 +895,15 @@ export function App() {
           </section>
         </div>
       </div>
+      {project && terminal !== 'closed' && (
+        <TerminalPanel
+          project={project}
+          folder={current?.path}
+          visible={terminal === 'open'}
+          onHide={() => setTerminal('hidden')}
+          onClose={() => setTerminal('closed')}
+        />
+      )}
       {dialog}
     </div>
   );

@@ -15,7 +15,9 @@ await build({
   platform: 'node',
   format: 'esm',
   target: 'node22',
-  external: ['electron'],
+  // node-pty is a native module: loaded from node_modules at run time, not bundled.
+  // bufferutil and utf-8-validate are optional speed-ups of ws that aren't installed.
+  external: ['electron', 'node-pty', 'bufferutil', 'utf-8-validate'],
   banner,
   sourcemap: 'linked',
   logLevel: 'warning',

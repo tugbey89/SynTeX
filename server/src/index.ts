@@ -24,6 +24,7 @@ import {
 import { keepOriginal, listVersions, moveHistory, readVersion, recordVersion } from './history.ts';
 import { linkFolder, listProjects, unlinkProject } from './links.ts';
 import { forwardSearch, inverseSearch, loadSynctex } from './synctex.ts';
+import { registerTerminal } from './terminal.ts';
 import { TEMPLATES } from './templates.ts';
 
 const PORT = Number(process.env.SYNTEX_PORT ?? 3001);
@@ -50,6 +51,8 @@ app.addHook('onRequest', async (req, reply) => {
     return reply.code(403).send({ error: 'Only accessible from this computer' });
   }
 });
+
+await registerTerminal(app);
 
 // Uploads arrive as raw bytes.
 app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) =>

@@ -319,3 +319,14 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .line-diff .ins { background: #dafbe1; color: #116329; }
 .line-diff .ln { display: inline-block; width: 3.2em; text-align: right; color: #8c959f; padding-right: 6px; user-select: none; }
 .line-diff .mark { display: inline-block; width: 1.2em; user-select: none; }
+
+/* Built-in terminal, docked under the editor and PDF */
+.terminal-panel { position: relative; flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--border); background: var(--panel); min-height: 80px; }
+.terminal-panel[hidden] { display: none; }
+.terminal-header { flex: none; display: flex; align-items: center; gap: 10px; padding: 4px 12px; font-size: 12px; border-bottom: 1px solid var(--border); }
+.terminal-title { font-weight: 600; }
+.terminal-folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; }
+.terminal-header button.link { font-size: 13px; padding: 0 2px; white-space: nowrap; }
+.terminal-host { flex: 1; min-height: 0; padding: 4px 0 0 8px; overflow: hidden; }
+.terminal-host .xterm { height: 100%; }
+.topbar button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }

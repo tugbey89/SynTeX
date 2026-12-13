@@ -18,6 +18,11 @@ to different journal formats in one click.
   it was before ("original"), and **Save version now** keeps a version that is never merged or pruned. Pick a version to
   see what restoring it would change, line by line; **Restore this version** puts it in the editor (Ctrl+Z undoes it),
   saves and recompiles, and keeps the replaced text as a "before restore" version.
+- **>_ Terminal** (<kbd>Ctrl+`</kbd>): a terminal docked at the bottom of the window, started in the project's folder
+  with your own shell (a login shell on Linux and macOS, PowerShell on Windows; `SYNTEX_SHELL` overrides it). Drag its top
+  edge to resize; hiding it (▾ or <kbd>Ctrl+`</kbd>) keeps the shell running, ✕ ends it. <kbd>Ctrl+C</kbd> copies when
+  text is selected, <kbd>Ctrl+Shift+V</kbd> pastes, and <kbd>Ctrl+S</kbd> still saves and compiles. The shell runs on
+  the local SynTeX server (node-pty) and only SynTeX's own page can connect to it.
 
 **Projects and references (step 2)**
 - Create new projects from a template (with Unicode support, so non-English names and text work)
@@ -142,6 +147,10 @@ Requirements: Node.js 22+ and [Tectonic](https://tectonic-typesetting.github.io)
 ```bash
 npm install
 ```
+
+The terminal uses `node-pty`, a native module. It ships prebuilt binaries for Windows and macOS; on Linux `npm install`
+compiles it, which needs `python3`, `make` and a C++ compiler (`sudo apt install build-essential python3`). If npm
+skipped its install script, run `npm rebuild node-pty`. Without it everything else works; the terminal says it's missing.
 
 ### Tectonic
 
