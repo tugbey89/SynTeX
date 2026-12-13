@@ -9,8 +9,8 @@ interface Props {
   onAiFix?: (d?: Diagnostic) => void;
   /** Claude Code installed (null: not known yet) */
   claudeCode?: boolean | null;
-  /** Opens Claude Code in the terminal with the problems */
-  onClaudeCode?: () => void;
+  /** Opens Claude Code in the terminal: without an argument with all problems, with one only that problem */
+  onClaudeCode?: (d?: Diagnostic) => void;
 }
 
 const MIN_HEIGHT = 34; // header only
@@ -91,7 +91,7 @@ export function LogPanel({ result, compiling, onJump, onAiFix, claudeCode, onCla
         {!compiling && errors.length + warnings.length > 0 && onClaudeCode && claudeCode !== null && (
           <button
             className="ai-fix claude-code"
-            onClick={onClaudeCode}
+            onClick={() => onClaudeCode()}
             disabled={!claudeCode}
             title={
               claudeCode
@@ -140,6 +140,18 @@ export function LogPanel({ result, compiling, onJump, onAiFix, claudeCode, onCla
                     }}
                   >
                     ✨ Fix
+                  </button>
+                )}
+                {onClaudeCode && claudeCode && !compiling && (
+                  <button
+                    className="row-ai-fix row-claude"
+                    title={`Open Claude Code in the terminal with only this ${d.severity}; it edits the files itself (your Claude subscription, no API key)`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onClaudeCode(d);
+                    }}
+                  >
+                    &gt;_ Claude
                   </button>
                 )}
               </li>

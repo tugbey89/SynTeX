@@ -290,6 +290,8 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .row-ai-fix { margin-left: auto; flex-shrink: 0; font-size: 11px; padding: 0 7px; line-height: 18px; opacity: 0.6;
   border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .log-body li:hover .row-ai-fix, .row-ai-fix:focus-visible { opacity: 1; }
+/* Next to "✨ Fix", which already takes the free space on its left */
+.row-ai-fix.row-claude { margin-left: 4px; border-color: #c96442; color: #a8502f; background: #fbeee8; }
 
 /* --- Comments and file history --- */
 .sync-btn.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }

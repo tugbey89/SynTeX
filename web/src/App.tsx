@@ -674,8 +674,8 @@ export function App() {
     api.claudeCode().then((r) => setClaudeInstalled(r.installed)).catch(() => setClaudeInstalled(false));
   }, []);
 
-  /** Opens Claude Code in the terminal with the compile problems as its first message. */
-  const sendToClaude = async () => {
+  /** Opens Claude Code in the terminal with the compile problems (or only one) as its first message. */
+  const sendToClaude = async (only?: Diagnostic) => {
     if (!project || !main || !result) return;
     try {
       await saveAll(); // Claude Code reads the files from disk
@@ -683,10 +683,9 @@ export function App() {
       setMessage(`Couldn't save before starting Claude Code: ${(e as Error).message}`);
       return;
     }
-    const diagnostics = [
-      ...result.diagnostics.filter((d) => d.severity === 'error'),
-      ...result.diagnostics.filter((d) => d.severity === 'warning'),
-    ];
+    const diagnostics = only
+      ? [only]
+      : [...result.diagnostics.filter((d) => d.severity === 'error'), ...result.diagnostics.filter((d) => d.severity === 'warning')];
     setClaudeRequest({ id: Date.now(), main, diagnostics });
     setTerminal('open');
   };
