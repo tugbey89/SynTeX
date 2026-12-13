@@ -7,12 +7,16 @@ interface Props {
   onJump: (d: Diagnostic) => void;
   /** Without an argument: all errors and warnings; with one: only that error or warning */
   onAiFix?: (d?: Diagnostic) => void;
+  /** Claude Code installed (null: not known yet) */
+  claudeCode?: boolean | null;
+  /** Opens Claude Code in the terminal with the problems */
+  onClaudeCode?: () => void;
 }
 
 const MIN_HEIGHT = 34; // header only
 const DEFAULT_HEIGHT = 170;
 
-export function LogPanel({ result, compiling, onJump, onAiFix }: Props) {
+export function LogPanel({ result, compiling, onJump, onAiFix, claudeCode, onClaudeCode }: Props) {
   const [showRaw, setShowRaw] = useState(false);
   const [height, setHeight] = useState(() => Number(localStorage.getItem('syntex.logHeight')) || DEFAULT_HEIGHT);
   const lastOpen = useRef(height > MIN_HEIGHT ? height : DEFAULT_HEIGHT);
@@ -82,6 +86,20 @@ export function LogPanel({ result, compiling, onJump, onAiFix }: Props) {
             title="Fix all errors and warnings with AI, one file at a time (errors first)"
           >
             ✨ Fix all
+          </button>
+        )}
+        {!compiling && errors.length + warnings.length > 0 && onClaudeCode && claudeCode !== null && (
+          <button
+            className="ai-fix claude-code"
+            onClick={onClaudeCode}
+            disabled={!claudeCode}
+            title={
+              claudeCode
+                ? 'Open Claude Code in the terminal with these problems; it edits the files itself (uses your Claude subscription, no API key)'
+                : 'Claude Code isn\'t installed (claude.com/claude-code); install it to fix problems with your Claude subscription'
+            }
+          >
+            &gt;_ Claude Code
           </button>
         )}
         {result?.output && (

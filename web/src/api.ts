@@ -10,6 +10,8 @@ export interface FileEntry {
   path: string;
   type: 'text' | 'binary';
   size: number;
+  /** Last modified (ms) */
+  mtime: number;
 }
 
 export interface Diagnostic {
@@ -212,6 +214,7 @@ export const api = {
     req<ConvertPreview>(`${p(project)}/convert/preview`, json('POST', { main, journal, options })),
   convert: (project: string, main: string, journal: string, options: ConvertOptions, overwrite: boolean) =>
     req<{ project: string }>(`${p(project)}/convert`, json('POST', { main, journal, options, overwrite })),
+  claudeCode: () => req<{ installed: boolean }>('/api/claude-code'),
   files: (project: string) => req<{ files: FileEntry[]; main: string | null }>(`${p(project)}/files`),
   read: (project: string, path: string) =>
     req<{ content: string }>(`${p(project)}/file?path=${encodeURIComponent(path)}`).then((r) => r.content),

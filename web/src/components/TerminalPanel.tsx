@@ -2,6 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
+import type { Diagnostic } from '../api';
+
+/** Starts Claude Code in a new shell with the compile problems as its first message. */
+export interface ClaudeRequest {
+  /** New id = new request */
+  id: number;
+  main: string;
+  diagnostics: Diagnostic[];
+}
 
 interface Props {
   project: string;
@@ -9,6 +18,7 @@ interface Props {
   folder?: string;
   /** Hidden panels keep their shell running */
   visible: boolean;
+  claude?: ClaudeRequest | null;
   onHide: () => void;
   /** Ends the shell and hides the panel */
   onClose: () => void;
@@ -48,7 +58,7 @@ export const isTerminalShortcut = (e: KeyboardEvent) => e.ctrlKey && !e.shiftKey
  * A shell in the project's folder, docked at the bottom of the window. The shell runs on the
  * SynTeX server (node-pty) and talks to this xterm.js view over a WebSocket.
  */
-export function TerminalPanel({ project, folder, visible, onHide, onClose }: Props) {
+export function TerminalPanel({ project, folder, visible, claude, onHide, onClose }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
@@ -58,6 +68,8 @@ export function TerminalPanel({ project, folder, visible, onHide, onClose }: Pro
   const [ended, setEnded] = useState(false);
   const [session, setSession] = useState(0);
   const endedRef = useRef(false);
+  /** The last Claude request already started, so a restart opens a plain shell */
+  const claudeDone = useRef(0);
 
   // One xterm view for the panel's lifetime
   useEffect(() => {
@@ -133,9 +145,21 @@ export function TerminalPanel({ project, folder, visible, onHide, onClose }: Pro
     setEnded(false);
     t.reset();
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const url = `${proto}://${location.host}/api/projects/${encodeURIComponent(project)}/terminal?cols=${t.cols}&rows=${t.rows}`;
+    const url = `${proto}://${location.host}/api/projects/${encodeURIComponent(project)}/terminal`;
     const ws = new WebSocket(url);
     socket.current = ws;
+    const withClaude = claude && claude.id !== claudeDone.current ? claude : null;
+    ws.onopen = () => {
+      if (withClaude) claudeDone.current = withClaude.id;
+      ws.send(
+        JSON.stringify({
+          type: 'start',
+          cols: t.cols,
+          rows: t.rows,
+          ...(withClaude && { claude: { main: withClaude.main, diagnostics: withClaude.diagnostics } }),
+        }),
+      );
+    };
     ws.onmessage = (e) => t.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data));
     ws.onclose = (e) => {
       if (socket.current !== ws) return;
@@ -148,7 +172,9 @@ export function TerminalPanel({ project, folder, visible, onHide, onClose }: Pro
       socket.current = null;
       ws.close();
     };
-  }, [project, session]);
+    // A new Claude request starts a new shell
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project, session, claude?.id]);
 
   // Focus and fit when shown
   useEffect(() => {

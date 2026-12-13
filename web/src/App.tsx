@@ -7,7 +7,7 @@ import { ConfirmDialog, PromptDialog } from './components/Dialog';
 import { DoiDialog } from './components/DoiDialog';
 import { HistoryDialog } from './components/HistoryDialog';
 import { desktop } from './desktop';
-import { TerminalPanel, isTerminalShortcut } from './components/TerminalPanel';
+import { TerminalPanel, isTerminalShortcut, type ClaudeRequest } from './components/TerminalPanel';
 import { Editor, applyLineEditsToText, type EditorHandle, type TextSelection } from './components/Editor';
 import { FilePreview } from './components/FilePreview';
 import { FileTree } from './components/FileTree';
@@ -57,12 +57,18 @@ export function App() {
   /** closed: no shell; hidden: the shell keeps running behind the scenes */
   const [terminal, setTerminal] = useState<'closed' | 'open' | 'hidden'>('closed');
   const toggleTerminal = useCallback(() => setTerminal((t) => (t === 'open' ? 'hidden' : 'open')), []);
+  const [claudeRequest, setClaudeRequest] = useState<ClaudeRequest | null>(null);
+  const [claudeInstalled, setClaudeInstalled] = useState<boolean | null>(null);
   const [hideComments, setHideComments] = useState(() => localStorage.getItem('syntex.hideComments') === '1');
   const [aiSource, setAiSource] = useState<Record<AiProvider, AiSource> | null | undefined>(undefined);
   const aiConnected = !!aiSource && Object.values(aiSource).some(Boolean);
 
   // Edited texts live here; not state, to avoid a re-render on every keystroke.
   const buffers = useRef(new Map<string, string>());
+  /** Text known to be on disk (read or written by SynTeX), to tell other programs' changes apart */
+  const onDisk = useRef(new Map<string, string>());
+  /** Modification times from the last file listing */
+  const mtimes = useRef(new Map<string, number>());
   const bibCache = useRef(new Map<string, { text: string; entries: BibEntry[] }>());
   const editor = useRef<EditorHandle>(null);
   const pdfViewer = useRef<PdfViewerHandle>(null);
@@ -110,6 +116,7 @@ export function App() {
 
   const refreshFiles = useCallback(async (proj: string) => {
     const r = await api.files(proj);
+    mtimes.current = new Map(r.files.map((f) => [f.path, f.mtime]));
     setFiles(r.files);
     setMain(r.main);
     return r;
@@ -122,6 +129,7 @@ export function App() {
     if (text === undefined) {
       text = await api.read(proj, f.path);
       buffers.current.set(f.path, text);
+      onDisk.current.set(f.path, text);
     }
     if (f.path.endsWith('.tex')) lastTex.current = f.path;
     setEditorDoc({ id: `${proj}/${f.path}`, path: f.path, content: text });
@@ -132,6 +140,7 @@ export function App() {
     if (!project) return;
     localStorage.setItem('syntex.project', project);
     buffers.current.clear();
+    onDisk.current.clear();
     bibCache.current.clear();
     lastTex.current = null;
     setDirty(new Set());
@@ -156,7 +165,11 @@ export function App() {
       await Promise.all(
         files
           .filter((f) => f.type === 'text' && f.size < 2_000_000)
-          .map(async (f) => buffers.current.set(f.path, await api.read(project, f.path))),
+          .map(async (f) => {
+            const text = await api.read(project, f.path);
+            buffers.current.set(f.path, text);
+            onDisk.current.set(f.path, text);
+          }),
       );
       const first = files.find((f) => f.path === main) ?? files.find((f) => f.type === 'text');
       if (first && !cancelled) await openFile(project, first);
@@ -166,13 +179,19 @@ export function App() {
     };
   }, [project, openFile, compileNow, refreshFiles]);
 
+  /** Writes a file and remembers its text as what's on disk. */
+  const writeFile = useCallback(async (proj: string, path: string, text: string) => {
+    await api.write(proj, path, text);
+    onDisk.current.set(path, text);
+  }, []);
+
   /** Saves all unsaved files; throws on error. */
   const saveAll = useCallback(async () => {
     if (!project) return;
     const toSave = [...dirtyRef.current];
-    await Promise.all(toSave.map((p) => api.write(project, p, buffers.current.get(p) ?? '')));
+    await Promise.all(toSave.map((p) => writeFile(project, p, buffers.current.get(p) ?? '')));
     markClean(toSave);
-  }, [project]);
+  }, [project, writeFile]);
 
   const saveAndCompile = useCallback(async () => {
     if (!project || !main) return;
@@ -205,14 +224,14 @@ export function App() {
           await api.saveVersion(project, path, buffers.current.get(path) ?? '', 'restore');
           editor.current?.setText(docId(path), text);
           buffers.current.set(path, text);
-          await api.write(project, path, text);
+          await writeFile(project, path, text);
           markClean([path]);
           if (main) compileNow(project, main);
         }}
         onClose={closeDialog}
       />,
     );
-  }, [project, main, editorPath, docId, closeDialog, compileNow]);
+  }, [project, main, editorPath, docId, closeDialog, compileNow, writeFile]);
 
   const onChange = useCallback(
     (text: string) => {
@@ -304,6 +323,7 @@ export function App() {
       if (f?.type !== 'text') continue;
       const text = await api.read(proj, path);
       buffers.current.set(path, text);
+      onDisk.current.set(path, text);
       editor.current?.setText(`${proj}/${path}`, text);
       markClean([path]);
     }
@@ -429,7 +449,7 @@ export function App() {
     if (project && dirtyRef.current.size) {
       const toSave = [...dirtyRef.current];
       try {
-        await Promise.all(toSave.map((p) => api.write(project, p, buffers.current.get(p) ?? '')));
+        await Promise.all(toSave.map((p) => writeFile(project, p, buffers.current.get(p) ?? '')));
       } catch (e) {
         setMessage(`Didn't switch projects because saving failed: ${(e as Error).message}`);
         return;
@@ -547,7 +567,7 @@ export function App() {
           const text = `${old.trimEnd() ? `${old.trimEnd()}\n\n` : ''}${bibtex}\n`;
           buffers.current.set(bibPath, text);
           editor.current?.setText(docId(bibPath), text);
-          await api.write(project, bibPath, text);
+          await writeFile(project, bibPath, text);
           markClean([bibPath]);
           if (!files.some((f) => f.path === bibPath)) await refreshFiles(project);
           if (cite) insertIntoTex(`\\cite{${key}}`);
@@ -586,6 +606,90 @@ export function App() {
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, []);
+
+  // --- Changes made outside the editor (terminal, Claude Code) ---------------
+
+  /** Files changed on disk since the last check, waiting to be compiled once the changes settle */
+  const changedOutside = useRef(false);
+
+  /**
+   * Reloads text files that another program changed. Files with unsaved edits aren't touched;
+   * the user is told instead, so neither version is lost silently.
+   */
+  const syncFromDisk = useCallback(async () => {
+    if (!project) return;
+    const r = await api.files(project).catch(() => null);
+    if (!r) return;
+    const candidates = r.files.filter(
+      (f) => f.type === 'text' && f.size < 2_000_000 && mtimes.current.has(f.path) && mtimes.current.get(f.path) !== f.mtime,
+    );
+    const listChanged = r.files.length !== mtimes.current.size || r.files.some((f) => !mtimes.current.has(f.path));
+    mtimes.current = new Map(r.files.map((f) => [f.path, f.mtime]));
+    const reloaded: string[] = [];
+    const conflicts: string[] = [];
+    for (const f of candidates) {
+      const text = await api.read(project, f.path).catch(() => null);
+      if (text === null || text === onDisk.current.get(f.path)) continue; // our own save
+      onDisk.current.set(f.path, text);
+      if (text === buffers.current.get(f.path)) continue;
+      if (dirtyRef.current.has(f.path)) {
+        conflicts.push(f.path);
+        continue;
+      }
+      buffers.current.set(f.path, text);
+      editor.current?.setText(docId(f.path), text);
+      bibCache.current.delete(f.path);
+      reloaded.push(f.path);
+    }
+    if (reloaded.length) markClean(reloaded);
+    if (listChanged) {
+      setFiles(r.files);
+      setMain(r.main);
+    }
+    if (conflicts.length) {
+      setMessage(
+        `${conflicts.join(', ')} changed on disk, but you have unsaved changes to ${conflicts.length === 1 ? 'it' : 'them'} in the editor, so ${conflicts.length === 1 ? 'it was' : 'they were'} not reloaded. Saving keeps your version and overwrites the change on disk.`,
+      );
+    }
+    // Compile once the changes have settled (no new change at the next check)
+    if (reloaded.length) changedOutside.current = true;
+    else if (changedOutside.current && main) {
+      changedOutside.current = false;
+      compileNow(project, main);
+    }
+  }, [project, main, docId, compileNow]);
+
+  // While a terminal is open, other programs may edit the files: check every 2 seconds and on focus.
+  useEffect(() => {
+    if (terminal === 'closed' || !project) return;
+    const id = window.setInterval(syncFromDisk, 2000);
+    window.addEventListener('focus', syncFromDisk);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', syncFromDisk);
+    };
+  }, [terminal, project, syncFromDisk]);
+
+  useEffect(() => {
+    api.claudeCode().then((r) => setClaudeInstalled(r.installed)).catch(() => setClaudeInstalled(false));
+  }, []);
+
+  /** Opens Claude Code in the terminal with the compile problems as its first message. */
+  const sendToClaude = async () => {
+    if (!project || !main || !result) return;
+    try {
+      await saveAll(); // Claude Code reads the files from disk
+    } catch (e) {
+      setMessage(`Couldn't save before starting Claude Code: ${(e as Error).message}`);
+      return;
+    }
+    const diagnostics = [
+      ...result.diagnostics.filter((d) => d.severity === 'error'),
+      ...result.diagnostics.filter((d) => d.severity === 'warning'),
+    ];
+    setClaudeRequest({ id: Date.now(), main, diagnostics });
+    setTerminal('open');
+  };
 
   // --- AI -------------------------------------------------------------------
 
@@ -887,7 +991,14 @@ export function App() {
                 onShowComments={() => toggleComments(false)}
               />
             </div>
-            <LogPanel result={result} compiling={compiling} onJump={jumpTo} onAiFix={aiFix} />
+            <LogPanel
+              result={result}
+              compiling={compiling}
+              onJump={jumpTo}
+              onAiFix={aiFix}
+              claudeCode={claudeInstalled}
+              onClaudeCode={sendToClaude}
+            />
           </section>
           <div className="divider" onMouseDown={startDrag} />
           <section className="pdf-pane">
@@ -900,6 +1011,7 @@ export function App() {
           project={project}
           folder={current?.path}
           visible={terminal === 'open'}
+          claude={claudeRequest}
           onHide={() => setTerminal('hidden')}
           onClose={() => setTerminal('closed')}
         />

@@ -224,6 +224,8 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .ai-status.on { color: var(--ok); border-color: #b7e0c2; }
 .ai-status.off { color: var(--muted); }
 .ai-fix { font-size: 12px; padding: 2px 10px; margin-right: 8px; border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.ai-fix.claude-code { border-color: #c96442; color: #a8502f; background: #fbeee8; }
+.ai-fix.claude-code:disabled { opacity: 0.5; }
 .diff { white-space: pre-wrap; word-break: break-word; font-family: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 12.5px;
   line-height: 1.6; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; margin: 8px 0;
   max-height: 46vh; overflow: auto; }

@@ -70,6 +70,8 @@ interface FileEntry {
   path: string;
   type: 'text' | 'binary';
   size: number;
+  /** Last modified (ms), so the interface notices files changed outside the editor */
+  mtime: number;
 }
 
 /** Keep the interface from freezing if a very broad folder (e.g. all of Documents) is opened by mistake. */
@@ -92,6 +94,7 @@ async function listFiles(dir: string, base = dir, budget = { left: MAX_FILES }):
         path: relative(base, full).split(sep).join('/'),
         type: TEXT_EXT.has(extname(e.name).toLowerCase()) ? 'text' : 'binary',
         size: s.size,
+        mtime: Math.round(s.mtimeMs),
       });
     }
   }
