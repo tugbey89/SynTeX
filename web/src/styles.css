@@ -413,3 +413,18 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .peer-here:hover:not(:disabled) { filter: brightness(1.1); color: #fff; }
 .pane-title .pane-file { min-width: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
 .pane-title .peer-here { flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* --- Coding agent in the terminal: run button and its ▾ menu --- */
+.agent-split { display: inline-flex; min-width: 0; flex-shrink: 1; margin-right: 8px; }
+/* A long "agent · model · effort" label gives way before the compile summary does */
+.log-header .agent-split .ai-fix { margin-right: 0; border-radius: 6px 0 0 6px; min-width: 0; max-width: 260px; flex-shrink: 1;
+  overflow: hidden; text-overflow: ellipsis; }
+.log-header > span:nth-child(2) { flex-shrink: 0; max-width: 40%; }
+.log-header .agent-split .ai-fix.agent-more { border-left: none; border-radius: 0 6px 6px 0; padding: 2px 6px; flex-shrink: 0; max-width: none; }
+.agent-menu { position: fixed; z-index: 50; width: 300px; display: flex; flex-direction: column; gap: 8px; padding: 12px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14); font-size: 13px; }
+.agent-menu label { display: flex; flex-direction: column; gap: 3px; font-weight: 500; }
+.agent-menu select, .agent-menu input { font: inherit; font-weight: 400; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel); color: var(--text); }
+.agent-menu input:focus, .agent-menu select:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+.agent-menu p { margin: 0; font-size: 12px; line-height: 1.45; }

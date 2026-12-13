@@ -243,6 +243,27 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+/** A coding agent that runs in the terminal (Claude Code, Antigravity, …) */
+export interface AgentModel {
+  id: string;
+  label: string;
+}
+export interface AgentInfo {
+  id: string;
+  name: string;
+  /** For the per-problem button */
+  short: string;
+  /** Where to get it */
+  site: string;
+  installed: boolean;
+  /** Effort levels it takes; empty when it has no such setting */
+  efforts: string[];
+  /** Suggested models */
+  models: AgentModel[];
+  /** It can list its own models (fetched with agentModels) */
+  listsModels: boolean;
+}
+
 export const api = {
   /** force: check again now instead of using the last answer (at most 10 minutes old) */
   updateStatus: (force = false) => req<UpdateStatus>(`/api/update${force ? '?force=1' : ''}`),
@@ -299,7 +320,8 @@ export const api = {
     req<ConvertPreview>(`${p(project)}/convert/preview`, json('POST', { main, journal, options })),
   convert: (project: string, main: string, journal: string, options: ConvertOptions, overwrite: boolean) =>
     req<{ project: string }>(`${p(project)}/convert`, json('POST', { main, journal, options, overwrite })),
-  claudeCode: () => req<{ installed: boolean }>('/api/claude-code'),
+  agents: () => req<{ agents: AgentInfo[] }>('/api/agents').then((r) => r.agents),
+  agentModels: (id: string) => req<{ models: AgentModel[] }>(`/api/agents/${encodeURIComponent(id)}/models`).then((r) => r.models),
   files: (project: string) => req<{ files: FileEntry[]; main: string | null }>(`${p(project)}/files`),
   read: (project: string, path: string) =>
     req<{ content: string }>(`${p(project)}/file?path=${encodeURIComponent(path)}`).then((r) => r.content),

@@ -4,6 +4,7 @@ import { merge3 } from '../../shared/merge.ts';
 import {
   ChangedOnDisk,
   api,
+  type AgentInfo,
   type AiProvider,
   type AiSource,
   type CompileResult,
@@ -23,7 +24,8 @@ import { DoiDialog } from './components/DoiDialog';
 import { HistoryDialog } from './components/HistoryDialog';
 import { desktop } from './desktop';
 import { pickFromDrive, picksInBrowser } from './lib/picker';
-import { TerminalPanel, isTerminalShortcut, type ClaudeRequest } from './components/TerminalPanel';
+import { TerminalPanel, isTerminalShortcut, type AgentRequest } from './components/TerminalPanel';
+import { currentAgent, loadAgentSettings, saveAgentSettings, type AgentSettings } from './components/AgentMenu';
 import { Editor, applyLineEditsToText, type EditorHandle, type TextSelection } from './components/Editor';
 import { FilePreview } from './components/FilePreview';
 import { FileTree } from './components/FileTree';
@@ -103,8 +105,13 @@ export function App() {
   /** closed: no shell; hidden: the shell keeps running behind the scenes */
   const [terminal, setTerminal] = useState<'closed' | 'open' | 'hidden'>('closed');
   const toggleTerminal = useCallback(() => setTerminal((t) => (t === 'open' ? 'hidden' : 'open')), []);
-  const [claudeRequest, setClaudeRequest] = useState<ClaudeRequest | null>(null);
-  const [claudeInstalled, setClaudeInstalled] = useState<boolean | null>(null);
+  const [agentRequest, setAgentRequest] = useState<AgentRequest | null>(null);
+  const [agents, setAgents] = useState<AgentInfo[] | null>(null);
+  const [agentSettings, setAgentSettings] = useState<AgentSettings>(loadAgentSettings);
+  const changeAgentSettings = useCallback((s: AgentSettings) => {
+    setAgentSettings(s);
+    saveAgentSettings(s);
+  }, []);
   const [hideComments, setHideComments] = useState(() => localStorage.getItem('syntex.hideComments') === '1');
   const [aiSource, setAiSource] = useState<Record<AiProvider, AiSource> | null | undefined>(undefined);
   const aiConnected = !!aiSource && Object.values(aiSource).some(Boolean);
@@ -704,7 +711,7 @@ export function App() {
     return () => window.removeEventListener('beforeunload', warn);
   }, []);
 
-  // --- Changes made outside the editor (terminal, Claude Code) ---------------
+  // --- Changes made outside the editor (terminal, coding agents) -------------
 
   /** Files changed on disk since the last check, waiting to be compiled once the changes settle */
   const changedOutside = useRef(false);
@@ -945,22 +952,30 @@ export function App() {
   useEffect(() => () => choosing.current?.abort(), [project]);
 
   useEffect(() => {
-    api.claudeCode().then((r) => setClaudeInstalled(r.installed)).catch(() => setClaudeInstalled(false));
+    api.agents().then(setAgents).catch(() => setAgents([]));
   }, []);
 
-  /** Opens Claude Code in the terminal with the compile problems (or only one) as its first message. */
-  const sendToClaude = async (only?: Diagnostic) => {
-    if (!project || !main || !result) return;
+  /** Opens the chosen coding agent in the terminal with the compile problems (or only one) as its first message. */
+  const sendToAgent = async (only?: Diagnostic) => {
+    const agent = currentAgent(agents, agentSettings);
+    if (!project || !main || !result || !agent?.installed) return;
     try {
-      await saveAll(); // Claude Code reads the files from disk
+      await saveAll(); // the agent reads the files from disk
     } catch (e) {
-      setMessage(`Couldn't save before starting Claude Code: ${(e as Error).message}`);
+      setMessage(`Couldn't save before starting ${agent.name}: ${(e as Error).message}`);
       return;
     }
     const diagnostics = only
       ? [only]
       : [...result.diagnostics.filter((d) => d.severity === 'error'), ...result.diagnostics.filter((d) => d.severity === 'warning')];
-    setClaudeRequest({ id: Date.now(), main, diagnostics });
+    setAgentRequest({
+      id: Date.now(),
+      agent: agent.id,
+      model: agentSettings.model[agent.id] || undefined,
+      effort: (agent.efforts.length && agentSettings.effort[agent.id]) || undefined,
+      main,
+      diagnostics,
+    });
     setTerminal('open');
   };
 
@@ -1399,8 +1414,10 @@ export function App() {
               compiling={compiling}
               onJump={jumpTo}
               onAiFix={aiFix}
-              claudeCode={claudeInstalled}
-              onClaudeCode={sendToClaude}
+              agents={agents}
+              agentSettings={agentSettings}
+              onAgentSettings={changeAgentSettings}
+              onAgent={sendToAgent}
             />
           </section>
           <div className="divider" onMouseDown={startDrag} />
@@ -1414,7 +1431,7 @@ export function App() {
           project={project}
           folder={current?.path}
           visible={terminal === 'open'}
-          claude={claudeRequest}
+          agent={agentRequest}
           onHide={() => setTerminal('hidden')}
           onClose={() => setTerminal('closed')}
         />

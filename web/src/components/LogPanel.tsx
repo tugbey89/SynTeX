@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import type { CompileResult, Diagnostic } from '../api';
+import type { AgentInfo, CompileResult, Diagnostic } from '../api';
+import { AgentMenu, agentLabel, currentAgent, type AgentSettings } from './AgentMenu';
 
 interface Props {
   result: CompileResult | null;
@@ -7,17 +8,22 @@ interface Props {
   onJump: (d: Diagnostic) => void;
   /** Without an argument: all errors and warnings; with one: only that error or warning */
   onAiFix?: (d?: Diagnostic) => void;
-  /** Claude Code installed (null: not known yet) */
-  claudeCode?: boolean | null;
-  /** Opens Claude Code in the terminal: without an argument with all problems, with one only that problem */
-  onClaudeCode?: (d?: Diagnostic) => void;
+  /** Coding agents for the terminal (null: not known yet) */
+  agents?: AgentInfo[] | null;
+  agentSettings?: AgentSettings;
+  onAgentSettings?: (s: AgentSettings) => void;
+  /** Opens the chosen agent in the terminal: without an argument with all problems, with one only that problem */
+  onAgent?: (d?: Diagnostic) => void;
 }
 
 const MIN_HEIGHT = 34; // header only
 const DEFAULT_HEIGHT = 170;
 
-export function LogPanel({ result, compiling, onJump, onAiFix, claudeCode, onClaudeCode }: Props) {
+export function LogPanel({ result, compiling, onJump, onAiFix, agents, agentSettings, onAgentSettings, onAgent }: Props) {
   const [showRaw, setShowRaw] = useState(false);
+  const [agentMenu, setAgentMenu] = useState<HTMLElement | null>(null);
+  const agent = agents && agentSettings ? currentAgent(agents, agentSettings) : null;
+  const canRunAgent = !!agent?.installed && !!onAgent;
   const [height, setHeight] = useState(() => Number(localStorage.getItem('syntex.logHeight')) || DEFAULT_HEIGHT);
   const lastOpen = useRef(height > MIN_HEIGHT ? height : DEFAULT_HEIGHT);
   const panel = useRef<HTMLDivElement>(null);
@@ -88,19 +94,34 @@ export function LogPanel({ result, compiling, onJump, onAiFix, claudeCode, onCla
             ✨ Fix all <span className="via">· API key</span>
           </button>
         )}
-        {!compiling && errors.length + warnings.length > 0 && onClaudeCode && claudeCode !== null && (
-          <button
-            className="ai-fix claude-code"
-            onClick={() => onClaudeCode()}
-            disabled={!claudeCode}
-            title={
-              claudeCode
-                ? 'Open Claude Code in the terminal with these problems; it edits the files itself (uses your Claude subscription, no API key)'
-                : 'Claude Code isn\'t installed (claude.com/claude-code); install it to fix problems with your Claude subscription'
-            }
-          >
-            &gt;_ Claude Code
-          </button>
+        {!compiling && errors.length + warnings.length > 0 && onAgent && agent && agentSettings && (
+          <span className="agent-split">
+            <button
+              className="ai-fix claude-code"
+              onClick={() => onAgent()}
+              disabled={!agent.installed}
+              title={
+                agent.installed
+                  ? `Open ${agent.name} in the terminal with these problems; it edits the files itself (uses your own subscription, no API key). ▾ chooses the agent, model and effort.`
+                  : `No coding agent is installed (${agent.name}: ${agent.site}); install one to fix problems with your own subscription`
+              }
+            >
+              &gt;_ {agentLabel(agent, agentSettings)}
+            </button>
+            <button
+              className="ai-fix claude-code agent-more"
+              onClick={(e) => {
+                const b = e.currentTarget;
+                setAgentMenu((m) => (m ? null : b));
+              }}
+              title="Choose the agent, model and effort"
+            >
+              ▾
+            </button>
+          </span>
+        )}
+        {agentMenu && agents && agentSettings && onAgentSettings && (
+          <AgentMenu agents={agents} settings={agentSettings} onChange={onAgentSettings} onClose={() => setAgentMenu(null)} anchor={agentMenu} />
         )}
         {result?.output && (
           <button className="link" onClick={() => setShowRaw((s) => !s)}>
@@ -142,16 +163,16 @@ export function LogPanel({ result, compiling, onJump, onAiFix, claudeCode, onCla
                     ✨ Fix <span className="via">· API</span>
                   </button>
                 )}
-                {onClaudeCode && claudeCode && !compiling && (
+                {canRunAgent && !compiling && (
                   <button
                     className="row-ai-fix row-claude"
-                    title={`Open Claude Code in the terminal with only this ${d.severity}; it edits the files itself (your Claude subscription, no API key)`}
+                    title={`Open ${agent!.name} in the terminal with only this ${d.severity}; it edits the files itself (your own subscription, no API key)`}
                     onClick={(e) => {
                       e.stopPropagation();
-                      onClaudeCode(d);
+                      onAgent!(d);
                     }}
                   >
-                    &gt;_ Claude
+                    &gt;_ {agent!.short}
                   </button>
                 )}
               </li>

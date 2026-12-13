@@ -1,17 +1,17 @@
 // Built-in terminal: a shell in a pseudo-terminal (node-pty), started in the project's folder
-// and connected to the interface over a WebSocket. It can also start Claude Code with the
-// compile problems as its first message.
+// and connected to the interface over a WebSocket. It can also start a coding agent (Claude Code,
+// Antigravity, … see agents.ts) with the compile problems as its first message.
 //
 // Security: the server listens on 127.0.0.1 and checks the Host header, but browsers let any
 // website open a WebSocket to 127.0.0.1. A shell must only be reachable from SynTeX's own page,
 // so the connection's Origin must be the same origin the request was sent to.
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import websocket from '@fastify/websocket';
-import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { platform } from 'node:os';
 import { dirname, join } from 'node:path';
+import { agentChoice, agentEnv, agentList, agentModels, agentShellArgs, findAgent } from './agents.ts';
 import type { Diagnostic } from './compiler.ts';
 import { findTectonic } from './compiler.ts';
 import { HttpError, projectDir } from './paths.ts';
@@ -52,17 +52,6 @@ export function defaultShell(env: NodeJS.ProcessEnv = process.env, os = platform
   return { file: env.SYNTEX_SHELL ?? env.SHELL ?? '/bin/bash', args: ['-l'] };
 }
 
-/**
- * Shell arguments that run Claude Code with the prompt in $SYNTEX_CLAUDE_PROMPT, then leave an
- * ordinary shell. The prompt goes through an environment variable, never through the command
- * line text, so nothing in it (quotes, $, backticks from an error message) runs as shell code.
- */
-export function claudeShellArgs(shell: { file: string; args: string[] }, os = platform()): string[] {
-  if (os === 'win32') return [...shell.args, '-NoExit', '-Command', '& claude $env:SYNTEX_CLAUDE_PROMPT'];
-  const self = `'${shell.file.replace(/'/g, `'\\''`)}'`;
-  return ['-l', '-c', `claude "$SYNTEX_CLAUDE_PROMPT"; exec ${self} -l`];
-}
-
 /** True when the page that opened the connection is served from the address it connects to. */
 export function isSameOrigin(origin: string | undefined, host: string | undefined): boolean {
   if (!origin || !host) return false;
@@ -74,22 +63,8 @@ export function isSameOrigin(origin: string | undefined, host: string | undefine
   }
 }
 
-let claudeFound: boolean | null = null;
-
-/** Whether the `claude` command is on the PATH of the user's login shell (checked once). */
-export function hasClaudeCode(): boolean {
-  if (claudeFound !== null) return claudeFound;
-  const shell = defaultShell();
-  const r =
-    platform() === 'win32'
-      ? spawnSync('where', ['claude'], { timeout: 5000, windowsHide: true })
-      : spawnSync(shell.file, ['-l', '-c', 'command -v claude'], { timeout: 5000 });
-  claudeFound = r.status === 0 && String(r.stdout).trim().length > 0;
-  return claudeFound;
-}
-
-/** The first message for Claude Code: the problems, the main file and how to compile. */
-export function claudePrompt(main: string, diagnostics: Diagnostic[], tectonic: string | null = findTectonic()): string {
+/** The agent's first message: the problems, the main file and how to compile. */
+export function agentPrompt(main: string, diagnostics: Diagnostic[], tectonic: string | null = findTectonic()): string {
   const list = diagnostics.slice(0, 60).map((d) => {
     const where = d.file ? `${d.file}${d.line != null ? `:${d.line}` : ''}` : '(no file)';
     const msg = d.message.length > 400 ? `${d.message.slice(0, 400)}…` : d.message;
@@ -97,7 +72,7 @@ export function claudePrompt(main: string, diagnostics: Diagnostic[], tectonic: 
   });
   if (diagnostics.length > 60) list.push(`- …and ${diagnostics.length - 60} more`);
   const compile = tectonic
-    ? `To check your changes, compile with: "${tectonic}" --outdir .syntex/claude-build --keep-logs ${main}\n  Use that output folder, not .syntex/build (SynTeX compiles there itself).`
+    ? `To check your changes, compile with: "${tectonic}" --outdir .syntex/agent-build --keep-logs ${main}\n  Use that output folder, not .syntex/build (SynTeX compiles there itself).`
     : 'Tectonic, the LaTeX engine SynTeX uses, was not found, so you cannot compile to check.';
   return `SynTeX, the LaTeX editor this project is open in, compiled it and reported the problems below. Please fix them in the source files with the smallest possible changes.
 
@@ -115,7 +90,7 @@ Guidelines:
 }
 
 type ClientMessage =
-  | { type: 'start'; cols?: number; rows?: number; claude?: { main?: string; diagnostics?: Diagnostic[] } }
+  | { type: 'start'; cols?: number; rows?: number; agent?: { id?: string; model?: string; effort?: string; main?: string; diagnostics?: Diagnostic[] } }
   | { type: 'input'; data: string }
   | { type: 'resize'; cols: number; rows: number };
 
@@ -134,7 +109,12 @@ const asDiagnostics = (list: unknown): Diagnostic[] =>
 export async function registerTerminal(app: FastifyInstance) {
   await app.register(websocket, { options: { maxPayload: 1024 * 1024 } });
 
-  app.get('/api/claude-code', async () => ({ installed: hasClaudeCode() }));
+  app.get('/api/agents', async () => ({ agents: agentList() }));
+  app.get<{ Params: { id: string } }>('/api/agents/:id/models', async (req, reply) => {
+    const agent = findAgent(req.params.id);
+    if (!agent) return reply.code(404).send({ error: 'Unknown agent' });
+    return { models: await agentModels(agent) };
+  });
 
   app.get<{ Params: { project: string } }>(
     '/api/projects/:project/terminal',
@@ -170,9 +150,10 @@ export async function registerTerminal(app: FastifyInstance) {
         const shell = defaultShell();
         const env: Record<string, string> = { ...(process.env as Record<string, string>), TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'SynTeX' };
         let args = shell.args;
-        if (msg.claude?.main) {
-          env.SYNTEX_CLAUDE_PROMPT = claudePrompt(msg.claude.main, asDiagnostics(msg.claude.diagnostics));
-          args = claudeShellArgs(shell);
+        const choice = msg.agent?.main ? agentChoice(msg.agent.id, msg.agent.model, msg.agent.effort) : null;
+        if (choice && msg.agent?.main) {
+          Object.assign(env, agentEnv(choice, agentPrompt(msg.agent.main, asDiagnostics(msg.agent.diagnostics))));
+          args = agentShellArgs(choice, shell);
         }
         try {
           term = pty.spawn(shell.file, args, {

@@ -23,6 +23,11 @@ to different journal formats in one click.
   edge to resize; hiding it (▾ or <kbd>Ctrl+`</kbd>) keeps the shell running, ✕ ends it. <kbd>Ctrl+C</kbd> copies when
   text is selected, <kbd>Ctrl+Shift+V</kbd> pastes, and <kbd>Ctrl+S</kbd> still saves and compiles. The shell runs on
   the local SynTeX server (node-pty) and only SynTeX's own page can connect to it.
+- **>_ Coding agent**: when a compile reports problems, the log panel's **>_** button (and one on each row) opens a
+  terminal agent with the problems as its first message; it edits the files itself with your own subscription, no API
+  key. **▾** next to it picks the agent (Claude Code `claude`, Antigravity `agy`, Gemini CLI `gemini` or Codex CLI
+  `codex`, whichever are installed), the model (Antigravity's list comes from `agy models`; any model name can be
+  typed) and the effort level; empty means the agent's own default. The choice is remembered per agent.
 
 **Projects and references (step 2)**
 - **☰ Projects** lists every project, most recently opened first (or by name or last change), with where it is, when
