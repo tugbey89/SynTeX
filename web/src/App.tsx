@@ -1,6 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { asciiFold, parseBib, type BibEntry } from '../../shared/bibtex.ts';
-import { api, type AiProvider, type AiSource, type CompileResult, type Diagnostic, type FileEntry, type FixEdit, type ProjectInfo } from './api';
+import { merge3 } from '../../shared/merge.ts';
+import {
+  ChangedOnDisk,
+  api,
+  type AiProvider,
+  type AiSource,
+  type CompileResult,
+  type Diagnostic,
+  type FileEntry,
+  type FixEdit,
+  type ProjectInfo,
+  type SyncStatus,
+} from './api';
+import { GoogleDialog } from './components/GoogleDialog';
 import { AiSettingsDialog, AssistDialog, FixDialog } from './components/AiDialogs';
 import { ConvertDialog } from './components/ConvertDialog';
 import { ConfirmDialog, PromptDialog } from './components/Dialog';
@@ -17,6 +30,20 @@ import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import { extractLabels, type CompletionData } from './lib/completions';
 
 const AUTO_COMPILE_DELAY = 1500;
+/** In a project synced with Google Drive, typing is saved after this pause. */
+const AUTO_SAVE_DELAY = 1500;
+
+/** SHA-1 of a text, hex: lets a save say which text it expects on disk. */
+async function sha1(text: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function ago(t: number | null | undefined): string {
+  if (!t) return '';
+  const s = Math.round((Date.now() - t) / 1000);
+  return s < 5 ? 'just now' : s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
+}
 const FIGURE_EXT = /\.(png|jpe?g|gif|svg|pdf|eps)$/i;
 
 /** Makes an uploaded file name safe for LaTeX: "Şekil 1.PNG" → "sekil-1.png". */
@@ -62,6 +89,11 @@ export function App() {
   const [hideComments, setHideComments] = useState(() => localStorage.getItem('syntex.hideComments') === '1');
   const [aiSource, setAiSource] = useState<Record<AiProvider, AiSource> | null | undefined>(undefined);
   const aiConnected = !!aiSource && Object.values(aiSource).some(Boolean);
+  /** Google Drive sync of the open project (null until known) */
+  const [sync, setSync] = useState<SyncStatus | null>(null);
+  const driveLinked = !!sync?.linked;
+  const driveLinkedRef = useRef(false);
+  driveLinkedRef.current = driveLinked;
 
   // Edited texts live here; not state, to avoid a re-render on every keystroke.
   const buffers = useRef(new Map<string, string>());
@@ -106,6 +138,7 @@ export function App() {
     try {
       const r = await api.compile(proj, mainFile);
       setResult(r);
+      if (r.syncWarning) setMessage(r.syncWarning);
       if (r.pdf) setPdfVersion((v) => v + 1);
     } catch (e) {
       setMessage((e as Error).message);
@@ -179,18 +212,47 @@ export function App() {
     };
   }, [project, openFile, compileNow, refreshFiles]);
 
-  /** Writes a file and remembers its text as what's on disk. */
+  /** Set below: reloads files changed on disk (merging them into unsaved edits in a Drive project). */
+  const syncFromDiskRef = useRef<() => Promise<void>>(async () => {});
+
+  /**
+   * Writes a file and remembers its text as what's on disk. In a project synced with Google Drive
+   * the save only overwrites the text the editor last saw; if sync wrote a newer one meanwhile,
+   * that's merged into the editor first and the merged text is saved.
+   */
   const writeFile = useCallback(async (proj: string, path: string, text: string) => {
-    await api.write(proj, path, text);
+    const known = onDisk.current.get(path);
+    if (driveLinkedRef.current && known !== undefined) {
+      try {
+        await api.write(proj, path, text, await sha1(known));
+      } catch (e) {
+        if (!(e instanceof ChangedOnDisk)) throw e;
+        await syncFromDiskRef.current();
+        text = buffers.current.get(path) ?? text;
+        await api.write(proj, path, text, await sha1(onDisk.current.get(path) ?? ''));
+      }
+    } else {
+      await api.write(proj, path, text);
+    }
     onDisk.current.set(path, text);
   }, []);
+
+  /** Saves run one after another, so two saves of a file never race. */
+  const saving = useRef<Promise<unknown>>(Promise.resolve());
 
   /** Saves all unsaved files; throws on error. */
   const saveAll = useCallback(async () => {
     if (!project) return;
-    const toSave = [...dirtyRef.current];
-    await Promise.all(toSave.map((p) => writeFile(project, p, buffers.current.get(p) ?? '')));
-    markClean(toSave);
+    const run = async () => {
+      const toSave = [...dirtyRef.current];
+      // Text typed while saving stays dirty: only files whose buffer is what was saved are marked clean.
+      const texts = new Map(toSave.map((p) => [p, buffers.current.get(p) ?? '']));
+      await Promise.all(toSave.map((p) => writeFile(project, p, texts.get(p)!)));
+      markClean(toSave.filter((p) => buffers.current.get(p) === onDisk.current.get(p)));
+    };
+    const next = saving.current.then(run, run);
+    saving.current = next.catch(() => {});
+    return next;
   }, [project, writeFile]);
 
   const saveAndCompile = useCallback(async () => {
@@ -233,6 +295,8 @@ export function App() {
     );
   }, [project, main, editorPath, docId, closeDialog, compileNow, writeFile]);
 
+  const saveTimer = useRef<number | undefined>(undefined);
+
   const onChange = useCallback(
     (text: string) => {
       if (!editorPath) return;
@@ -241,9 +305,15 @@ export function App() {
       if (autoCompile) {
         clearTimeout(autoTimer.current);
         autoTimer.current = window.setTimeout(saveAndCompile, AUTO_COMPILE_DELAY);
+      } else if (driveLinked) {
+        // Synced with Google Drive: save after a pause in typing, so co-authors get the change.
+        clearTimeout(saveTimer.current);
+        saveTimer.current = window.setTimeout(() => {
+          saveAll().catch((e) => setMessage(`Couldn't save: ${(e as Error).message}`));
+        }, AUTO_SAVE_DELAY);
       }
     },
-    [editorPath, autoCompile, saveAndCompile],
+    [editorPath, autoCompile, saveAndCompile, driveLinked, saveAll],
   );
 
   const getCompletionData = useCallback((): CompletionData => {
@@ -446,6 +516,7 @@ export function App() {
 
   /** Saves unsaved changes before switching projects so nothing is lost. */
   const switchProject = async (name: string) => {
+    clearTimeout(saveTimer.current);
     if (project && dirtyRef.current.size) {
       const toSave = [...dirtyRef.current];
       try {
@@ -627,19 +698,39 @@ export function App() {
     mtimes.current = new Map(r.files.map((f) => [f.path, f.mtime]));
     const reloaded: string[] = [];
     const conflicts: string[] = [];
+    const merged: string[] = [];
     for (const f of candidates) {
       const text = await api.read(project, f.path).catch(() => null);
-      if (text === null || text === onDisk.current.get(f.path)) continue; // our own save
+      const old = onDisk.current.get(f.path);
+      if (text === null || text === old) continue; // our own save
       onDisk.current.set(f.path, text);
       if (text === buffers.current.get(f.path)) continue;
+      bibCache.current.delete(f.path);
       if (dirtyRef.current.has(f.path)) {
-        conflicts.push(f.path);
+        if (!driveLinked || old === undefined) {
+          conflicts.push(f.path);
+          continue;
+        }
+        // A co-author's change arrived while this file has unsaved typing: merge both.
+        const mine = buffers.current.get(f.path) ?? '';
+        const m = merge3(old, mine, text);
+        if (m.conflicts) {
+          await api.saveVersion(project, f.path, text, 'conflict').catch(() => {});
+          merged.push(f.path);
+        }
+        buffers.current.set(f.path, m.text);
+        editor.current?.applyRemote(docId(f.path), m.text);
         continue;
       }
       buffers.current.set(f.path, text);
-      editor.current?.setText(docId(f.path), text);
-      bibCache.current.delete(f.path);
+      if (driveLinked) editor.current?.applyRemote(docId(f.path), text);
+      else editor.current?.setText(docId(f.path), text);
       reloaded.push(f.path);
+    }
+    if (merged.length) {
+      setMessage(
+        `${merged.join(', ')}: a co-author changed the same text you were editing. Your text was kept; theirs is saved in the file's History as "sync conflict".`,
+      );
     }
     if (reloaded.length) markClean(reloaded);
     if (listChanged) {
@@ -651,24 +742,72 @@ export function App() {
         `${conflicts.join(', ')} changed on disk, but you have unsaved changes to ${conflicts.length === 1 ? 'it' : 'them'} in the editor, so ${conflicts.length === 1 ? 'it was' : 'they were'} not reloaded. Saving keeps your version and overwrites the change on disk.`,
       );
     }
-    // Compile once the changes have settled (no new change at the next check)
-    if (reloaded.length) changedOutside.current = true;
+    // Compile once the changes have settled (no new change at the next check). In a Drive
+    // project co-authors' typing arrives all the time, so only with auto-compile on.
+    if (reloaded.length) changedOutside.current = !driveLinked || autoCompile;
     else if (changedOutside.current && main) {
       changedOutside.current = false;
       compileNow(project, main);
     }
-  }, [project, main, docId, compileNow]);
+  }, [project, main, docId, compileNow, driveLinked, autoCompile]);
+  syncFromDiskRef.current = syncFromDisk;
 
-  // While a terminal is open, other programs may edit the files: check every 2 seconds and on focus.
+  // While a terminal is open other programs may edit the files, and in a project synced with
+  // Google Drive co-authors' changes arrive: check regularly and on focus.
   useEffect(() => {
-    if (terminal === 'closed' || !project) return;
-    const id = window.setInterval(syncFromDisk, 2000);
+    if ((terminal === 'closed' && !driveLinked) || !project) return;
+    const id = window.setInterval(syncFromDisk, driveLinked ? 1500 : 2000);
     window.addEventListener('focus', syncFromDisk);
     return () => {
       window.clearInterval(id);
       window.removeEventListener('focus', syncFromDisk);
     };
-  }, [terminal, project, syncFromDisk]);
+  }, [terminal, project, syncFromDisk, driveLinked]);
+
+  // --- Google Drive sync ---------------------------------------------------------
+
+  /** Newest sync notice already shown */
+  const lastNotice = useRef<number | null>(null);
+
+  const refreshSync = useCallback(async () => {
+    if (!project) return;
+    const s = await api.syncStatus(project).catch(() => null);
+    if (!s) return;
+    setSync(s);
+    const notices = s.notices ?? [];
+    const newest = notices.at(-1)?.id ?? 0;
+    // Notices from before this project was opened aren't shown again.
+    if (lastNotice.current === null) lastNotice.current = newest;
+    const fresh = notices.filter((n) => n.id > lastNotice.current!);
+    if (fresh.length) {
+      lastNotice.current = newest;
+      setMessage(fresh.map((n) => n.text).join(' '));
+    }
+  }, [project]);
+
+  useEffect(() => {
+    setSync(null);
+    lastNotice.current = null;
+    if (!project) return;
+    refreshSync();
+    const id = window.setInterval(refreshSync, driveLinked ? 2000 : 15000);
+    return () => window.clearInterval(id);
+  }, [project, driveLinked, refreshSync]);
+
+  const openGoogle = () =>
+    setDialog(
+      <GoogleDialog
+        project={project}
+        sync={sync}
+        onClose={closeDialog}
+        onChanged={async (open) => {
+          if (open) {
+            setProjects(await api.projects());
+            await switchProject(open);
+          } else await refreshSync();
+        }}
+      />,
+    );
 
   useEffect(() => {
     api.claudeCode().then((r) => setClaudeInstalled(r.installed)).catch(() => setClaudeInstalled(false));
@@ -906,6 +1045,29 @@ export function App() {
           &gt;_<span className="label"> Terminal</span>
         </button>
         <span className="spacer" />
+        <button
+          className={`drive-status ${driveLinked ? sync?.state ?? '' : 'off'}`}
+          onClick={openGoogle}
+          title={
+            driveLinked
+              ? sync?.error
+                ? `Google Drive: ${sync.error}`
+                : 'Synced with Google Drive: click for sharing and sync settings'
+              : 'Share this project with Google Drive, or open a shared one'
+          }
+        >
+          {!driveLinked
+            ? '☁ Drive'
+            : sync?.state === 'offline'
+              ? '☁ Offline'
+              : sync?.state === 'disconnected'
+                ? '☁ Not connected'
+                : sync?.state === 'error'
+                  ? '☁ Sync error'
+                  : dirty.size || sync?.pending
+                    ? '☁ Sending…'
+                    : `☁ Synced${sync?.lastSync ? ` · ${ago(sync.lastSync)}` : ''}`}
+        </button>
         <button
           className={`ai-status ${aiConnected ? 'on' : 'off'}`}
           onClick={openAiSettings}

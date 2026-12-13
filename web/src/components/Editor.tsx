@@ -1,7 +1,8 @@
 import { useEffect, useImperativeHandle, useRef, type Ref } from 'react';
 import { basicSetup } from 'codemirror';
-import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state';
+import { Compartment, EditorState, StateEffect, StateField, Transaction, type ChangeSpec } from '@codemirror/state';
 import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view';
+import { textEdits } from '../../../shared/merge.ts';
 import { indentWithTab } from '@codemirror/commands';
 import { StreamLanguage } from '@codemirror/language';
 import { stex } from '@codemirror/legacy-modes/mode/stex';
@@ -13,6 +14,12 @@ import { latexCompletionSource, type CompletionData } from '../lib/completions';
 export interface EditorHandle {
   /** Replaces a document's text from outside (undo history is kept). */
   setText(docId: string, text: string): void;
+  /**
+   * Applies text that changed elsewhere (Google Drive, another program) as small changes, so the
+   * cursor stays where it is. It isn't added to undo (Ctrl+Z undoes only your own typing) and
+   * doesn't call onChange.
+   */
+  applyRemote(docId: string, text: string): void;
   /** Inserts text at the cursor in the open document. */
   insert(text: string): void;
   /** Forgets a document's stored state (for deleted/renamed files). */
@@ -75,6 +82,12 @@ interface Props {
   /** Clicking a hidden-comment marker */
   onShowComments?: () => void;
 }
+
+/** CodeMirror changes for the edits that turn `from` into `to`. */
+function remoteChanges(from: string, to: string): ChangeSpec[] {
+  return textEdits(from, to).map((e) => ({ from: e.from, to: e.to, insert: e.insert }));
+}
+const remoteTx = [Transaction.addToHistory.of(false), Transaction.remote.of(true)];
 
 const texLanguage = StreamLanguage.define(stex);
 
@@ -141,6 +154,15 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
       }
       const saved = states.current.get(id);
       if (saved) states.current.set(id, saved.update({ changes: { from: 0, to: saved.doc.length, insert: text } }).state);
+    },
+    applyRemote(id, text) {
+      const v = view.current;
+      if (v && current.current === id) {
+        v.dispatch({ changes: remoteChanges(v.state.doc.toString(), text), annotations: remoteTx });
+        return;
+      }
+      const saved = states.current.get(id);
+      if (saved) states.current.set(id, saved.update({ changes: remoteChanges(saved.doc.toString(), text), annotations: remoteTx }).state);
     },
     insert(text) {
       const v = view.current;
@@ -284,7 +306,8 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
             flashField,
             theme,
             EditorView.updateListener.of((u) => {
-              if (u.docChanged) onChangeRef.current(u.state.doc.toString());
+              const remote = u.transactions.every((t) => t.annotation(Transaction.remote));
+              if (u.docChanged && !remote) onChangeRef.current(u.state.doc.toString());
             }),
           ],
         }),

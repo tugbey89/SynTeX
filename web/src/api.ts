@@ -27,7 +27,53 @@ export interface CompileResult {
   pdf: boolean;
   diagnostics: Diagnostic[];
   output: string;
+  /** Set when a project shared with Google Drive couldn't be synced before compiling */
+  syncWarning?: string;
 }
+
+export interface GoogleStatus {
+  /** SYNTEX_GOOGLE_CLIENT_ID is set */
+  configured: boolean;
+  /** An API key for the Google Picker is set */
+  pickerReady: boolean;
+  /** SynTeX asks for the whole Drive rather than only its own files */
+  fullDrive: boolean;
+  connected: boolean;
+  email: string | null;
+  name: string | null;
+}
+
+export interface Peer {
+  id: string;
+  name: string;
+  color: string;
+  file: string | null;
+  line: number | null;
+  updatedAt: number;
+}
+
+export interface SyncNotice {
+  id: number;
+  level: 'info' | 'warning';
+  text: string;
+  path?: string;
+}
+
+export interface SyncStatus {
+  linked: boolean;
+  folderUrl?: string;
+  state?: 'syncing' | 'synced' | 'offline' | 'error' | 'disconnected';
+  lastSync?: number | null;
+  pending?: number;
+  error?: string | null;
+  notices?: SyncNotice[];
+  presence?: Peer[];
+  needsAccess?: string[];
+  me?: string;
+}
+
+/** Thrown by write() when the file on disk isn't the text the editor last saw. */
+export class ChangedOnDisk extends Error {}
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -56,7 +102,7 @@ export interface Journal {
 
 export interface FileVersion {
   id: string;
-  kind: 'auto' | 'manual' | 'original' | 'restore';
+  kind: 'auto' | 'manual' | 'original' | 'restore' | 'conflict';
   time: number;
   size: number;
   lines: number;
@@ -218,12 +264,18 @@ export const api = {
   files: (project: string) => req<{ files: FileEntry[]; main: string | null }>(`${p(project)}/files`),
   read: (project: string, path: string) =>
     req<{ content: string }>(`${p(project)}/file?path=${encodeURIComponent(path)}`).then((r) => r.content),
-  write: (project: string, path: string, content: string) =>
-    req<{ ok: true }>(`${p(project)}/file?path=${encodeURIComponent(path)}`, {
+  /** With ifMatch (SHA-1 of the text expected on disk), fails with ChangedOnDisk if the file changed. */
+  write: async (project: string, path: string, content: string, ifMatch?: string) => {
+    const res = await fetch(`${p(project)}/file?path=${encodeURIComponent(path)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content }),
-    }),
+      body: JSON.stringify({ content, ...(ifMatch ? { ifMatch } : {}) }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 409 && body.changed) throw new ChangedOnDisk(body.error);
+    if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+    return body as { ok: true };
+  },
   compile: (project: string, main: string) =>
     req<CompileResult>(`${p(project)}/compile`, {
       method: 'POST',
@@ -234,8 +286,19 @@ export const api = {
     req<{ versions: FileVersion[] }>(`${p(project)}/history?path=${encodeURIComponent(path)}`).then((r) => r.versions),
   historyVersion: (project: string, path: string, id: string) =>
     req<{ content: string }>(`${p(project)}/history/version?${new URLSearchParams({ path, id })}`).then((r) => r.content),
-  saveVersion: (project: string, path: string, content: string, kind: 'manual' | 'restore') =>
+  saveVersion: (project: string, path: string, content: string, kind: 'manual' | 'restore' | 'conflict') =>
     req<{ id: string | null }>(`${p(project)}/history?path=${encodeURIComponent(path)}`, json('POST', { content, kind })),
+  googleStatus: () => req<GoogleStatus>('/api/google/status'),
+  googleConnect: () => req<{ url: string }>('/api/google/connect', json('POST', {})),
+  googleDisconnect: () => req<{ ok: true }>('/api/google/disconnect', json('POST', {})),
+  googlePicker: () => req<{ token: string; apiKey: string; appId: string }>('/api/google/picker'),
+  syncStatus: (project: string) => req<SyncStatus>(`${p(project)}/sync`),
+  syncNow: (project: string) => req<SyncStatus>(`${p(project)}/sync`, json('POST', {})),
+  setPresence: (project: string, file: string | null, line: number | null) =>
+    req<{ ok: true }>(`${p(project)}/presence`, json('POST', { file, line })),
+  shareToDrive: (project: string) => req<{ folderUrl: string }>(`${p(project)}/gdrive/share`, json('POST', {})),
+  unlinkDrive: (project: string) => req<{ ok: true }>(`${p(project)}/gdrive`, { method: 'DELETE' }),
+  joinFromDrive: (folder: string, target?: string) => req<{ name: string }>('/api/gdrive/join', json('POST', { folder, target })),
   pdfUrl: (project: string, main: string, version: number) =>
     `${p(project)}/pdf?main=${encodeURIComponent(main)}&v=${version}`,
 };

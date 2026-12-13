@@ -335,3 +335,14 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .terminal-host .xterm { height: 100%; }
 .topbar button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 .free-tier-note { color: var(--warn); }
+
+/* --- Google Drive sync --- */
+.drive-status { font-size: 12px; padding: 4px 10px; white-space: nowrap; }
+.drive-status.synced { color: var(--ok); border-color: #b7e0c2; }
+.drive-status.offline, .drive-status.disconnected { color: var(--warn); border-color: #e6c35c; }
+.drive-status.error { color: var(--fail); border-color: #f5b5b5; }
+.drive-status.off { color: var(--muted); }
+.history-kind.conflict { color: var(--fail); border-color: #f5b5b5; }
+.drive-dialog .key-row { align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.drive-dialog .key-row .grow { flex: 1; }
+.drive-dialog .warn-box p { margin: 4px 0; }

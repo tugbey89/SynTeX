@@ -1,0 +1,261 @@
+import { useEffect, useState } from 'react';
+import { api, type GoogleStatus, type SyncStatus } from '../api';
+import { desktop } from '../desktop';
+import { pickFromDrive } from '../lib/picker';
+import { Dialog, useAsyncAction } from './Dialog';
+
+interface Props {
+  project: string | null;
+  sync: SyncStatus | null;
+  /** Called after sharing, unlinking or joining, with the project to open (if any) */
+  onChanged: (openProject?: string) => void;
+  onClose: () => void;
+}
+
+/**
+ * Google Drive: connecting the account, sharing the open project, opening a shared project and
+ * stopping sync. SynTeX never invites anyone or changes sharing settings; the user shares the
+ * folder in Drive.
+ */
+export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }: Props) {
+  const [g, setG] = useState<GoogleStatus | null>(null);
+  const [sync, setSync] = useState<SyncStatus | null>(initialSync);
+  const [waiting, setWaiting] = useState(false);
+  const [shared, setShared] = useState<string | null>(null);
+  const [joinLink, setJoinLink] = useState('');
+  const [target, setTarget] = useState<string | null>(null);
+  const [confirmUnlink, setConfirmUnlink] = useState(false);
+  const act = useAsyncAction();
+
+  useEffect(() => {
+    api.googleStatus().then(setG).catch((e) => act.setError((e as Error).message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // While the sign-in page is open in the browser, check every 2 seconds whether it's done.
+  useEffect(() => {
+    if (!waiting) return;
+    const id = window.setInterval(async () => {
+      const s = await api.googleStatus().catch(() => null);
+      if (s?.connected) {
+        setG(s);
+        setWaiting(false);
+      }
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [waiting]);
+
+  const connect = () =>
+    act.run(async () => {
+      const { url } = await api.googleConnect();
+      // In the desktop app this opens the system browser (Google doesn't allow sign-in inside apps).
+      window.open(url, '_blank', 'noopener');
+      setWaiting(true);
+    });
+
+  const disconnect = () =>
+    act.run(async () => {
+      await api.googleDisconnect();
+      setG(await api.googleStatus());
+    });
+
+  const share = () =>
+    act.run(async () => {
+      if (!project) return;
+      const r = await api.shareToDrive(project);
+      setShared(r.folderUrl);
+      setSync(await api.syncStatus(project));
+      onChanged();
+    });
+
+  const doJoin = async (folder: string) => {
+    const { name } = await api.joinFromDrive(folder, target ?? undefined);
+    onChanged(name);
+    onClose();
+  };
+  const join = (folder: string) => act.run(() => doJoin(folder));
+
+  const pickAndJoin = () =>
+    act.run(async () => {
+      const [folder] = await pickFromDrive('folder');
+      if (folder) await doJoin(folder.id);
+    });
+
+  const grantAccess = () =>
+    act.run(async () => {
+      if (!project || !sync?.folderUrl) return;
+      const folderId = sync.folderUrl.split('/').pop()!;
+      const picked = await pickFromDrive('files', folderId);
+      if (picked.length) setSync(await api.syncNow(project));
+    });
+
+  const unlink = () =>
+    act.run(async () => {
+      if (!project) return;
+      await api.unlinkDrive(project);
+      setConfirmUnlink(false);
+      setShared(null);
+      setSync({ linked: false });
+      onChanged();
+    });
+
+  const chooseTarget = async () => {
+    if (!desktop) return;
+    const path = await desktop.pickFolder();
+    if (path) setTarget(path);
+  };
+
+  const linked = !!sync?.linked;
+  const url = shared ?? sync?.folderUrl ?? null;
+
+  return (
+    <Dialog title="Google Drive" onClose={onClose} wide footer={<button onClick={onClose}>Close</button>}>
+      <div className="drive-dialog">
+      {!g && !act.error && <p className="muted">Checking the Google connection…</p>}
+
+      {g && !g.configured && (
+        <div className="warn-box">
+          Google isn't set up in this copy of SynTeX. It needs a Google Cloud project with the Drive and Docs APIs, and the
+          variables <code>SYNTEX_GOOGLE_CLIENT_ID</code>, <code>SYNTEX_GOOGLE_CLIENT_SECRET</code> and{' '}
+          <code>SYNTEX_GOOGLE_API_KEY</code> set before starting SynTeX. The README explains the steps.
+        </div>
+      )}
+
+      {g?.configured && (
+        <section>
+          <h4 className="settings-h">Google account</h4>
+          {g.connected ? (
+            <div className="key-row">
+              <span className="grow">
+                Connected as <b>{g.name || g.email}</b> {g.name && g.email && <span className="muted">({g.email})</span>}
+              </span>
+              <button className="danger-text" disabled={act.busy} onClick={disconnect}>
+                Disconnect
+              </button>
+            </div>
+          ) : (
+            <>
+              <p className="hint">
+                Sign-in opens in your web browser. SynTeX can only see the files it creates and the ones you choose
+                {g.fullDrive ? ' — this copy is set up to ask for your whole Drive' : ''}. The connection stays on this computer.
+              </p>
+              <button className="primary" disabled={act.busy || waiting} onClick={connect}>
+                {waiting ? 'Waiting for Google sign-in in your browser…' : 'Connect Google account'}
+              </button>
+            </>
+          )}
+        </section>
+      )}
+
+      {g?.connected && project && (
+        <section>
+          <h4 className="settings-h">This project: {project}</h4>
+          {linked && url ? (
+            <>
+              <p>
+                Synced with Google Drive. Every text file is a Google Doc in{' '}
+                <a href={url} target="_blank" rel="noreferrer">
+                  the project's Drive folder
+                </a>
+                ; changes go both ways within a few seconds, and compiling fetches everyone's latest text first.
+              </p>
+              {shared && <ShareHelp url={url} />}
+              {!!sync?.needsAccess?.length && (
+                <div className="warn-box">
+                  SynTeX can't open {sync.needsAccess.length === 1 ? 'one file' : `${sync.needsAccess.length} files`} of this
+                  project yet: {sync.needsAccess.slice(0, 6).join(', ')}
+                  {sync.needsAccess.length > 6 ? '…' : ''}. Google only lets SynTeX open files you choose.{' '}
+                  <button className="link" disabled={act.busy || !g.pickerReady} onClick={grantAccess}>
+                    Choose them in Google Drive
+                  </button>
+                </div>
+              )}
+              <div className="key-row">
+                <button onClick={() => window.open(url, '_blank', 'noopener')}>Open in Drive</button>
+                <span className="grow" />
+                {confirmUnlink ? (
+                  <>
+                    <span className="muted">Stop syncing? The files stay on this computer and in Drive.</span>
+                    <button onClick={() => setConfirmUnlink(false)}>Cancel</button>
+                    <button className="danger" disabled={act.busy} onClick={unlink}>
+                      Stop syncing
+                    </button>
+                  </>
+                ) : (
+                  <button className="danger-text" onClick={() => setConfirmUnlink(true)}>
+                    Stop syncing…
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="hint">
+                Creates a <b>SynTeX – {project}</b> folder in your Drive and copies the project there: text files (.tex, .bib…)
+                become Google Docs, figures stay ordinary files. From then on SynTeX saves as you type and keeps both sides in
+                sync while the project is open. Each co-author uses SynTeX on their own computer and compiles there.
+              </p>
+              <button className="primary" disabled={act.busy} onClick={share}>
+                {act.busy ? 'Copying the project to Drive…' : 'Share with Google Drive'}
+              </button>
+            </>
+          )}
+        </section>
+      )}
+
+      {g?.connected && (
+        <section>
+          <h4 className="settings-h">Open a shared project</h4>
+          <p className="hint">
+            When someone shared a SynTeX project's Drive folder with you, choose it here; SynTeX downloads it and keeps it in sync.
+          </p>
+          {desktop && (
+            <div className="key-row">
+              <span className="grow muted">{target ? `Into: ${target}` : 'Into a new folder in the projects folder'}</span>
+              <button onClick={chooseTarget}>Choose an empty folder…</button>
+              {target && <button onClick={() => setTarget(null)}>Use the projects folder</button>}
+            </div>
+          )}
+          <div className="key-row">
+            <button className="primary" disabled={act.busy || !g.pickerReady} onClick={pickAndJoin} title={g.pickerReady ? '' : 'SYNTEX_GOOGLE_API_KEY is not set'}>
+              Choose from Google Drive…
+            </button>
+            <span className="muted">or</span>
+            <input className="grow" value={joinLink} placeholder="Paste the folder's Drive link" onChange={(e) => setJoinLink(e.target.value)} />
+            <button disabled={act.busy || !joinLink.trim()} onClick={() => join(joinLink.trim())}>
+              Open
+            </button>
+          </div>
+          {!g.fullDrive && (
+            <p className="hint">
+              A pasted link only works for folders SynTeX already has access to; for a folder someone else shared, use
+              "Choose from Google Drive".
+            </p>
+          )}
+        </section>
+      )}
+
+      {act.error && <p className="form-error">{act.error}</p>}
+      </div>
+    </Dialog>
+  );
+}
+
+function ShareHelp({ url }: { url: string }) {
+  return (
+    <div className="warn-box">
+      <p>
+        <b>Done.</b> To work together, share the folder with your co-authors in Drive (Share → add their e-mail, as Editor):{' '}
+        <a href={url} target="_blank" rel="noreferrer">
+          open the folder
+        </a>
+        . SynTeX doesn't invite anyone itself.
+      </p>
+      <p>
+        Tell co-authors who edit a Doc in the browser to turn off Docs' automatic substitutions first (<i>Tools → Preferences</i>:
+        smart quotes, automatic dashes and other substitutions); they turn <code>"</code>, <code>--</code> and <code>...</code>{' '}
+        into characters LaTeX doesn't expect. SynTeX warns when such characters arrive, but doesn't change them.
+      </p>
+    </div>
+  );
+}
