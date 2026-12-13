@@ -7,8 +7,18 @@ const banner = {
   js: "import { createRequire as __syntexRequire } from 'node:module'; const require = __syntexRequire(import.meta.url);",
 };
 
+// Google client settings are embedded at build time from the environment (never stored in the
+// repository); SYNTEX_GOOGLE_* variables set when the app runs still take precedence.
+const google = {
+  clientId: process.env.SYNTEX_GOOGLE_CLIENT_ID ?? '',
+  clientSecret: process.env.SYNTEX_GOOGLE_CLIENT_SECRET ?? '',
+  apiKey: process.env.SYNTEX_GOOGLE_API_KEY ?? '',
+  appId: process.env.SYNTEX_GOOGLE_APP_ID ?? '',
+};
+
 await build({
   entryPoints: { main: 'src/main.ts', server: '../server/src/index.ts' },
+  define: { __SYNTEX_GOOGLE_BUILTIN__: JSON.stringify(google) },
   outdir: 'dist',
   outExtension: { '.js': '.mjs' },
   bundle: true,
@@ -34,4 +44,4 @@ await build({
   external: ['electron'],
   logLevel: 'warning',
 });
-console.log('desktop/dist ready');
+console.log(`desktop/dist ready${google.clientId ? ' (with Google client settings)' : ''}`);
