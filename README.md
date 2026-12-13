@@ -140,6 +140,54 @@ to different journal formats in one click.
 - Positions come from the last compile; unsaved changes can shift lines, so compile with Ctrl+S first.
   Clicking a compile error also highlights its line.
 
+**Working together through Google Drive (step 6)**
+- **☁ Drive** (top bar) → **Share with Google Drive** copies the open project to a `SynTeX – <project>` folder in your
+  Drive: every text file (`.tex`, `.bib`, `.sty`, `.cls`, `.bst`, `.txt`, `.md`) becomes a Google Doc holding the plain
+  text, one paragraph per line; figures and other files stay ordinary Drive files; subfolders stay subfolders. You then
+  share the folder with co-authors in Drive itself (Share → their e-mail, as Editor); SynTeX never invites anyone or
+  changes sharing settings.
+- Co-authors choose **Open a shared project → Choose from Google Drive…** and pick that folder. SynTeX downloads it
+  (into a new project, or an empty folder chosen on the desktop) and keeps it in sync. Everyone uses SynTeX on their own
+  computer and compiles there.
+- While a shared project is open, SynTeX saves as you type (after a 1.5-second pause) and sends the change to the Doc as
+  a small edit; others' changes arrive within a few seconds and are applied in the editor without moving your cursor
+  (Ctrl+Z undoes only your own typing). **Save and compile** first sends your pending changes and fetches everyone's
+  latest text. The button shows the state: *Synced · 3 s ago*, *Sending…*, *Offline*.
+- Edits to the same file merge: Google merges edits made against the same revision, and if that isn't possible
+  (e.g. after a long time offline) SynTeX merges them three-way. Where two people changed the very same words, your
+  text is kept and the other version is saved in the file's **History** as a *sync conflict*; no version is lost
+  silently. Renames, new files and deletions travel both ways; deleting moves files to Drive's trash and locally to
+  `.syntex/trash`, never deleting permanently. The project's `.syntex/` folder is never sent to Drive.
+- **Who's where:** co-authors appear as coloured initials in the top bar (click to jump to their line), as a dot next to
+  the file they're in, and as a coloured mark with their name on their line in the editor. Records older than a minute
+  are hidden. This isn't live typing or live cursors: Google's API doesn't offer that outside its own editor.
+- Editing a Doc in the browser works too, but turn off Docs' automatic substitutions first (*Tools → Preferences*:
+  smart quotes, automatic dashes and other substitutions): they turn `"`, `--` and `...` into characters LaTeX doesn't
+  expect. SynTeX warns (with line numbers) when such characters arrive from Drive, but doesn't change them, as they may
+  be intended in Turkish or other text.
+- **Stop syncing…** in the same dialog unlinks the project; the files stay on your computer and in Drive.
+
+> **Setting up Google (once, by whoever builds or runs SynTeX):**
+> 1. In the [Google Cloud console](https://console.cloud.google.com), create a project and enable the **Google Drive
+>    API**, **Google Docs API** and **Google Picker API**.
+> 2. Configure the OAuth consent screen (External, or Internal for a Google Workspace organization) with the scopes
+>    `openid`, `email`, `profile` and `.../auth/drive.file`. `drive.file` lets SynTeX see only the files it created or
+>    that the user picked, and isn't a "restricted" scope, so no verification is needed. While the app is in
+>    *Testing*, add your co-authors as test users.
+> 3. Create an **OAuth client ID** of type **Desktop app**, and an **API key** (restrict it to the Picker API).
+> 4. Start SynTeX with `SYNTEX_GOOGLE_CLIENT_ID`, `SYNTEX_GOOGLE_CLIENT_SECRET` and `SYNTEX_GOOGLE_API_KEY` set (for
+>    `npm run desktop` / `dist:*`, set them when building: they're embedded in the desktop bundle, never in the
+>    repository). Google treats a desktop app's client secret as not secret, but keep it out of version control anyway.
+> 5. **☁ Drive → Connect Google account** opens Google's sign-in in your browser and comes back to SynTeX on
+>    `http://127.0.0.1:<port>/api/google/callback`. The connection (refresh token) is stored in
+>    `~/.config/syntex/google.json` (`%APPDATA%\SynTeX\google.json` on Windows), readable only by you; the interface
+>    never receives it. **Disconnect** revokes it with Google and deletes it.
+>
+> If co-authors can't open files in a folder they picked (Google's `drive.file` rules), SynTeX lists those files in the
+> Drive dialog with **Choose them in Google Drive**; as a last resort `SYNTEX_GOOGLE_SCOPE=drive` asks for the whole
+> Drive, a restricted scope (at most 100 test users, and sign-in again every 7 days unless the app is *Internal* to a
+> Workspace organization).
+
 ## Installation
 
 Requirements: Node.js 22+ and [Tectonic](https://tectonic-typesetting.github.io). Works on Linux and Windows.
@@ -264,9 +312,10 @@ desktop/  Electron shell: starts the server in its own process (src/main.ts), bu
           electron-builder settings (electron-builder.yml)
 server/   Fastify server: project/file operations, uploads, DOI lookup, compiling with Tectonic,
           journal conversion (src/convert: parser, journal profiles, requirement checks),
-          Claude API (src/ai: error fixes, writing assistant, content review), SyncTeX (src/synctex.ts)
+          Claude API (src/ai: error fixes, writing assistant, content review), SyncTeX (src/synctex.ts),
+          Google Drive sync (src/google: sign-in, Drive/Docs client, sync engine, fake Google for tests)
 web/      React interface: editor, PDF preview, compile log, file tree, dialogs
-shared/   Code shared by server and interface (BibTeX parser, word diff)
+shared/   Code shared by server and interface (BibTeX parser, word diff, line diff and three-way merge)
 projects/ Paper projects (build output in each project's .syntex/ folder)
 ```
 
