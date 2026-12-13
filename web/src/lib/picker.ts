@@ -1,7 +1,12 @@
 // Google Picker: Google's own file chooser, loaded from apis.google.com. With the drive.file scope
 // SynTeX can only open files it created or that the user picked here, so co-authors pick the
 // shared project's folder (and, if needed, its files) with it.
+//
+// In the desktop app the Picker can't run in SynTeX's window: it needs a Google sign-in there, and
+// Google sends sign-ins to the system browser. So the app opens SynTeX's pick page (PickPage) in
+// the system browser, where the user is signed in, and waits for the choice it reports.
 import { api } from '../api';
+import { desktop } from '../desktop';
 
 interface PickerDoc {
   id: string;
@@ -59,12 +64,40 @@ function loadPicker(): Promise<PickerNamespace> {
 
 const FOLDER = 'application/vnd.google-apps.folder';
 
+/** Whether choosing happens in the system browser rather than in this window. */
+export const picksInBrowser = !!desktop?.openInBrowser;
+
 /**
- * Opens the Picker. kind "folder": choose one folder (the shared project). kind "files": choose
- * files inside `parent` (several at once), to give SynTeX access to files it can't open yet.
- * Resolves with the picked items, or [] if cancelled.
+ * Lets the user choose from Drive. kind "folder": choose one folder (the shared project). kind
+ * "files": choose files inside `parent` (several at once), to give SynTeX access to files it can't
+ * open yet. Resolves with the picked items, or [] if cancelled (also when `signal` aborts).
  */
-export async function pickFromDrive(kind: 'folder' | 'files', parent?: string): Promise<PickerDoc[]> {
+export async function pickFromDrive(kind: 'folder' | 'files', parent?: string, signal?: AbortSignal): Promise<PickerDoc[]> {
+  return picksInBrowser ? pickInBrowser(kind, parent, signal) : showPicker(kind, parent);
+}
+
+async function pickInBrowser(kind: 'folder' | 'files', parent: string | undefined, signal?: AbortSignal): Promise<PickerDoc[]> {
+  const { id, url } = await api.googlePickStart(kind, parent);
+  if (!(await desktop!.openInBrowser!(url))) throw new Error('Couldn\'t open the browser');
+  while (!signal?.aborted) {
+    const docs = await api.googlePickResult(id);
+    if (docs) return docs;
+    await new Promise<void>((r) => {
+      const t = window.setTimeout(done, 1000);
+      function done() {
+        window.clearTimeout(t);
+        signal?.removeEventListener('abort', done);
+        r();
+      }
+      signal?.addEventListener('abort', done);
+    });
+  }
+  await api.googlePickCancel(id).catch(() => {});
+  return [];
+}
+
+/** Opens Google's Picker in this page. */
+export async function showPicker(kind: 'folder' | 'files', parent?: string): Promise<PickerDoc[]> {
   const [picker, cfg] = await Promise.all([loadPicker(), api.googlePicker()]);
   return new Promise((resolve) => {
     let view: DocsView;

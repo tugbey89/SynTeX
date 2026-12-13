@@ -329,6 +329,14 @@ export const api = {
   googleConnect: () => req<{ url: string }>('/api/google/connect', json('POST', {})),
   googleDisconnect: () => req<{ ok: true }>('/api/google/disconnect', json('POST', {})),
   googlePicker: () => req<{ token: string; apiKey: string; appId: string }>('/api/google/picker'),
+  googlePickStart: (kind: 'folder' | 'files', parent?: string) =>
+    req<{ id: string; url: string }>('/api/google/pick', json('POST', { kind, parent })),
+  googlePickRequest: (id: string) => req<{ kind: 'folder' | 'files'; parent?: string }>(`/api/google/pick/${encodeURIComponent(id)}`),
+  googlePickFinish: (id: string, docs: { id: string; name: string; mimeType: string }[]) =>
+    req<{ ok: true }>(`/api/google/pick/${encodeURIComponent(id)}`, json('POST', { docs })),
+  googlePickResult: (id: string) =>
+    req<{ docs: { id: string; name: string; mimeType: string }[] | null }>(`/api/google/pick/${encodeURIComponent(id)}/result`).then((r) => r.docs),
+  googlePickCancel: (id: string) => req<{ ok: true }>(`/api/google/pick/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   syncStatus: (project: string) => req<SyncStatus>(`${p(project)}/sync`),
   syncNow: (project: string) => req<SyncStatus>(`${p(project)}/sync`, json('POST', {})),
   setPresence: (project: string, file: string | null, line: number | null) =>

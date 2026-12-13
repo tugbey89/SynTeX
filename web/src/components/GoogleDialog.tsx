@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, type GoogleStatus, type SyncStatus } from '../api';
 import { desktop } from '../desktop';
-import { pickFromDrive } from '../lib/picker';
+import { pickFromDrive, picksInBrowser } from '../lib/picker';
 import { Dialog, useAsyncAction } from './Dialog';
 
 interface Props {
@@ -26,7 +26,26 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
   const [target, setTarget] = useState<string | null>(null);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const [editClient, setEditClient] = useState(false);
+  /** Desktop app: waiting for the choice in the system browser */
+  const [picking, setPicking] = useState<'folder' | 'files' | null>(null);
+  const pickAbort = useRef<AbortController | null>(null);
   const act = useAsyncAction();
+
+  // Stop waiting for the browser when the dialog closes.
+  useEffect(() => () => pickAbort.current?.abort(), []);
+
+  const pick = async (kind: 'folder' | 'files', parent?: string) => {
+    pickAbort.current?.abort();
+    const ctl = new AbortController();
+    pickAbort.current = ctl;
+    if (picksInBrowser) setPicking(kind);
+    try {
+      return await pickFromDrive(kind, parent, ctl.signal);
+    } finally {
+      if (pickAbort.current === ctl) pickAbort.current = null;
+      setPicking(null);
+    }
+  };
 
   useEffect(() => {
     api.googleStatus().then(setG).catch((e) => act.setError((e as Error).message));
@@ -78,7 +97,7 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
 
   const pickAndJoin = () =>
     act.run(async () => {
-      const [folder] = await pickFromDrive('folder');
+      const [folder] = await pick('folder');
       if (folder) await doJoin(folder.id);
     });
 
@@ -86,7 +105,7 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
     act.run(async () => {
       if (!project || !sync?.folderUrl) return;
       const folderId = sync.folderUrl.split('/').pop()!;
-      const picked = await pickFromDrive('files', folderId);
+      const picked = await pick('files', folderId);
       if (picked.length) setSync(await api.syncNow(project));
     });
 
@@ -251,6 +270,14 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
         </section>
       )}
 
+      {picking && (
+        <div className="picking">
+          <span className="grow muted">
+            {picking === 'folder' ? 'Choose the shared folder' : 'Choose the files'} in the browser tab SynTeX opened, then come back here.
+          </span>
+          <button onClick={() => pickAbort.current?.abort()}>Cancel</button>
+        </div>
+      )}
       {act.error && <p className="form-error">{act.error}</p>}
       {g?.configured && !editClient && g.clientSource !== 'env' && (
         <p className="hint client-link">

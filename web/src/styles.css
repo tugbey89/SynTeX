@@ -356,6 +356,11 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 /* "· API key" on the AI fix buttons: they use the provider's API key, unlike Claude Code */
 .ai-fix .via, .row-ai-fix .via { opacity: 0.75; font-size: 0.9em; }
 .drive-dialog .client-link { margin-top: 14px; }
+/* Choosing from Drive in the system browser (desktop app) */
+.drive-dialog .picking { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.pick-page { max-width: 480px; margin: 0 auto; padding: 18vh 20px 0; text-align: center; display: grid; gap: 12px; justify-items: center; }
+.pick-page h2 { margin: 0; font-size: 18px; }
+.pick-page p { margin: 0; }
 /* Check for updates */
 .dialog-footer .grow { flex: 1; }
 .update-dialog p { margin: 0 0 10px; }

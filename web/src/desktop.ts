@@ -6,6 +6,7 @@ export interface SyntexDesktop {
   onCheckUpdates?(cb: () => void): () => void;
   showFolder?(path: string): Promise<boolean>;
   restart?(): Promise<void>;
+  openInBrowser?(url: string): Promise<boolean>;
 }
 
 export const desktop: SyntexDesktop | null =

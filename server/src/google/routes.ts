@@ -4,6 +4,7 @@ import { HttpError, projectDir } from '../paths.ts';
 import { isSameOrigin } from '../terminal.ts';
 import { account, accessToken, disconnect, finishSignIn, startSignIn } from './auth.ts';
 import { driveScope, googleConfig, saveClientConfig } from './config.ts';
+import { cancelPick, finishPick, pickRequest, pickResult, startPick, type PickRequest } from './pick.ts';
 import { joinProject, readState, shareProject, syncStatus, unlinkDrive, engineFor } from './sync.ts';
 
 type P = { Params: { project: string } };
@@ -84,6 +85,22 @@ export function registerGoogle(app: FastifyInstance, readMain: (dir: string) => 
     if (!cfg) throw new HttpError(400, 'Google isn\'t set up');
     if (!cfg.apiKey) throw new HttpError(400, 'The Google Picker needs an API key: add it in the Google Drive dialog (see the README).');
     return { token: await accessToken(), apiKey: cfg.apiKey, appId: cfg.appId };
+  });
+
+  // Choosing from Drive in the system browser (desktop app): see pick.ts.
+  app.post<{ Body: PickRequest }>('/api/google/pick', async (req) => {
+    const id = startPick(req.body ?? { kind: 'folder' });
+    return { id, url: `http://${req.headers.host}/?pick=${id}` };
+  });
+  app.get<{ Params: { id: string } }>('/api/google/pick/:id', async (req) => pickRequest(req.params.id));
+  app.post<{ Params: { id: string }; Body: { docs?: unknown } }>('/api/google/pick/:id', async (req) => {
+    finishPick(req.params.id, req.body?.docs);
+    return { ok: true };
+  });
+  app.get<{ Params: { id: string } }>('/api/google/pick/:id/result', async (req) => ({ docs: pickResult(req.params.id) }));
+  app.delete<{ Params: { id: string } }>('/api/google/pick/:id', async (req) => {
+    cancelPick(req.params.id);
+    return { ok: true };
   });
 
   // --- Projects -----------------------------------------------------------------

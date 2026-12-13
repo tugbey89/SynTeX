@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld('syntexDesktop', {
   },
   /** Opens a folder in the file manager; false if it isn't a folder. */
   showFolder: (path: string): Promise<boolean> => ipcRenderer.invoke('syntex:show-folder', path),
+  /** Opens one of SynTeX's own pages in the system browser; false if refused. */
+  openInBrowser: (url: string): Promise<boolean> => ipcRenderer.invoke('syntex:open-in-browser', url),
   /** Restarts SynTeX (after an update). */
   restart: (): Promise<void> => ipcRenderer.invoke('syntex:restart'),
 });

@@ -254,6 +254,14 @@ ipcMain.handle('syntex:show-folder', (e, path: unknown) => {
 });
 
 // Restarts after an update was installed; only the SynTeX interface may ask.
+// Opens one of SynTeX's own pages in the system browser (choosing from Google Drive needs the
+// browser's Google sign-in).
+ipcMain.handle('syntex:open-in-browser', (e, url: unknown) => {
+  if (!isLocal(e.senderFrame?.url ?? '') || typeof url !== 'string' || !isLocal(url)) return false;
+  void shell.openExternal(url);
+  return true;
+});
+
 ipcMain.handle('syntex:restart', (e) => {
   if (!isLocal(e.senderFrame?.url ?? '')) return;
   app.relaunch();
