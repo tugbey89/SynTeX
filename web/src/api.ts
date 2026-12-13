@@ -48,7 +48,7 @@ export interface Journal {
   name: string;
   publisher: string;
   articleType: string;
-  options: ('tocImage' | 'removeHeadings' | 'journalLook')[];
+  options: (keyof ConvertOptions)[];
   sources: string[];
 }
 
@@ -65,6 +65,13 @@ export interface ConvertOptions {
   removeHeadings?: boolean;
   timesFont?: boolean;
   journalLook?: boolean;
+  columns?: 'one' | 'two';
+  citeStyle?: 'numbers' | 'super' | 'authoryear';
+  refOrder?: 'citation' | 'alphabetical';
+  fontSize?: 10 | 11 | 12;
+  lineSpacing?: 'single' | 'onehalf' | 'double';
+  lineNumbers?: boolean;
+  paper?: 'a4' | 'letter';
 }
 
 export type CheckLevel = 'error' | 'warning' | 'info' | 'ok';

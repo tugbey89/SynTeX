@@ -1,4 +1,4 @@
-import { LOOK_BEGIN, LOOK_END } from './look.ts';
+import { LAYOUT_BEGIN, LAYOUT_END, LOOK_BEGIN, LOOK_END } from './look.ts';
 import {
   findCommands,
   findEnvs,
@@ -70,12 +70,16 @@ export function parseDraft(source: string): Draft {
   const enc = /\\ifXeTeX[\s\S]*?\\fi\b/.exec(preamble);
   if (enc && /fontspec|fontenc|inputenc/.test(enc[0])) preambleSpans.push({ start: enc.index, end: enc.index + enc[0].length });
 
-  // The journal look's block (masthead, colours, heading styles) is regenerated too.
-  const lookStart = text.indexOf(LOOK_BEGIN);
-  const lookEnd = lookStart >= 0 && lookStart < bd ? text.indexOf(LOOK_END, lookStart) : -1;
-  const look = lookEnd >= 0 ? { start: lookStart, end: lookEnd + LOOK_END.length } : null;
-  if (look) preambleSpans.push(look);
-  const inLook = (c: { start: number; end: number }) => !!look && c.start >= look.start && c.end <= look.end;
+  // The journal look's block (masthead, colours, heading styles) and the draft's layout block
+  // are regenerated too.
+  const blocks: { start: number; end: number }[] = [];
+  for (const [begin, end] of [[LOOK_BEGIN, LOOK_END], [LAYOUT_BEGIN, LAYOUT_END]]) {
+    const start = text.indexOf(begin);
+    const stop = start >= 0 && start < bd ? text.indexOf(end, start) : -1;
+    if (stop >= 0) blocks.push({ start, end: stop + end.length });
+  }
+  preambleSpans.push(...blocks);
+  const inLook = (c: { start: number; end: number }) => blocks.some((b) => c.start >= b.start && c.end <= b.end);
 
   const packages: Package[] = [];
   for (const c of findCommands(preamble, ['usepackage', 'RequirePackage'])) {

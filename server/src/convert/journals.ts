@@ -1,6 +1,6 @@
 import type { BibEntry } from '../../../shared/bibtex.ts';
 import { findCommands, maskComments, tidy, wordStats, type WordStats } from './latex.ts';
-import { LOOK_DROP, apsLookBlock, columnFloats, elsevierLookBlock, renderArticleLook, type Look } from './look.ts';
+import { LAYOUT_BEGIN, LAYOUT_END, LOOK_DROP, apsLookBlock, columnFloats, elsevierLookBlock, renderArticleLook, type Look } from './look.ts';
 import type { Draft } from './parse.ts';
 
 export interface ConvertOptions {
@@ -12,7 +12,22 @@ export interface ConvertOptions {
   timesFont?: boolean;
   /** Preview layout styled after the published journal page (columns, fonts, masthead colours); implies timesFont */
   journalLook?: boolean;
+  // --- General draft layout (left out: the draft's earlier defaults) ---
+  /** One or two text columns; in two columns the title, abstract and keywords span both */
+  columns?: 'one' | 'two';
+  /** [1] numbers, superscript numbers, or (Author, year) */
+  citeStyle?: 'numbers' | 'super' | 'authoryear';
+  /** Numbered styles: references listed in order of first citation, or alphabetically */
+  refOrder?: 'citation' | 'alphabetical';
+  fontSize?: 10 | 11 | 12;
+  lineSpacing?: 'single' | 'onehalf' | 'double';
+  /** Line numbers in the margin (for review) */
+  lineNumbers?: boolean;
+  paper?: 'a4' | 'letter';
 }
+
+/** The general draft's layout options, as offered in the convert dialog */
+export const DRAFT_LAYOUT_OPTIONS = ['columns', 'citeStyle', 'refOrder', 'fontSize', 'lineSpacing', 'lineNumbers', 'paper'] as const satisfies (keyof ConvertOptions)[];
 
 export type CheckLevel = 'error' | 'warning' | 'info' | 'ok';
 export interface Check {
@@ -1094,6 +1109,38 @@ ${d.backMatter}
 
 // --- General draft (article + authblk) ---------------------------------------------
 
+/**
+ * Two columns: article's \maketitle already spans both columns; the abstract and keywords are
+ * stored and added below the title block, so they span both columns too.
+ */
+const TWO_COLUMN_FRONT = String.raw`% Title, abstract and keywords across both columns
+\providecommand{\keywords}[1]{}
+\renewcommand{\keywords}[1]{\gdef\SynKeywords{#1}}
+\let\SynKeywords\@empty
+\let\SynAbstract\@empty
+\RenewDocumentEnvironment{abstract}{+b}{\gdef\SynAbstract{#1}}{}
+\g@addto@macro\@maketitle{%
+  \ifx\SynAbstract\@empty\else
+    \begin{center}\begin{minipage}{0.9\textwidth}\small
+      \noindent\textbf{\abstractname.}\enspace\SynAbstract
+      \ifx\SynKeywords\@empty\else\par\smallskip\noindent\textbf{Keywords:}\enspace\SynKeywords\fi
+    \end{minipage}\end{center}
+  \fi
+  \vspace{1em}}`;
+
+const CITE_NATBIB: Record<NonNullable<ConvertOptions['citeStyle']>, string> = {
+  numbers: 'numbers,square,sort&compress',
+  super: 'super,sort&compress',
+  authoryear: 'authoryear,round',
+};
+
+/** Replaces or adds the paper size in geometry options. */
+function withPaper(geometryOptions: string, paper: ConvertOptions['paper']): string {
+  if (!paper) return geometryOptions;
+  const rest = geometryOptions.split(',').map((s) => s.trim()).filter((s) => s && !/^(a4|letter)paper$/.test(s));
+  return [`${paper}paper`, ...rest].join(',');
+}
+
 const draftArticle: JournalProfile = {
   id: 'draft',
   name: 'General draft',
@@ -1102,9 +1149,10 @@ const draftArticle: JournalProfile = {
   suffix: 'draft',
   reviewFocus: `General physics/nanoscience journal article draft. Assess clarity of the abstract and introduction, whether the novelty is stated, whether claims are supported by the results, reproducibility of methods, and consistency of terminology, notation and figure references.`,
   sources: [],
-  options: [],
+  options: [...DRAFT_LAYOUT_OPTIONS],
   render: (d, o) => {
     const notes: string[] = [];
+    const two = o.columns === 'two';
     const affIds = d.affiliations.map((_, i) => i + 1);
     const authors = d.authors
       .map((a) => {
@@ -1114,29 +1162,72 @@ const draftArticle: JournalProfile = {
       })
       .join('\n');
     const affs = d.affiliations.map((a, i) => `\\affil[${affIds[i]}]{${a}}`).join('\n');
-    const pk = d.packages.some((p) => p.name === 'natbib') ? [] : [{ name: 'natbib', options: 'numbers' }];
-    const geo = d.packages.some((p) => p.name === 'geometry') ? [] : [{ name: 'geometry', options: 'margin=2.5cm' }];
-    const draft = { ...d, packages: [...d.packages, ...pk, ...geo] };
-    const tex = `\\documentclass[11pt]{article}
 
-${preamble(draft, [], notes, o)}
+    // Packages the options decide replace the draft's own
+    const replaced = new Set<string>();
+    if (o.citeStyle) replaced.add('natbib').add('cite');
+    if (o.lineSpacing) replaced.add('setspace').add('doublespace');
+    if (o.lineNumbers !== undefined) replaced.add('lineno');
+    const own = d.packages.filter((p) => !replaced.has(p.name));
+    let extraPreamble = d.extraPreamble;
+    if (o.lineSpacing) extraPreamble = extraPreamble.replace(/\\(singlespacing|onehalfspacing|doublespacing)\b|\\setstretch\s*\{[^}]*\}/g, '');
+    if (o.lineNumbers !== undefined) extraPreamble = extraPreamble.replace(/\\(linenumbers|nolinenumbers)\b/g, '');
+    extraPreamble = tidy(extraPreamble);
+    const natbib = own.find((p) => p.name === 'natbib') ?? { name: 'natbib', options: o.citeStyle ? CITE_NATBIB[o.citeStyle] : 'numbers' };
+    const userGeo = own.find((p) => p.name === 'geometry');
+    const geometry = { name: 'geometry', options: withPaper(userGeo?.options ?? (two ? 'margin=2cm' : 'margin=2.5cm'), o.paper) };
+    const packages = [
+      ...own.filter((p) => p.name !== 'natbib' && p.name !== 'geometry'),
+      natbib,
+      geometry,
+    ];
+    // Keep the draft's own package order where it had them
+    packages.sort((a, b) => {
+      const ia = d.packages.findIndex((p) => p.name === a.name);
+      const ib = d.packages.findIndex((p) => p.name === b.name);
+      return (ia < 0 ? 1e9 : ia) - (ib < 0 ? 1e9 : ib);
+    });
+
+    const layout: string[] = [];
+    if (o.lineSpacing === 'onehalf') layout.push('\\usepackage{setspace}', '\\onehalfspacing');
+    if (o.lineSpacing === 'double') layout.push('\\usepackage{setspace}', '\\doublespacing');
+    if (o.lineNumbers) layout.push(two ? '\\usepackage[switch]{lineno}' : '\\usepackage{lineno}', '\\linenumbers');
+    if (two) layout.push(TWO_COLUMN_FRONT);
+    const layoutBlock = layout.length ? `${LAYOUT_BEGIN}\n\\makeatletter\n${layout.join('\n')}\n\\makeatother\n${LAYOUT_END}` : '';
+
+    const classOptions = [`${o.fontSize ?? 11}pt`, ...(two ? ['twocolumn'] : [])].join(',');
+    const numeric = !/authoryear/.test(natbib.options ?? '');
+    const bibStyle = numeric && o.refOrder === 'citation' ? 'unsrtnat' : 'plainnat';
+    const body = two ? columnFloats(d.body, notes) : d.body;
+
+    if (o.citeStyle === 'super') notes.push('Superscript citations: put \\cite after the punctuation (e.g. "…as shown,\\cite{key}") so the number sits right.');
+    if (o.citeStyle === 'authoryear') notes.push('Author–year citations: \\cite gives "Smith et al. (2020)"; use \\citep for "(Smith et al., 2020)".');
+    if (o.citeStyle && !d.bibFiles.length) notes.push('The draft has no .bib bibliography, so the citation style has no effect.');
+    if (two) notes.push('Two columns: the title, abstract and keywords span both columns. Use figure* or table* for floats that should be full width.');
+    if (o.lineNumbers) notes.push('Line numbers in the margin (lineno). Lines inside some display equations aren\'t numbered.');
+
+    const keywordsLine = d.keywords.length ? (two ? '' : `\n\\noindent\\textbf{Keywords:} ${d.keywords.join('; ')}\n`) : '';
+    const abstract = `\\begin{abstract}\n${d.abstract}\n\\end{abstract}`;
+    const front = two ? `${abstract}\n\n\\maketitle` : `\\maketitle\n\n${abstract}`;
+
+    const tex = `\\documentclass[${classOptions}]{article}
+
+${preamble({ ...d, packages, extraPreamble }, [], notes, o)}
 \\usepackage{authblk}
+${layoutBlock}
 
 \\title{${d.title}}
 ${authors}
 ${affs}
 \\date{}
+${two && d.keywords.length ? `\\keywords{${d.keywords.join('; ')}}` : ''}
 
 \\begin{document}
-\\maketitle
-
-\\begin{abstract}
-${d.abstract}
-\\end{abstract}
-${d.keywords.length ? `\n\\noindent\\textbf{Keywords:} ${d.keywords.join('; ')}\n` : ''}
-${d.body}
+${front}
+${keywordsLine}
+${body}
 ${d.acknowledgments ? `\n\\section*{Acknowledgments}\n${d.acknowledgments}\n` : ''}${d.supportingInfo ? `\n\\section*{Supporting Information}\n${d.supportingInfo}\n` : ''}
-${d.bibFiles.length ? `\\bibliographystyle{plainnat}\n${bibliography(d)}` : ''}
+${d.bibFiles.length ? `\\bibliographystyle{${bibStyle}}\n${bibliography(d)}` : ''}
 ${d.backMatter}
 \\end{document}
 `;

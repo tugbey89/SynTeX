@@ -266,3 +266,46 @@ test('Removed headings keep their level and come back when converting on', () =>
   const prb = JOURNALS.find((j) => j.id === 'prb')!.render(back, {}).tex;
   assert.match(prb, /\\section\{Intro\}[\s\S]*\\subsection\{Detail\}/);
 });
+
+test('General draft layout options', () => {
+  const d = parseDraft(
+    wrap(
+      String.raw`\usepackage{graphicx}\usepackage[numbers]{natbib}\usepackage[a4paper,margin=3cm]{geometry}\usepackage{setspace}\doublespacing
+\title{T}\author{A\thanks{\texttt{a@b.cd}}}`,
+      String.raw`\maketitle
+\begin{abstract}Abs.\end{abstract}
+\noindent\textbf{Keywords:} k1; k2
+\section{Intro} See \cite{x}.
+\begin{figure}\includegraphics[width=\textwidth]{f}\end{figure}
+\bibliographystyle{plainnat}
+\bibliography{refs}`,
+    ),
+  );
+  const draft = JOURNALS.find((j) => j.id === 'draft')!;
+  const o = { columns: 'two', citeStyle: 'super', refOrder: 'citation', fontSize: 10, lineSpacing: 'onehalf', lineNumbers: true, paper: 'letter' } as const;
+  const { tex } = draft.render(d, o);
+  assert.match(tex, /\\documentclass\[10pt,twocolumn\]\{article\}/);
+  assert.match(tex, /\\usepackage\[super,sort&compress\]\{natbib\}/);
+  assert.match(tex, /\\usepackage\[letterpaper,margin=3cm\]\{geometry\}/, 'paper replaced, margins kept');
+  assert.match(tex, /\\onehalfspacing/);
+  assert.doesNotMatch(tex, /\\doublespacing/, 'the option replaces the draft\'s own spacing');
+  assert.match(tex, /\\usepackage\[switch\]\{lineno\}\n\\linenumbers/);
+  assert.match(tex, /\\bibliographystyle\{unsrtnat\}/);
+  assert.match(tex, /width=\\columnwidth/);
+  assert.match(tex, /\\begin\{abstract\}[\s\S]*\\maketitle/, 'two columns: abstract stored before \\maketitle');
+
+  const back = parseDraft(tex);
+  assert.equal(back.abstract, 'Abs.');
+  assert.deepEqual(back.keywords, ['k1', 'k2']);
+  assert.equal(back.extraPreamble, '', 'the layout block is regenerated, not carried over');
+  assert.ok(!back.packages.some((p) => ['setspace', 'lineno'].includes(p.name)));
+  assert.equal(draft.render(back, o).tex, tex, 'converting again gives the same file');
+
+  // Back to one column, author–year
+  const one = draft.render(back, { columns: 'one', citeStyle: 'authoryear', refOrder: 'citation' }).tex;
+  assert.match(one, /\\documentclass\[11pt\]\{article\}/);
+  assert.match(one, /\\usepackage\[authoryear,round\]\{natbib\}/);
+  assert.match(one, /\\bibliographystyle\{plainnat\}/, 'author–year is always alphabetical');
+  assert.match(one, /\\maketitle\s*\\begin\{abstract\}[\s\S]*\\textbf\{Keywords:\} k1; k2/);
+  assert.doesNotMatch(one, /SynTeX\] layout/);
+});

@@ -23,6 +23,9 @@ export interface Look {
 
 export const LOOK_BEGIN = '% [SynTeX] journal look: begin';
 export const LOOK_END = '% [SynTeX] journal look: end';
+/** The general draft's layout options (line spacing, line numbers, two-column front matter) */
+export const LAYOUT_BEGIN = '% [SynTeX] layout: begin';
+export const LAYOUT_END = '% [SynTeX] layout: end';
 
 /** Colours sampled from published pages. */
 export const LOOK_COLORS = {

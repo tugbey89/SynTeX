@@ -30,6 +30,55 @@ const PUBLISHER_NAMES: Record<string, string> = {
   article: 'General',
 };
 
+type DraftLayout = Required<Pick<ConvertOptions, 'columns' | 'citeStyle' | 'refOrder' | 'fontSize' | 'lineSpacing' | 'lineNumbers' | 'paper'>>;
+
+const DEFAULT_LAYOUT: DraftLayout = {
+  columns: 'one',
+  citeStyle: 'numbers',
+  refOrder: 'citation',
+  fontSize: 11,
+  lineSpacing: 'single',
+  lineNumbers: false,
+  paper: 'a4',
+};
+
+function savedLayout(): DraftLayout {
+  try {
+    return { ...DEFAULT_LAYOUT, ...JSON.parse(localStorage.getItem('syntex.draftLayout') ?? '{}') };
+  } catch {
+    return DEFAULT_LAYOUT;
+  }
+}
+
+/** A labelled select for one layout option */
+function LayoutSelect<K extends keyof DraftLayout>(props: {
+  label: string;
+  name: K;
+  layout: DraftLayout;
+  choices: [DraftLayout[K], string][];
+  disabled?: boolean;
+  title?: string;
+  onChange: (name: K, value: DraftLayout[K]) => void;
+}) {
+  const { label, name, layout, choices, disabled, title, onChange } = props;
+  return (
+    <label className="field layout-field" title={title}>
+      <span>{label}</span>
+      <select
+        value={String(layout[name])}
+        disabled={disabled}
+        onChange={(e) => onChange(name, choices.find(([v]) => String(v) === e.target.value)![0])}
+      >
+        {choices.map(([v, text]) => (
+          <option key={String(v)} value={String(v)}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProject, onOpenAiSettings, onClose }: Props) {
   const [journals, setJournals] = useState<Journal[]>([]);
   const [journal, setJournal] = useState(() => localStorage.getItem('syntex.journal') ?? 'prb');
@@ -38,6 +87,13 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
     timesFont: localStorage.getItem('syntex.timesFont') === '1',
     journalLook: localStorage.getItem('syntex.journalLook') === '1',
   }));
+  const [layout, setLayout] = useState<DraftLayout>(savedLayout);
+  const setLayoutOption = <K extends keyof DraftLayout>(name: K, value: DraftLayout[K]) =>
+    setLayout((l) => {
+      const next = { ...l, [name]: value };
+      localStorage.setItem('syntex.draftLayout', JSON.stringify(next));
+      return next;
+    });
   const [preview, setPreview] = useState<ConvertPreview | null>(null);
   const [overwrite, setOverwrite] = useState(false);
   const [done, setDone] = useState<string | null>(null);
@@ -62,6 +118,7 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
     removeHeadings: current?.options.includes('removeHeadings') ? options.removeHeadings : undefined,
     timesFont: options.timesFont || undefined,
     journalLook: (current?.options.includes('journalLook') && options.journalLook) || undefined,
+    ...(current?.options.includes('columns') ? layout : {}),
   };
   const optKey = JSON.stringify(effectiveOptions);
 
@@ -153,6 +210,85 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
               />
               Remove section headings ({current.name} doesn't use subheadings; headings are kept as comments)
             </label>
+          )}
+
+          {current?.options.includes('columns') && (
+            <fieldset className="draft-layout">
+              <legend>Layout</legend>
+              <LayoutSelect
+                label="Columns"
+                name="columns"
+                layout={layout}
+                onChange={setLayoutOption}
+                choices={[
+                  ['one', 'One column'],
+                  ['two', 'Two columns'],
+                ]}
+              />
+              <LayoutSelect
+                label="Citations"
+                name="citeStyle"
+                layout={layout}
+                onChange={setLayoutOption}
+                choices={[
+                  ['numbers', 'Numbers in brackets [3]'],
+                  ['super', 'Superscript numbers ³'],
+                  ['authoryear', 'Author–year (Smith, 2020)'],
+                ]}
+              />
+              <LayoutSelect
+                label="Reference list"
+                name="refOrder"
+                layout={layout}
+                onChange={setLayoutOption}
+                disabled={layout.citeStyle === 'authoryear'}
+                title={layout.citeStyle === 'authoryear' ? 'Author–year references are always listed alphabetically' : undefined}
+                choices={[
+                  ['citation', 'In order of citation'],
+                  ['alphabetical', 'Alphabetical'],
+                ]}
+              />
+              <LayoutSelect
+                label="Font size"
+                name="fontSize"
+                layout={layout}
+                onChange={setLayoutOption}
+                choices={[
+                  [10, '10 pt'],
+                  [11, '11 pt'],
+                  [12, '12 pt'],
+                ]}
+              />
+              <LayoutSelect
+                label="Line spacing"
+                name="lineSpacing"
+                layout={layout}
+                onChange={setLayoutOption}
+                choices={[
+                  ['single', 'Single'],
+                  ['onehalf', '1.5'],
+                  ['double', 'Double (for review)'],
+                ]}
+              />
+              <LayoutSelect
+                label="Paper"
+                name="paper"
+                layout={layout}
+                onChange={setLayoutOption}
+                choices={[
+                  ['a4', 'A4'],
+                  ['letter', 'US Letter'],
+                ]}
+              />
+              <label className="check layout-check">
+                <input
+                  type="checkbox"
+                  checked={layout.lineNumbers}
+                  onChange={(e) => setLayoutOption('lineNumbers', e.target.checked)}
+                />
+                Line numbers in the margin (for review)
+              </label>
+            </fieldset>
           )}
 
           {current?.options.includes('journalLook') && (
