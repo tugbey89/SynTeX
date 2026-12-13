@@ -4,7 +4,8 @@ import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
-import { DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, setApiKey, setModels, type Provider } from './ai/client.ts';
+import { DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, normalizeApiKey, setApiKey, setModels, type Provider } from './ai/client.ts';
+import { checkApiKey } from './ai/llm.ts';
 import { fixCompileError, reviewForJournal, rewrite, type FixInput, type RewriteEvent, type RewriteInput } from './ai/features.ts';
 import { compile, findTectonic, tectonicVersion } from './compiler.ts';
 import { analyse, convertProject, getJournal, previewConversion } from './convert/index.ts';
@@ -342,7 +343,9 @@ app.put<{ Body: Record<string, string> }>('/api/ai/models', async (req) => {
 app.put<{ Body: { provider?: Provider; key?: string | null } }>('/api/ai/key', async (req) => {
   const provider = req.body?.provider ?? 'anthropic';
   if (!PROVIDERS.includes(provider)) throw new HttpError(400, `Unknown AI provider: ${provider}`);
-  await setApiKey(provider, req.body?.key ?? null);
+  const key = req.body?.key ? normalizeApiKey(provider, req.body.key) : null;
+  if (key && provider !== 'anthropic') await checkApiKey(provider, key);
+  await setApiKey(provider, key);
   return { providers: await credentialSources() };
 });
 

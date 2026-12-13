@@ -160,3 +160,38 @@ test('OpenAI and Gemini: request shape, streamed text, JSON answers and errors',
   await assert.rejects(generateJson('review', { system: 'S', user: 'U' }, Schema), /Gemini API not connected/);
   assert.equal(jsonSchema(Schema, 'gemini').$schema, undefined);
 });
+
+test('API keys: Gemini formats other than AIza…, copied whitespace, and a check with the provider', async (t) => {
+  const { normalizeApiKey } = await import('./client.ts');
+  const { checkApiKey, endpoints } = await import('./llm.ts');
+  assert.equal(normalizeApiKey('gemini', 'AQ.Ab8RN6Lx-abc_def.ghi123456789'), 'AQ.Ab8RN6Lx-abc_def.ghi123456789');
+  assert.equal(normalizeApiKey('gemini', '  AIzaSyabcdefghij\nklmnopqrstuvwxyz0123456 '), 'AIzaSyabcdefghijklmnopqrstuvwxyz0123456');
+  assert.throws(() => normalizeApiKey('gemini', 'short'), /Gemini API key/);
+  assert.throws(() => normalizeApiKey('anthropic', 'AIzaSyabcdefghijklmnopqrstuvwxyz0123456'), /sk-ant-/);
+
+  const { createServer } = await import('node:http');
+  const seen: { url?: string; key?: string }[] = [];
+  const server = createServer((req, res) => {
+    seen.push({ url: req.url, key: String(req.headers['x-goog-api-key'] ?? req.headers.authorization ?? '') });
+    const good = /good/.test(String(req.headers['x-goog-api-key'] ?? req.headers.authorization));
+    res.writeHead(good ? 200 : 400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(good ? { models: [] } : { error: { message: 'API key not valid. Please pass a valid API key.' } }));
+  });
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const saved = { ...endpoints };
+  t.after(() => Object.assign(endpoints, saved));
+  endpoints.gemini = `${base}/gemini`;
+  endpoints.openai = `${base}/openai`;
+
+  await checkApiKey('gemini', 'AQ.good-key-0123456789');
+  assert.deepEqual(seen[0], { url: '/gemini/models?pageSize=1', key: 'AQ.good-key-0123456789' });
+  await assert.rejects(checkApiKey('gemini', 'AQ.bad-key-0123456789'), /Gemini API didn't accept this key: API key not valid/);
+  await assert.rejects(checkApiKey('openai', 'sk-bad-0123456789012345678'), /didn't accept this key/);
+  assert.equal(seen[2].key, 'Bearer sk-bad-0123456789012345678');
+
+  // Offline: saved without the check
+  endpoints.gemini = 'http://127.0.0.1:1';
+  await checkApiKey('gemini', 'AQ.any-key-0123456789');
+});

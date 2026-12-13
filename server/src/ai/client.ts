@@ -185,17 +185,24 @@ export async function credentialSources(): Promise<Record<Provider, CredentialSo
 const KEY_FORMAT: Record<Provider, { re: RegExp; hint: string }> = {
   anthropic: { re: /^sk-ant-[A-Za-z0-9_-]{20,}$/, hint: 'an Anthropic API key (it should start with sk-ant-…)' },
   openai: { re: /^sk-(?!ant-)[A-Za-z0-9_-]{20,}$/, hint: 'an OpenAI API key (it should start with sk-…)' },
-  gemini: { re: /^[A-Za-z0-9_-]{30,}$/, hint: 'a Gemini API key (from Google AI Studio, usually starting with AIza…)' },
+  // Google has several key formats (AIza…, and newer ones with other characters): only the
+  // length and the absence of spaces are checked here; the key itself is checked with Google.
+  gemini: { re: /^[\x21-\x7e]{20,}$/, hint: 'a Gemini API key (from Google AI Studio)' },
 };
+
+/** The key without spaces or line breaks picked up when copying; throws if it can't be the provider's key. */
+export function normalizeApiKey(provider: Provider, key: string): string {
+  const k = key.replace(/\s+/g, '');
+  const f = KEY_FORMAT[provider];
+  if (!f.re.test(k)) throw new HttpError(400, `This doesn't look like ${f.hint}.`);
+  return k;
+}
 
 export async function setApiKey(provider: Provider, key: string | null) {
   if (!PROVIDERS.includes(provider)) throw new HttpError(400, `Unknown AI provider: ${provider}`);
   const s = await readSettings();
   if (key) {
-    const k = key.trim();
-    const f = KEY_FORMAT[provider];
-    if (!f.re.test(k)) throw new HttpError(400, `This doesn't look like ${f.hint}.`);
-    s[KEY_FIELD[provider]] = k;
+    s[KEY_FIELD[provider]] = normalizeApiKey(provider, key);
   } else delete s[KEY_FIELD[provider]];
   await writeSettings(s);
   if (provider === 'anthropic') cached = null;

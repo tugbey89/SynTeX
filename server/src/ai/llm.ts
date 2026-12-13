@@ -21,6 +21,30 @@ export const endpoints = {
   gemini: 'https://generativelanguage.googleapis.com/v1beta',
 };
 
+/**
+ * Asks the provider whether it accepts the key (listing models costs nothing). A refused key
+ * throws with the provider's message; when the provider can't be reached, the key isn't checked.
+ */
+export async function checkApiKey(provider: Exclude<Provider, 'anthropic'>, key: string): Promise<void> {
+  const url = provider === 'gemini' ? `${endpoints.gemini}/models?pageSize=1` : `${endpoints.openai}/models`;
+  const headers: Record<string, string> = provider === 'gemini' ? { 'x-goog-api-key': key } : { Authorization: `Bearer ${key}` };
+  let res: Response;
+  try {
+    res = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) });
+  } catch {
+    return;
+  }
+  if (res.ok || res.status === 429 || res.status >= 500) return; // busy or down: not the key's fault
+  let detail = '';
+  try {
+    const body = (await res.json()) as { error?: { message?: string } };
+    detail = (body.error?.message ?? '').trim().replace(/\.$/, '');
+  } catch {
+    /* no JSON body */
+  }
+  throw new HttpError(400, `${PROVIDER_NAMES[provider]} didn't accept this key${detail ? `: ${detail}` : ` (HTTP ${res.status})`}.`);
+}
+
 /** Asks the task's model for a JSON answer matching the schema. */
 export async function generateJson<S extends z.ZodType>(task: AiTask, prompt: Prompt, schema: S): Promise<z.infer<S>> {
   const params = await requestParams(task);

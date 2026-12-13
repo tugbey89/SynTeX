@@ -127,7 +127,7 @@ function ProviderKey({
           onKeyDown={(e) => e.key === 'Enter' && key.trim() && save(key)}
         />
         <button className="primary" disabled={busy || !key.trim()} onClick={() => save(key)}>
-          Save
+          {busy && key.trim() ? 'Checking…' : 'Save'}
         </button>
         {source === 'settings' && (
           <button className="danger-text" disabled={busy} onClick={() => save(null)}>
