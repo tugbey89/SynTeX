@@ -589,20 +589,27 @@ export function App() {
     setDialog(<AiSettingsDialog onChanged={setAiSource} onClose={closeDialog} />);
   }, [closeDialog]);
 
-  /** Without an argument fixes all errors; with a diagnostic, only that error or warning. */
+  /**
+   * Without an argument fixes all errors and warnings of one file (the first file with an
+   * error, else the first with a warning); with a diagnostic, only that error or warning.
+   */
   const aiFix = (only?: Diagnostic) => {
     if (!project || !result) return;
     const textFiles = new Set(files.filter((f) => f.type === 'text').map((f) => f.path));
     const errors = result.diagnostics.filter((d) => d.severity === 'error');
-    const picked = only ? [only] : errors;
-    const target = (only ? (only.file && textFiles.has(only.file) ? only.file : null) : errors.find((d) => d.file && textFiles.has(d.file))?.file) ?? main;
+    const all = [...errors, ...result.diagnostics.filter((d) => d.severity === 'warning')];
+    const target = (only ? (only.file && textFiles.has(only.file) ? only.file : null) : all.find((d) => d.file && textFiles.has(d.file))?.file) ?? main;
     if (!target) return;
     const content = buffers.current.get(target);
     if (content === undefined) return;
-    const diagnostics = only ? picked : errors.filter((d) => !d.file || d.file === target);
+    // Diagnostics without a file (e.g. BibTeX summaries) go along with the target file's own.
+    const forTarget = all.filter((d) => !d.file || d.file === target).slice(0, 40);
+    const diagnostics = only ? [only] : forTarget.length ? forTarget : all.slice(0, 40);
+    const otherFiles = only ? [] : [...new Set(all.map((d) => d.file).filter((f): f is string => !!f && f !== target && textFiles.has(f)))];
     setDialog(
       <FixDialog
-        request={{ path: target, content, diagnostics: diagnostics.length ? diagnostics : errors, log: result.output }}
+        request={{ path: target, content, diagnostics, log: result.output }}
+        otherFiles={otherFiles}
         onOpenSettings={openAiSettings}
         onClose={closeDialog}
         onApply={(path, edits) => applyFix(path, edits)}

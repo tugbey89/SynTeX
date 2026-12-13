@@ -1,16 +1,56 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { CompileResult, Diagnostic } from '../api';
 
 interface Props {
   result: CompileResult | null;
   compiling: boolean;
   onJump: (d: Diagnostic) => void;
-  /** Without an argument: all errors; with one: only that error or warning */
+  /** Without an argument: all errors and warnings; with one: only that error or warning */
   onAiFix?: (d?: Diagnostic) => void;
 }
 
+const MIN_HEIGHT = 34; // header only
+const DEFAULT_HEIGHT = 170;
+
 export function LogPanel({ result, compiling, onJump, onAiFix }: Props) {
   const [showRaw, setShowRaw] = useState(false);
+  const [height, setHeight] = useState(() => Number(localStorage.getItem('syntex.logHeight')) || DEFAULT_HEIGHT);
+  const lastOpen = useRef(height > MIN_HEIGHT ? height : DEFAULT_HEIGHT);
+  const panel = useRef<HTMLDivElement>(null);
+
+  const saveHeight = (h: number) => {
+    setHeight(h);
+    if (h > MIN_HEIGHT) lastOpen.current = h;
+    localStorage.setItem('syntex.logHeight', String(Math.round(h)));
+  };
+
+  /** Drag the top edge to resize; the editor keeps at least 80 px. */
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const pane = panel.current?.parentElement;
+    if (!pane) return;
+    const startY = e.clientY;
+    const startH = panel.current!.getBoundingClientRect().height;
+    const max = Math.max(MIN_HEIGHT, pane.getBoundingClientRect().height - 80);
+    let h = startH;
+    const move = (ev: MouseEvent) => {
+      h = Math.min(max, Math.max(MIN_HEIGHT, startH + startY - ev.clientY));
+      setHeight(h);
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      document.body.classList.remove('dragging-row');
+      saveHeight(h);
+    };
+    document.body.classList.add('dragging-row');
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
+
+  /** Double-click the edge: collapse to the header, or open again. */
+  const toggleCollapsed = () => saveHeight(height > MIN_HEIGHT ? MIN_HEIGHT : lastOpen.current);
+
   const errors = result?.diagnostics.filter((d) => d.severity === 'error') ?? [];
   const warnings = result?.diagnostics.filter((d) => d.severity === 'warning') ?? [];
 
@@ -24,14 +64,24 @@ export function LogPanel({ result, compiling, onJump, onAiFix }: Props) {
   }
 
   return (
-    <div className="log-panel">
+    <div className="log-panel" ref={panel} style={{ height }}>
+      <div
+        className="log-resizer"
+        onMouseDown={startResize}
+        onDoubleClick={toggleCollapsed}
+        title="Drag to resize; double-click to collapse or open"
+      />
       <div className="log-header">
         <span className={`dot ${compiling ? 'busy' : result ? (result.ok ? 'ok' : 'fail') : ''}`} />
-        <span>{summary}</span>
+        <span title={summary}>{summary}</span>
         <span className="spacer" />
-        {!compiling && errors.length > 0 && onAiFix && (
-          <button className="ai-fix" onClick={() => onAiFix()} title="Fix all errors with AI">
-            ✨ Fix errors with AI
+        {!compiling && errors.length + warnings.length > 0 && onAiFix && (
+          <button
+            className="ai-fix"
+            onClick={() => onAiFix()}
+            title="Fix all errors and warnings with AI, one file at a time (errors first)"
+          >
+            ✨ Fix all
           </button>
         )}
         {result?.output && (
@@ -39,6 +89,13 @@ export function LogPanel({ result, compiling, onJump, onAiFix }: Props) {
             {showRaw ? 'Show list' : 'Show raw output'}
           </button>
         )}
+        <button
+          className="link log-toggle"
+          onClick={toggleCollapsed}
+          title={height > MIN_HEIGHT ? 'Collapse the panel' : 'Open the panel'}
+        >
+          {height > MIN_HEIGHT ? '▾' : '▴'}
+        </button>
       </div>
       <div className="log-body">
         {showRaw ? (

@@ -18,7 +18,8 @@
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body.dragging { cursor: col-resize; user-select: none; }
-body.dragging iframe, body.dragging canvas { pointer-events: none; }
+body.dragging-row { cursor: row-resize; user-select: none; }
+body.dragging iframe, body.dragging canvas, body.dragging-row iframe, body.dragging-row canvas { pointer-events: none; }
 
 button {
   font: inherit;
@@ -105,8 +106,13 @@ select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid 
 .editor-pane, .pdf-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--panel); }
 .editor { flex: 1; min-height: 0; overflow: hidden; }
 
-.log-panel { height: 170px; border-top: 1px solid var(--border); display: flex; flex-direction: column; }
-.log-header { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 13px; border-bottom: 1px solid var(--border); }
+.log-panel { position: relative; flex: none; min-height: 34px; border-top: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
+.log-resizer { position: absolute; top: -3px; left: 0; right: 0; height: 6px; cursor: row-resize; z-index: 5; }
+.log-resizer:hover, body.dragging-row .log-resizer { background: var(--accent); }
+.log-toggle { font-size: 13px; padding: 0 4px; }
+.log-header button { white-space: nowrap; flex-shrink: 0; }
+.log-header > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-header { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 13px; border-bottom: 1px solid var(--border); }
 .log-body { flex: 1; overflow: auto; font-size: 13px; }
 .log-body ul { list-style: none; margin: 0; padding: 0; }
 .log-body li { display: flex; gap: 8px; align-items: baseline; padding: 4px 12px; cursor: pointer; border-bottom: 1px solid #f0f1f3; }

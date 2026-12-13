@@ -231,12 +231,14 @@ export interface FixRequest {
 
 interface FixProps {
   request: FixRequest;
+  /** Other files that also have problems (Fix all handles one file at a time) */
+  otherFiles?: string[];
   onApply: (path: string, edits: FixEdit[]) => boolean;
   onOpenSettings: () => void;
   onClose: () => void;
 }
 
-export function FixDialog({ request, onApply, onOpenSettings, onClose }: FixProps) {
+export function FixDialog({ request, otherFiles = [], onApply, onOpenSettings, onClose }: FixProps) {
   const [result, setResult] = useState<{ explanation: string; edits: FixEdit[] } | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
   const { busy, error, run } = useAsyncAction();
@@ -255,10 +257,14 @@ export function FixDialog({ request, onApply, onOpenSettings, onClose }: FixProp
 
   const problems = request.diagnostics;
   const onlyWarnings = problems.every((d) => d.severity === 'warning');
+  const many = problems.length > 1;
+  const title = many
+    ? `Fix ${problems.length} problems in ${request.path} with AI`
+    : onlyWarnings ? 'Fix warning with AI' : 'Fix compile error with AI';
 
   return (
     <Dialog
-      title={onlyWarnings ? 'Fix warning with AI' : 'Fix compile error with AI'}
+      title={title}
       onClose={onClose}
       wide
       footer={
@@ -286,8 +292,18 @@ export function FixDialog({ request, onApply, onOpenSettings, onClose }: FixProp
             {d.message}
           </li>
         ))}
+        {problems.length > 5 && <li className="muted">…and {problems.length - 5} more</li>}
       </ul>
-      {busy && <p className="muted ai-busy">{onlyWarnings ? 'AI is looking at the warning…' : 'AI is looking at the error…'}</p>}
+      {otherFiles.length > 0 && (
+        <p className="muted">
+          Also with problems: {otherFiles.join(', ')}. After applying, compile again and use Fix all for the next file.
+        </p>
+      )}
+      {busy && (
+        <p className="muted ai-busy">
+          {many ? 'AI is looking at the problems…' : onlyWarnings ? 'AI is looking at the warning…' : 'AI is looking at the error…'}
+        </p>
+      )}
       {error && <AiError message={error} onOpenSettings={onOpenSettings} />}
       {result && (
         <>
