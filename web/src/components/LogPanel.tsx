@@ -83,9 +83,9 @@ export function LogPanel({ result, compiling, onJump, onAiFix, claudeCode, onCla
           <button
             className="ai-fix"
             onClick={() => onAiFix()}
-            title="Fix all errors and warnings with AI, one file at a time (errors first)"
+            title="Fix all errors and warnings with AI, one file at a time (errors first). Uses the API key set in AI settings; each request is billed by the provider."
           >
-            ✨ Fix all
+            ✨ Fix all <span className="via">· API key</span>
           </button>
         )}
         {!compiling && errors.length + warnings.length > 0 && onClaudeCode && claudeCode !== null && (
@@ -133,13 +133,13 @@ export function LogPanel({ result, compiling, onJump, onAiFix, claudeCode, onCla
                 {onAiFix && !compiling && (
                   <button
                     className="row-ai-fix"
-                    title={d.severity === 'error' ? 'Fix this error with AI' : 'Fix this warning with AI'}
+                    title={`Fix this ${d.severity} with AI. Uses the API key set in AI settings; each request is billed by the provider.`}
                     onClick={(e) => {
                       e.stopPropagation();
                       onAiFix(d);
                     }}
                   >
-                    ✨ Fix
+                    ✨ Fix <span className="via">· API</span>
                   </button>
                 )}
                 {onClaudeCode && claudeCode && !compiling && (
