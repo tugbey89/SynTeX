@@ -211,6 +211,22 @@ async function* ndjson<T>(url: string, init: RequestInit, signal?: AbortSignal):
   }
 }
 
+export interface UpdateStatus {
+  /** git: run from the repository; release: the installed app; none: can't check */
+  kind: 'git' | 'release' | 'none';
+  current: string;
+  branch?: string;
+  available: boolean;
+  commits: { sha: string; subject: string }[];
+  behind: number;
+  latest?: string;
+  url?: string;
+  canApply: boolean;
+  blockedBy?: string;
+  error?: string;
+  checkedAt: number;
+}
+
 const json = (method: string, body: unknown): RequestInit => ({
   method,
   headers: { 'Content-Type': 'application/json' },
@@ -218,6 +234,9 @@ const json = (method: string, body: unknown): RequestInit => ({
 });
 
 export const api = {
+  /** force: check again now instead of using the last answer (at most 10 minutes old) */
+  updateStatus: (force = false) => req<UpdateStatus>(`/api/update${force ? '?force=1' : ''}`),
+  applyUpdate: () => req<{ from: string; to: string }>('/api/update/apply', { method: 'POST' }),
   status: () =>
     req<{ tectonic: string | null; projectsDir: string; templates: { id: string; label: string }[] }>('/api/status'),
   createProject: (name: string, template: string) => req<{ name: string }>('/api/projects', json('POST', { name, template })),

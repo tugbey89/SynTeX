@@ -25,7 +25,8 @@ import {
 import { keepOriginal, listVersions, moveHistory, readVersion, recordVersion } from './history.ts';
 import { linkFolder, listProjects, unlinkProject } from './links.ts';
 import { forwardSearch, inverseSearch, loadSynctex } from './synctex.ts';
-import { registerTerminal } from './terminal.ts';
+import { isSameOrigin, registerTerminal } from './terminal.ts';
+import { applyUpdate, checkForUpdates } from './update.ts';
 import { registerGoogle } from './google/routes.ts';
 import { flushBeforeCompile, stopAllEngines } from './google/sync.ts';
 import { createHash } from 'node:crypto';
@@ -141,6 +142,16 @@ app.get('/api/status', async () => {
     projectsDir: PROJECTS_DIR,
     templates: Object.entries(TEMPLATES).map(([id, t]) => ({ id, label: t.label })),
   };
+});
+
+// --- Updates --------------------------------------------------------------
+
+app.get<{ Querystring: { force?: string } }>('/api/update', (req) => checkForUpdates(req.query.force === '1'));
+
+// Runs git, npm and a build in the repository: only the SynTeX interface itself may ask.
+app.post('/api/update/apply', async (req) => {
+  if (!isSameOrigin(req.headers.origin, req.headers.host)) throw new HttpError(403, 'Only SynTeX itself can do this');
+  return applyUpdate();
 });
 
 app.post<{ Body: { doi?: string; existingKeys?: string[] } }>('/api/doi', async (req) => {

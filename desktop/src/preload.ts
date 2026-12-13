@@ -1,4 +1,4 @@
-// Only two desktop functions are exposed to the interface; the rest of Node and Electron stays closed.
+// Only a few desktop functions are exposed to the interface; the rest of Node and Electron stays closed.
 import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('syntexDesktop', {
@@ -10,4 +10,12 @@ contextBridge.exposeInMainWorld('syntexDesktop', {
     ipcRenderer.on('syntex:open-folder', handler);
     return () => ipcRenderer.removeListener('syntex:open-folder', handler);
   },
+  /** Called when "Check for Updates…" is chosen from the menu; call the returned function to stop listening. */
+  onCheckUpdates: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on('syntex:check-updates', handler);
+    return () => ipcRenderer.removeListener('syntex:check-updates', handler);
+  },
+  /** Restarts SynTeX (after an update). */
+  restart: (): Promise<void> => ipcRenderer.invoke('syntex:restart'),
 });

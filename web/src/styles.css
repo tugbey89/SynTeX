@@ -356,3 +356,10 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 /* "· API key" on the AI fix buttons: they use the provider's API key, unlike Claude Code */
 .ai-fix .via, .row-ai-fix .via { opacity: 0.75; font-size: 0.9em; }
 .drive-dialog .client-link { margin-top: 14px; }
+/* Check for updates */
+.dialog-footer .grow { flex: 1; }
+.update-dialog p { margin: 0 0 10px; }
+.update-commits { margin: 0 0 12px; padding-left: 18px; max-height: 260px; overflow: auto; font-size: 13px; }
+.update-commits li { margin: 2px 0; }
+.update-commits code { color: var(--muted); }
+button.update-available { border-color: var(--accent); color: var(--accent); }

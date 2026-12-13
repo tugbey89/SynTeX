@@ -42,6 +42,9 @@ function configureEnvironment(): string {
     importRepoProjects(projects);
   }
   process.env.SYNTEX_PROJECTS = projects;
+  // For checking for updates (server/src/update.ts)
+  process.env.SYNTEX_APP_VERSION = app.getVersion();
+  if (app.isPackaged) process.env.SYNTEX_PACKAGED = '1';
 
   const resources = app.isPackaged ? process.resourcesPath : null;
   process.env.SYNTEX_WEB_DIST ??= resources ? join(resources, 'web') : join(REPO_ROOT, 'web', 'dist');
@@ -208,6 +211,8 @@ function buildMenu(projectsDir: string) {
     {
       label: 'Help',
       submenu: [
+        { label: 'Check for Updates…', click: () => mainWindow?.webContents.send('syntex:check-updates') },
+        { type: 'separator' },
         {
           label: 'About SynTeX',
           click: () =>

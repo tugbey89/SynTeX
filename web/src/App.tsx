@@ -13,6 +13,7 @@ import {
   type Peer,
   type ProjectInfo,
   type SyncStatus,
+  type UpdateStatus,
 } from './api';
 import { GoogleDialog } from './components/GoogleDialog';
 import { AiSettingsDialog, AssistDialog, FixDialog } from './components/AiDialogs';
@@ -27,6 +28,7 @@ import { FilePreview } from './components/FilePreview';
 import { FileTree } from './components/FileTree';
 import { LogPanel } from './components/LogPanel';
 import { NewProjectDialog } from './components/NewProjectDialog';
+import { UpdateDialog } from './components/UpdateDialog';
 import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import { extractLabels, type CompletionData } from './lib/completions';
 
@@ -896,6 +898,36 @@ export function App() {
     api.aiStatus().then((s) => setAiSource(s.providers)).catch(() => setAiSource(null));
   }, []);
 
+  // --- Updates ----------------------------------------------------------------
+
+  const [update, setUpdate] = useState<UpdateStatus | null>(null);
+  // Checks once at startup, a few seconds in so it doesn't slow down opening the project.
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      api.updateStatus().then(setUpdate, () => {});
+    }, 4000);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  const saveAllRef = useRef(saveAll);
+  saveAllRef.current = saveAll;
+  const openUpdates = useCallback(
+    (recheck: boolean) =>
+      setDialog(
+        <UpdateDialog
+          status={update}
+          recheck={recheck}
+          beforeUpdate={() => saveAllRef.current()}
+          onStatus={setUpdate}
+          onClose={closeDialog}
+        />,
+      ),
+    [update, closeDialog],
+  );
+  const openUpdatesRef = useRef(openUpdates);
+  openUpdatesRef.current = openUpdates;
+  useEffect(() => desktop?.onCheckUpdates?.(() => openUpdatesRef.current(true)), []);
+
   const openAiSettings = useCallback(() => {
     setDialog(<AiSettingsDialog onChanged={setAiSource} onClose={closeDialog} />);
   }, [closeDialog]);
@@ -1147,6 +1179,19 @@ export function App() {
                     ? '☁ Sending…'
                     : `☁ Synced${sync?.lastSync ? ` · ${ago(sync.lastSync)}` : ''}`}
         </button>
+        {update?.available && (
+          <button
+            className="update-available"
+            onClick={() => openUpdates(false)}
+            title={
+              update.kind === 'git'
+                ? `A new version of SynTeX is available (${update.behind} change${update.behind === 1 ? '' : 's'})`
+                : `SynTeX ${update.latest} is available`
+            }
+          >
+            ⬆ Update
+          </button>
+        )}
         <button
           className={`ai-status ${aiConnected ? 'on' : 'off'}`}
           onClick={openAiSettings}

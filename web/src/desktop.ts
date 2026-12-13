@@ -2,6 +2,9 @@
 export interface SyntexDesktop {
   pickFolder(): Promise<string | null>;
   onOpenFolder(cb: () => void): () => void;
+  // Optional: missing when the desktop bundle is older than the interface.
+  onCheckUpdates?(cb: () => void): () => void;
+  restart?(): Promise<void>;
 }
 
 export const desktop: SyntexDesktop | null =

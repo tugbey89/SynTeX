@@ -249,6 +249,12 @@ Builds the interface and opens SynTeX in its own window. The server runs inside 
   **File → Show Projects Folder** opens it in the file manager.
 - DOI and journal guideline links open in the system browser; **Open PDF** opens in a separate window.
 - Closing the window with unsaved changes asks for confirmation. Window size and position are remembered.
+- **Updates:** a few seconds after starting, SynTeX checks for a newer version and shows **⬆ Update** in the top bar
+  when there is one; **Help → Check for Updates…** (or the link in ☰ Projects) checks now. Run from the repository
+  (this build, the dock launcher), it compares the branch with its remote branch (`git fetch`); **Update and restart**
+  saves open files, fast-forwards the branch, runs `npm install` if a package file changed, rebuilds and restarts. It
+  won't update over uncommitted changes to SynTeX's own files or over local commits; use git then. The installed app
+  (AppImage, Windows) compares its version with the latest GitHub release and links to it.
 - When started from the app menu, the app doesn't see shell environment variables (such as `ANTHROPIC_API_KEY` in
   `.bashrc`): use `ant auth login` or the app's **AI** button for AI.
 
