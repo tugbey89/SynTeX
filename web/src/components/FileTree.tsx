@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { FileEntry } from '../api';
+import type { FileEntry, Peer } from '../api';
 
 interface Props {
   /** Used to remember which folders are open, per project. */
@@ -14,6 +14,8 @@ interface Props {
   onRename: (f: FileEntry) => void;
   onDelete: (f: FileEntry) => void;
   onSetMain: (f: FileEntry) => void;
+  /** Co-authors working on each file (Google Drive sync) */
+  peers?: Map<string, Peer[]>;
 }
 
 interface Folder {
@@ -83,7 +85,7 @@ function loadExpanded(project: string): Set<string> {
 }
 
 export function FileTree(props: Props) {
-  const { project, files, openPath, main, dirty, onOpen, onNewFile, onUpload, onRename, onDelete, onSetMain } = props;
+  const { project, files, openPath, main, dirty, onOpen, onNewFile, onUpload, onRename, onDelete, onSetMain, peers } = props;
   const picker = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const tree = useMemo(() => buildTree(files), [files]);
@@ -143,6 +145,9 @@ export function FileTree(props: Props) {
           <span className="name">{baseName(f.path)}</span>
           {f.path === main && <span className="tag">main</span>}
           {dirty.has(f.path) && <span className="dirty">●</span>}
+          {peers?.get(f.path)?.map((p) => (
+            <span key={p.id} className="peer-dot" style={{ background: p.color }} title={`${p.name} is working on this file`} />
+          ))}
           <span className="row-actions" onClick={(e) => e.stopPropagation()}>
             {f.path.endsWith('.tex') && f.path !== main && (
               <button className="icon-btn" title="Set as main file" onClick={() => onSetMain(f)}>

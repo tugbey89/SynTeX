@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { asciiFold, parseBib, type BibEntry } from '../../shared/bibtex.ts';
 import { merge3 } from '../../shared/merge.ts';
 import {
@@ -10,6 +10,7 @@ import {
   type Diagnostic,
   type FileEntry,
   type FixEdit,
+  type Peer,
   type ProjectInfo,
   type SyncStatus,
 } from './api';
@@ -32,12 +33,23 @@ import { extractLabels, type CompletionData } from './lib/completions';
 const AUTO_COMPILE_DELAY = 1500;
 /** In a project synced with Google Drive, typing is saved after this pause. */
 const AUTO_SAVE_DELAY = 1500;
+/** Co-authors' cursor line is sent at most this often. */
+const PRESENCE_DELAY = 2000;
 
 /** SHA-1 of a text, hex: lets a save say which text it expects on disk. */
 async function sha1(text: string): Promise<string> {
   const d = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(text));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+/** "AY" for "Ayşe Yılmaz", "M" for "mehmet@…" */
+const initials = (name: string) =>
+  name
+    .split(/[\s@._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]!.toLocaleUpperCase())
+    .join('') || '?';
 
 function ago(t: number | null | undefined): string {
   if (!t) return '';
@@ -794,6 +806,42 @@ export function App() {
     return () => window.clearInterval(id);
   }, [project, driveLinked, refreshSync]);
 
+  /** Where this user is, for co-authors: sent when the file or line changes, at most every 2 s. */
+  const presence = useRef<{ file: string | null; line: number | null; sent: string; timer?: number }>({ file: null, line: null, sent: '' });
+  const sendPresence = useCallback(() => {
+    const p = presence.current;
+    if (!project || !driveLinkedRef.current || p.timer !== undefined) return;
+    p.timer = window.setTimeout(() => {
+      p.timer = undefined;
+      const key = `${p.file}:${p.line}`;
+      if (key === p.sent) return;
+      p.sent = key;
+      api.setPresence(project, p.file, p.line).catch(() => {});
+    }, PRESENCE_DELAY);
+  }, [project]);
+  const onCursorLine = useCallback(
+    (line: number) => {
+      presence.current.file = editorPath;
+      presence.current.line = line;
+      sendPresence();
+    },
+    [editorPath, sendPresence],
+  );
+
+  const peers = sync?.presence ?? [];
+  const peersKey = JSON.stringify(peers.map((p) => [p.id, p.file, p.line, p.name, p.color]));
+  // Stable identities, so the editor and the file list only update when someone moved.
+  const peersByFile = useMemo(() => {
+    const m = new Map<string, Peer[]>();
+    for (const p of peers) if (p.file) m.set(p.file, [...(m.get(p.file) ?? []), p]);
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [peersKey]);
+  const editorPeers = useMemo(
+    () => (peersByFile.get(editorPath ?? '') ?? []).filter((p) => p.line).map((p) => ({ line: p.line!, name: p.name, color: p.color })),
+    [peersByFile, editorPath],
+  );
+
   const openGoogle = () =>
     setDialog(
       <GoogleDialog
@@ -1045,6 +1093,24 @@ export function App() {
           &gt;_<span className="label"> Terminal</span>
         </button>
         <span className="spacer" />
+        {peers.length > 0 && (
+          <span className="peers">
+            {peers.map((p) => (
+              <span
+                key={p.id}
+                className="peer"
+                style={{ background: p.color }}
+                title={`${p.name}${p.file ? ` — ${p.file}${p.line ? `, line ${p.line}` : ''}` : ''}`}
+                onClick={() => {
+                  const f = files.find((x) => x.path === p.file);
+                  if (f && project) openFile(project, f).then(() => p.line && setReveal({ line: p.line, nonce: Date.now() }));
+                }}
+              >
+                {initials(p.name)}
+              </span>
+            ))}
+          </span>
+        )}
         <button
           className={`drive-status ${driveLinked ? sync?.state ?? '' : 'off'}`}
           onClick={openGoogle}
@@ -1101,6 +1167,7 @@ export function App() {
               onRename={renameFile}
               onDelete={deleteFile}
               onSetMain={setMainFile}
+              peers={peersByFile}
             />
           )}
         </aside>
@@ -1150,6 +1217,8 @@ export function App() {
                 onSyncToPdf={syncToPdf}
                 hideComments={hideComments}
                 onShowComments={() => toggleComments(false)}
+                peers={editorPeers}
+                onCursorLine={onCursorLine}
               />
             </div>
             <LogPanel

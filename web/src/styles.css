@@ -342,6 +342,13 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .drive-status.offline, .drive-status.disconnected { color: var(--warn); border-color: #e6c35c; }
 .drive-status.error { color: var(--fail); border-color: #f5b5b5; }
 .drive-status.off { color: var(--muted); }
+.peers { display: flex; gap: 3px; }
+.peer { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: #fff; font-size: 10.5px;
+  font-weight: 600; cursor: pointer; flex: none; }
+.peer-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-left: 4px; flex: none; }
+.cm-peer-line { box-shadow: inset 3px 0 0 var(--peer); }
+.cm-peer-label { font: 600 10px system-ui, sans-serif; color: #fff; border-radius: 3px; padding: 0 5px; margin-left: 8px; opacity: 0.85;
+  vertical-align: 1px; user-select: none; }
 .history-kind.conflict { color: var(--fail); border-color: #f5b5b5; }
 .drive-dialog .key-row { align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .drive-dialog .key-row .grow { flex: 1; }

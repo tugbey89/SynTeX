@@ -1,7 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, type Ref } from 'react';
 import { basicSetup } from 'codemirror';
 import { Compartment, EditorState, StateEffect, StateField, Transaction, type ChangeSpec } from '@codemirror/state';
-import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view';
+import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from '@codemirror/view';
 import { textEdits } from '../../../shared/merge.ts';
 import { indentWithTab } from '@codemirror/commands';
 import { StreamLanguage } from '@codemirror/language';
@@ -81,7 +81,60 @@ interface Props {
   hideComments?: boolean;
   /** Clicking a hidden-comment marker */
   onShowComments?: () => void;
+  /** Co-authors' lines in this document ("Ayşe is here"); not real cursors */
+  peers?: PeerMark[];
+  /** The cursor moved to another line (1-based) */
+  onCursorLine?: (line: number) => void;
 }
+
+export interface PeerMark {
+  line: number;
+  name: string;
+  color: string;
+}
+
+class PeerLabel extends WidgetType {
+  constructor(readonly name: string, readonly color: string) {
+    super();
+  }
+  eq(other: PeerLabel) {
+    return other.name === this.name && other.color === this.color;
+  }
+  toDOM() {
+    const el = document.createElement('span');
+    el.className = 'cm-peer-label';
+    el.textContent = this.name;
+    el.style.background = this.color;
+    el.title = `${this.name} is working on this line`;
+    return el;
+  }
+}
+
+/** Marks for co-authors' lines; mapped through edits until the next update. */
+const setPeers = StateEffect.define<PeerMark[]>();
+const peersField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const e of tr.effects) {
+      if (!e.is(setPeers)) continue;
+      const doc = tr.state.doc;
+      const marks = e.value
+        .filter((p) => p.line >= 1 && p.line <= doc.lines)
+        .sort((a, b) => a.line - b.line)
+        .flatMap((p) => {
+          const line = doc.line(p.line);
+          return [
+            Decoration.line({ attributes: { class: 'cm-peer-line', style: `--peer: ${p.color}` } }).range(line.from),
+            Decoration.widget({ widget: new PeerLabel(p.name, p.color), side: 1 }).range(line.to),
+          ];
+        });
+      deco = Decoration.set(marks, true);
+    }
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 /** CodeMirror changes for the edits that turn `from` into `to`. */
 function remoteChanges(from: string, to: string): ChangeSpec[] {
@@ -114,7 +167,7 @@ const theme = EditorView.theme({
   '.cm-tooltip-autocomplete ul li[aria-selected]': { background: '#2f5fd0' },
 });
 
-export function Editor({ ref, docId, content, diagnostics, reveal, onChange, getCompletionData, onAssist, onSyncToPdf, hideComments: hide = false, onShowComments }: Props) {
+export function Editor({ ref, docId, content, diagnostics, reveal, onChange, getCompletionData, onAssist, onSyncToPdf, hideComments: hide = false, onShowComments, peers, onCursorLine }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   // Each document's own state (undo history, cursor) is kept when switching files.
@@ -133,6 +186,9 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
   const completionSource = useRef(latexCompletionSource(() => dataRef.current())).current;
   const showRef = useRef(onShowComments);
   showRef.current = onShowComments;
+  const cursorRef = useRef(onCursorLine);
+  cursorRef.current = onCursorLine;
+  const lastLine = useRef(0);
   // One compartment and extension for all documents; switching files re-applies the current setting.
   const commentsSlot = useRef(new Compartment()).current;
   const hiddenComments = useRef(hideComments(() => showRef.current?.())).current;
@@ -304,10 +360,18 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
             EditorView.lineWrapping,
             lintGutter(),
             flashField,
+            peersField,
             theme,
             EditorView.updateListener.of((u) => {
               const remote = u.transactions.every((t) => t.annotation(Transaction.remote));
               if (u.docChanged && !remote) onChangeRef.current(u.state.doc.toString());
+              if (u.selectionSet || u.docChanged) {
+                const line = u.state.doc.lineAt(u.state.selection.main.head).number;
+                if (line !== lastLine.current) {
+                  lastLine.current = line;
+                  cursorRef.current?.(line);
+                }
+              }
             }),
           ],
         }),
@@ -338,6 +402,14 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
       });
     v.dispatch(setDiagnostics(v.state, cm));
   }, [diagnostics, docId, content]);
+
+  useEffect(() => {
+    const v = view.current;
+    if (!v || current.current !== docId) return;
+    v.dispatch({ effects: setPeers.of(peers ?? []) });
+    lastLine.current = 0; // report the line in the newly opened document
+    cursorRef.current?.(v.state.doc.lineAt(v.state.selection.main.head).number);
+  }, [peers, docId, content]);
 
   useEffect(() => {
     const v = view.current;
