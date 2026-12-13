@@ -13,6 +13,10 @@ extraResources:
 # Windows) must be real files on disk, not inside app.asar; node-pty looks in app.asar.unpacked.
 asarUnpack:
   - node_modules/node-pty/**
+# node-pty is an N-API module: its prebuilt binaries (Windows, macOS) and the one npm install
+# compiles on Linux load in Electron as they are. Rebuilding it for Electron would need a C++
+# toolchain (Visual Studio Build Tools on Windows) for nothing.
+npmRebuild: false
 linux:
   target: [AppImage]
   # Tectonic for Linux is bundled from bin/tectonic.
