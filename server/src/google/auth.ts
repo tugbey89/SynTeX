@@ -5,7 +5,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { HttpError } from '../paths.ts';
-import { SCOPES, endpoints, googleConfig, tokenFile } from './config.ts';
+import { SCOPES, driveScope, endpoints, googleConfig, tokenFile } from './config.ts';
 
 interface StoredToken {
   refreshToken: string;
@@ -23,7 +23,15 @@ export interface GoogleAccount {
   sub: string;
   email: string;
   name: string;
+  /** Google granted access to Drive files (the user may untick it on Google's consent page) */
+  driveAccess?: boolean;
 }
+
+/** Whether a granted scope list includes Drive access; Google may leave it out of older answers. */
+const grantsDrive = (scope: string | undefined) => scope === undefined || scope.split(' ').includes(driveScope());
+
+export const NO_DRIVE_ACCESS =
+  'Google didn\'t give SynTeX access to Drive files. Connect again and, on Google\'s page, tick "See, edit, create and delete only the specific Google Drive files you use with this app".';
 
 let cache: StoredToken | null | undefined;
 
@@ -51,7 +59,7 @@ async function save(t: StoredToken | null) {
 
 export async function account(): Promise<GoogleAccount | null> {
   const t = await load();
-  return t ? { sub: t.sub, email: t.email, name: t.name } : null;
+  return t ? { sub: t.sub, email: t.email, name: t.name, driveAccess: grantsDrive(t.scope) } : null;
 }
 
 // --- Sign-in --------------------------------------------------------------
@@ -135,6 +143,11 @@ export async function finishSignIn(code: string, state: string): Promise<GoogleA
   if (!t.refresh_token) throw new HttpError(502, 'Google didn\'t return a refresh token; try connecting again.');
   const c = claims(t.id_token);
   if (!c.sub) throw new HttpError(502, 'Google didn\'t say which account signed in.');
+  if (!grantsDrive(t.scope)) {
+    // Without Drive access the connection is useless: don't keep it.
+    await revoke(t.refresh_token);
+    throw new HttpError(400, NO_DRIVE_ACCESS);
+  }
   await save({
     refreshToken: t.refresh_token,
     accessToken: t.access_token,
@@ -193,14 +206,16 @@ export async function accessToken(): Promise<string> {
 /** Forgets the token after revoking it with Google (revoking is best effort when offline). */
 export async function disconnect() {
   const t = await load();
-  if (t) {
-    await fetch(endpoints().revoke, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ token: t.refreshToken }),
-    }).catch(() => {});
-  }
+  if (t) await revoke(t.refreshToken);
   await save(null);
+}
+
+async function revoke(token: string) {
+  await fetch(endpoints().revoke, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ token }),
+  }).catch(() => {});
 }
 
 /** For tests: forget the cached token so the file is read again. */

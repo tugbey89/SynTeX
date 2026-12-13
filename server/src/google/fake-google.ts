@@ -127,9 +127,12 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
         const form = new URLSearchParams(body.toString());
         fake.tokenRequests.push(Object.fromEntries(form));
         if (form.get('grant_type') === 'authorization_code') {
-          if (form.get('code') !== 'good-code') return send(400, { error: 'invalid_grant', error_description: 'Bad code' });
+          const code = form.get('code');
+          if (code !== 'good-code' && code !== 'no-drive-code') return send(400, { error: 'invalid_grant', error_description: 'Bad code' });
           const claims = Buffer.from(JSON.stringify({ sub: 'u1', email: 'a@example.com', name: 'Ayşe' })).toString('base64url');
-          return send(200, { access_token: 'test-token', expires_in: 3600, refresh_token: 'refresh-1', id_token: `x.${claims}.y` });
+          // "no-drive-code": the user unticked Drive access on Google's consent page
+          const scope = `openid https://www.googleapis.com/auth/userinfo.email${code === 'good-code' ? ' https://www.googleapis.com/auth/drive.file' : ''}`;
+          return send(200, { access_token: 'test-token', expires_in: 3600, refresh_token: code === 'good-code' ? 'refresh-1' : 'refresh-nodrive', id_token: `x.${claims}.y`, scope });
         }
         if (form.get('refresh_token') !== 'refresh-1' && form.get('refresh_token') !== 'r') return send(400, { error: 'invalid_grant' });
         return send(200, { access_token: 'fresh-token', expires_in: 3600 });

@@ -37,6 +37,7 @@ export function registerGoogle(app: FastifyInstance, readMain: (dir: string) => 
       pickerReady: !!cfg?.apiKey,
       fullDrive: driveScope().endsWith('/drive'),
       connected: !!a,
+      driveAccess: a?.driveAccess ?? false,
       email: a?.email ?? null,
       name: a?.name ?? null,
     };

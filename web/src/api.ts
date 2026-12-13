@@ -42,6 +42,8 @@ export interface GoogleStatus {
   /** SynTeX asks for the whole Drive rather than only its own files */
   fullDrive: boolean;
   connected: boolean;
+  /** Google granted access to Drive files (it can be unticked on Google's consent page) */
+  driveAccess: boolean;
   email: string | null;
   name: string | null;
 }

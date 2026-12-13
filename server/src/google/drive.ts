@@ -1,6 +1,6 @@
 // A small client for the Drive v3 and Docs v1 REST APIs: only what sync needs.
 import { HttpError } from '../paths.ts';
-import { accessToken } from './auth.ts';
+import { NO_DRIVE_ACCESS, accessToken } from './auth.ts';
 import { DOC_MIME, FOLDER_MIME, endpoints } from './config.ts';
 import type { DocsDocument, DocsRequest } from './doctext.ts';
 
@@ -48,6 +48,9 @@ async function call(url: string, init: Init = {}, raw = false): Promise<Response
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: { message?: string; errors?: { reason?: string }[]; status?: string } };
     const reason = data.error?.errors?.[0]?.reason ?? data.error?.status;
+    if (res.status === 403 && (reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' || /insufficient authentication scopes/i.test(data.error?.message ?? ''))) {
+      throw new GoogleApiError(403, NO_DRIVE_ACCESS, reason);
+    }
     throw new GoogleApiError(res.status, `Google: ${data.error?.message ?? `HTTP ${res.status}`}`, reason);
   }
   if (raw) return res;

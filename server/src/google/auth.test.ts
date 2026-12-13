@@ -36,9 +36,16 @@ test('Google sign-in: PKCE and state, token kept private, refreshed, revoked on 
     // A state can't be used twice
     await assert.rejects(auth.finishSignIn('good-code', state), /expired/);
 
+    // Drive access unticked on Google's page: refused with an explanation, and the token revoked
+    const state1 = new URL(auth.startSignIn('http://127.0.0.1:41731')).searchParams.get('state')!;
+    await assert.rejects(auth.finishSignIn('no-drive-code', state1), /tick/);
+    assert.ok(fake.tokenRequests.some((r) => r.revoked === 'refresh-nodrive'));
+    assert.equal(await auth.account(), null);
+
     const state2 = new URL(auth.startSignIn('http://127.0.0.1:41731')).searchParams.get('state')!;
     const acct = await auth.finishSignIn('good-code', state2);
     assert.deepEqual(acct, { sub: 'u1', email: 'a@example.com', name: 'Ayşe' });
+    assert.equal((await auth.account())!.driveAccess, true);
     const exchange = fake.tokenRequests.findLast((r) => r.grant_type === 'authorization_code')!;
     assert.ok(exchange.code_verifier && exchange.code_verifier.length >= 43);
     if (process.platform !== 'win32') assert.equal(statSync(process.env.SYNTEX_GOOGLE_TOKEN_FILE!).mode & 0o777, 0o600);

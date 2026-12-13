@@ -38,7 +38,7 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
     if (!waiting) return;
     const id = window.setInterval(async () => {
       const s = await api.googleStatus().catch(() => null);
-      if (s?.connected) {
+      if (s?.connected && s.driveAccess) {
         setG(s);
         setWaiting(false);
       }
@@ -137,7 +137,19 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
                 Disconnect
               </button>
             </div>
-          ) : (
+          ) : null}
+          {g.connected && !g.driveAccess && (
+            <div className="warn-box">
+              <p>
+                Google didn't give SynTeX access to Drive files, so it can't share or sync. Connect again and, on Google's
+                page, tick <b>See, edit, create and delete only the specific Google Drive files you use with this app</b>.
+              </p>
+              <button className="primary" disabled={act.busy || waiting} onClick={connect}>
+                {waiting ? 'Waiting for Google sign-in in your browser…' : 'Connect again'}
+              </button>
+            </div>
+          )}
+          {!g.connected && (
             <>
               <p className="hint">
                 Sign-in opens in your web browser. SynTeX can only see the files it creates and the ones you choose
@@ -151,7 +163,7 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
         </section>
       )}
 
-      {g?.connected && project && (
+      {g?.connected && g.driveAccess && project && (
         <section>
           <h4 className="settings-h">This project: {project}</h4>
           {linked && url ? (
@@ -207,7 +219,7 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
         </section>
       )}
 
-      {g?.connected && (
+      {g?.connected && g.driveAccess && (
         <section>
           <h4 className="settings-h">Open a shared project</h4>
           <p className="hint">
