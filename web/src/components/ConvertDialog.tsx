@@ -155,8 +155,16 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
         ) : (
           <>
             {preview && (
-              <span className="footer-note">
-                Output: <code>projects/{preview.outputProject}</code>
+              <span className={`footer-note ${preview.outputExists && !overwrite ? 'warn-text' : ''}`}>
+                {preview.outputExists && !overwrite ? (
+                  <>
+                    <code>projects/{preview.outputProject}</code> already exists: tick “Replace it” above to convert.
+                  </>
+                ) : (
+                  <>
+                    Output: <code>projects/{preview.outputProject}</code>
+                  </>
+                )}
               </span>
             )}
             <button onClick={onClose}>Cancel</button>
@@ -164,6 +172,7 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
               className="primary"
               onClick={run}
               disabled={!preview || analyse.busy || convert.busy || (preview.outputExists && !overwrite)}
+              title={preview?.outputExists && !overwrite ? `Project "${preview.outputProject}" already exists; tick “Replace it” first` : undefined}
             >
               {convert.busy ? 'Converting…' : errors ? `Convert anyway (${errors} ${errors === 1 ? 'error' : 'errors'})` : 'Convert'}
             </button>

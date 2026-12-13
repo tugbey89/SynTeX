@@ -94,7 +94,7 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
     const log = existsSync(logPath) ? (await readFile(logPath, 'utf8')).replace(/\r\n/g, '\n') : '';
     diagnostics.push(...parseTexLog(log, mainFile));
   }
-  for (const d of diagnostics) if (d.file) d.file = projectRelative(projectPath, d.file);
+  for (const d of diagnostics) if (d.file) d.file = resolveSourceFile(projectPath, mainFile, projectRelative(projectPath, d.file));
 
   return {
     ok: output.code === 0,
@@ -119,36 +119,65 @@ export function projectRelative(projectPath: string, file: string, p: typeof pat
   return f;
 }
 
-/** Parses lines like "error: main.tex:12: Undefined control sequence". */
+/**
+ * TeX looks files up next to the main file, so with "chapters/main.tex" Tectonic reports
+ * "main.tex" and "sec/intro" for chapters/main.tex and chapters/sec/intro.tex. Returns the
+ * project path of the file that exists, preferring the main file's folder.
+ */
+export function resolveSourceFile(projectPath: string, mainFile: string, file: string): string {
+  const base = path.posix.dirname(mainFile.replace(/\\/g, '/'));
+  const candidates = [base === '.' ? file : path.posix.join(base, file), file];
+  for (const c of candidates) {
+    if (existsSync(join(projectPath, c))) return c;
+    if (!/\.[a-z]+$/i.test(c) && existsSync(join(projectPath, `${c}.tex`))) return `${c}.tex`;
+  }
+  return file;
+}
+
+/**
+ * Parses lines like "error: main.tex:12: Undefined control sequence". Tectonic may print the
+ * location alone ("warning: main.tex:4: ") with the message on the next line, which may or may
+ * not start with "warning:"; that line becomes the located diagnostic's message.
+ */
 export function parseTectonicOutput(text: string): Diagnostic[] {
   const out: Diagnostic[] = [];
-  let prevWasFileless = false;
+  // The last diagnostic is a bare location: the next line is its message
+  let needsMessage = false;
+  // The last diagnostic can take indented continuation lines
+  let open = false;
   for (const raw of text.split('\n')) {
-    const line = raw.trim();
-    const m = /^(error|warning):\s+(?:(.+?):(\d+):\s*)?(.*)$/.exec(line);
+    const line = raw.trimEnd();
+    const m = /^\s*(error|warning):(\s+)(?:(.+?):(\d+):\s*)?(.*)$/.exec(line);
     if (!m) {
-      prevWasFileless = false;
+      // "warning: main.tex:4: " followed by the TeX message on its own line
+      const last = out[out.length - 1];
+      if (needsMessage && last && line.trim()) last.message = line.trim().replace(/!$/, '');
+      open = needsMessage = false;
       continue;
     }
-    const [, sev, file, ln, msg] = m;
+    const [, sev, gap, file, ln, msg] = m;
     // Tectonic summary lines such as "halted on potentially-recoverable error"
     if (/^(the (Xe)?TeX engine had an|halted on|something bad happened inside)/i.test(msg)) continue;
     const last = out[out.length - 1];
-    // Multi-line warnings start each line with "warning:"; join them into one message.
-    if (!file && prevWasFileless && last && last.severity === sev) {
-      if (msg) last.message += ` ${msg}`;
+    const sameKind = !!last && last.severity === sev && !file;
+    // Multi-line warnings continue on indented "warning:   …" lines; join them into one message.
+    if (sameKind && (needsMessage || (open && gap.length > 1))) {
+      if (msg) last.message = last.message ? `${last.message} ${msg}` : msg;
+      needsMessage = !last.message;
+      open = true;
       continue;
     }
-    if (!msg) continue;
+    if (!msg && !file) continue;
     out.push({
       severity: sev as Severity,
       file: file ? file.replace(/^\.\//, '') : null,
       line: ln ? Number(ln) : null,
       message: msg,
     });
-    prevWasFileless = !file;
+    needsMessage = !msg;
+    open = !!msg;
   }
-  return out;
+  return out.filter((d) => d.message);
 }
 
 /** Parses "! Error" + "l.12" blocks in a classic TeX log. */

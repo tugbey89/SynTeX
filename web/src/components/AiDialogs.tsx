@@ -283,7 +283,7 @@ export function FixDialog({ request, otherFiles = [], onApply, onOpenSettings, o
       }
     >
       <ul className="fix-errors">
-        {problems.slice(0, 5).map((d, i) => (
+        {problems.map((d, i) => (
           <li key={i} className={d.severity}>
             <span className="loc">
               {d.file ?? request.path}
@@ -292,7 +292,6 @@ export function FixDialog({ request, otherFiles = [], onApply, onOpenSettings, o
             {d.message}
           </li>
         ))}
-        {problems.length > 5 && <li className="muted">…and {problems.length - 5} more</li>}
       </ul>
       {otherFiles.length > 0 && (
         <p className="muted">

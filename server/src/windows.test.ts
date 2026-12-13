@@ -54,3 +54,32 @@ test('".gitignore" is not inside ".git" (conversion copies it)', () => {
   assert.ok(!isInside(path.join(root, '.gitignore'), path.join(root, '.git')));
   assert.ok(!isInside(path.join(root, '.github', 'x.yml'), path.join(root, '.git')));
 });
+
+test('A bare location joins the message on the next lines; paths resolve next to the main file', async () => {
+  const out = [
+    'warning: sec/part:1: ',
+    'warning: could not represent character "\u0017" (0x17) in font "lmroman10-regular"',
+    'warning:   you may need to load the `fontspec` package',
+    'warning: main.tex:4: ',
+    'Missing character: There is no ^^W (U+0017) in font lmroman10-regular!',
+    'warning: errors were issued by BibTeX, but were ignored',
+  ].join('\n');
+  const d = parseTectonicOutput(out);
+  assert.equal(d.length, 3);
+  assert.deepEqual([d[0].file, d[0].line], ['sec/part', 1]);
+  assert.match(d[0].message, /^could not represent character .* you may need to load/);
+  assert.deepEqual([d[1].file, d[1].line, d[1].message], ['main.tex', 4, 'Missing character: There is no ^^W (U+0017) in font lmroman10-regular']);
+  assert.equal(d[2].file, null);
+
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const proj = mkdtempSync(path.join(tmpdir(), 'syntex-'));
+  mkdirSync(path.join(proj, 'paper', 'sec'), { recursive: true });
+  writeFileSync(path.join(proj, 'paper', 'main.tex'), '');
+  writeFileSync(path.join(proj, 'paper', 'sec', 'part.tex'), '');
+  const { resolveSourceFile } = await import('./compiler.ts');
+  assert.equal(resolveSourceFile(proj, 'paper/main.tex', 'main.tex'), 'paper/main.tex');
+  assert.equal(resolveSourceFile(proj, 'paper/main.tex', 'sec/part'), 'paper/sec/part.tex');
+  assert.equal(resolveSourceFile(proj, 'paper/main.tex', 'paper/main.tex'), 'paper/main.tex');
+  assert.equal(resolveSourceFile(proj, 'paper/main.tex', 'article.cls'), 'article.cls', 'files outside the project stay as they are');
+});

@@ -16,7 +16,11 @@ export interface FixInput {
 }
 
 const FixSchema = z.object({
-  explanation: z.string().describe('The cause of the problem and the fix made, in English, 1-3 sentences.'),
+  explanation: z
+    .string()
+    .describe(
+      'In English. One problem: its cause and the fix made, 1-3 sentences. Several problems: one short line per problem or group of similar problems ("- …"), saying whether it was fixed, is harmless, or needs action elsewhere.',
+    ),
   edits: z.array(
     z.object({
       start_line: z.number().int().describe('First line to replace (1-based, inclusive).'),
@@ -42,6 +46,7 @@ You receive one source file with line numbers and the compiler diagnostics to ad
 - Typical warning fixes: overfull/underfull boxes (allow a break with \\allowbreak or \\linebreak, add hyphenation hints with \\-, wrap long URLs or code in \\url{}, scale a too-wide figure or table to \\linewidth); undefined references or citations (fix a misspelt key only if the intended key is clear from the file); deprecated commands.
 - Some warnings are harmless or have no source-level fix (e.g. a float placement note, "warnings were issued" summaries, a missing file elsewhere). Then return no edits and explain briefly whether it can be ignored or what the user should do.
 - If the problem cannot be fixed in this file (missing package, missing image file, problem in another file), return no edits and explain what the user should do.
+- With several problems, fix every one that can be fixed in this file, not only the first; group repeated messages.
 - Write the explanation in English.`;
 
 export async function fixCompileError(input: FixInput): Promise<{ explanation: string; edits: FixEdit[] }> {

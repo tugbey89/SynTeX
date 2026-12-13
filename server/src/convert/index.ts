@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import { parseBib, type BibEntry } from '../../../shared/bibtex.ts';
 import { HttpError, PROJECTS_DIR, isInside, isValidProjectName, safeJoin } from '../paths.ts';
 import { JOURNALS, introWordCount, sectionHeadings, type Check, type ConvertOptions, type JournalProfile } from './journals.ts';
@@ -32,8 +32,13 @@ export function getJournal(id: string): JournalProfile {
   return j;
 }
 
+/** TeX finds \input and .bib files next to the main file: their project path. */
+function besideMain(mainFile: string, rel: string): string {
+  return posix.join(posix.dirname(mainFile.replace(/\\/g, '/')), rel);
+}
+
 /** Inlines \input/\include files (for analysis only). */
-async function expandInputs(dir: string, tex: string, depth = 0): Promise<string> {
+async function expandInputs(dir: string, mainFile: string, tex: string, depth = 0): Promise<string> {
   if (depth > 5) return tex;
   const re = /\\(?:input|include)\{([^}]+)\}/g;
   let out = '';
@@ -44,8 +49,8 @@ async function expandInputs(dir: string, tex: string, depth = 0): Promise<string
     let rel = m[1].trim();
     if (!/\.tex$/.test(rel)) rel += '.tex';
     try {
-      const sub = await readFile(safeJoin(dir, rel), 'utf8');
-      out += await expandInputs(dir, sub, depth + 1);
+      const sub = await readFile(safeJoin(dir, besideMain(mainFile, rel)), 'utf8');
+      out += await expandInputs(dir, mainFile, sub, depth + 1);
     } catch {
       out += m[0];
     }
@@ -54,11 +59,11 @@ async function expandInputs(dir: string, tex: string, depth = 0): Promise<string
   return out + tex.slice(last);
 }
 
-async function loadBib(dir: string, files: string[]): Promise<BibEntry[]> {
+async function loadBib(dir: string, mainFile: string, files: string[]): Promise<BibEntry[]> {
   const entries: BibEntry[] = [];
   for (const f of files) {
     try {
-      entries.push(...parseBib(await readFile(safeJoin(dir, `${f}.bib`), 'utf8')));
+      entries.push(...parseBib(await readFile(safeJoin(dir, besideMain(mainFile, `${f}.bib`)), 'utf8')));
     } catch {
       /* if the file is missing, the checks report it as a missing citation */
     }
@@ -89,9 +94,9 @@ export async function analyse(dir: string, mainFile: string, j: JournalProfile, 
   } catch (e) {
     throw new HttpError(422, (e as Error).message);
   }
-  const fullBody = await expandInputs(dir, draft.body);
+  const fullBody = await expandInputs(dir, mainFile, draft.body);
   const stats = wordStats(fullBody);
-  const bib = await loadBib(dir, draft.bibFiles);
+  const bib = await loadBib(dir, mainFile, draft.bibFiles);
   const checks = j.check({
     draft,
     stats,
