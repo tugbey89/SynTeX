@@ -173,7 +173,9 @@ to different journal formats in one click.
 > 2. Configure the OAuth consent screen (External, or Internal for a Google Workspace organization) with the scopes
 >    `openid`, `email`, `profile` and `.../auth/drive.file`. `drive.file` lets SynTeX see only the files it created or
 >    that the user picked, and isn't a "restricted" scope, so no verification is needed. While the app is in
->    *Testing*, add your co-authors as test users.
+>    *Testing*, add your co-authors as test users; note that in *Testing* Google expires the sign-in after 7 days
+>    (SynTeX then asks to connect again). Once it works, **Publish app** (Audience → *In production*) to lift that
+>    and the test-user list; with only these scopes and no logo, Google doesn't require verification.
 > 3. Create an **OAuth client ID** of type **Desktop app**, and an **API key** (restrict it to the Picker API).
 > 4. Start SynTeX with `SYNTEX_GOOGLE_CLIENT_ID`, `SYNTEX_GOOGLE_CLIENT_SECRET` and `SYNTEX_GOOGLE_API_KEY` set (for
 >    `npm run desktop` / `dist:*`, set them when building: they're embedded in the desktop bundle, never in the
