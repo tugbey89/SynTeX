@@ -26,8 +26,8 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
   const [target, setTarget] = useState<string | null>(null);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const [editClient, setEditClient] = useState(false);
-  /** Desktop app: waiting for the choice in the system browser */
-  const [picking, setPicking] = useState<'folder' | 'files' | null>(null);
+  /** Desktop app: waiting for the choice in the system browser (what to tell the user meanwhile) */
+  const [picking, setPicking] = useState<string | null>(null);
   const pickAbort = useRef<AbortController | null>(null);
   const act = useAsyncAction();
 
@@ -38,7 +38,13 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
     pickAbort.current?.abort();
     const ctl = new AbortController();
     pickAbort.current = ctl;
-    if (picksInBrowser) setPicking(kind);
+    if (picksInBrowser) {
+      setPicking(
+        kind === 'folder'
+          ? 'Choose the shared folder in the browser tab SynTeX opened, then come back here.'
+          : 'Google only lets SynTeX open files you choose. In the browser tab SynTeX opened, select everything (Ctrl+A) and press Select.',
+      );
+    }
     try {
       return await pickFromDrive(kind, parent, ctl.signal);
     } finally {
@@ -90,8 +96,22 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
 
   const doJoin = async (folder: string) => {
     const { name } = await api.joinFromDrive(folder, target ?? undefined);
+    await chooseMissing(name);
     onChanged(name);
     onClose();
+  };
+
+  /**
+   * Choosing a folder in Google's Picker gives SynTeX the folder but not the files in it, so ask
+   * for them, one folder at a time (subfolders' files need choosing inside each subfolder).
+   */
+  const chooseMissing = async (name: string) => {
+    for (let round = 0; round < 10; round++) {
+      const s = await api.syncNow(name);
+      if (!s.cantSeeFiles && !s.needsAccess?.length) return;
+      const picked = await pick('files', s.needsAccessIn ?? undefined);
+      if (!picked.length) return; // cancelled: the project opens, and this dialog offers it again
+    }
   };
   const join = (folder: string) => act.run(() => doJoin(folder));
 
@@ -104,7 +124,7 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
   const grantAccess = () =>
     act.run(async () => {
       if (!project || !sync?.folderUrl) return;
-      const folderId = sync.folderUrl.split('/').pop()!;
+      const folderId = sync.needsAccessIn ?? sync.folderUrl.split('/').pop()!;
       const picked = await pick('files', folderId);
       if (picked.length) setSync(await api.syncNow(project));
     });
@@ -195,7 +215,16 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
                 ; changes go both ways within a few seconds, and compiling fetches everyone's latest text first.
               </p>
               {shared && <ShareHelp url={url} />}
-              {!!sync?.needsAccess?.length && (
+              {sync?.cantSeeFiles && (
+                <div className="warn-box">
+                  SynTeX can see this project's Drive folder but not the files in it: Google only lets SynTeX open files
+                  you choose, and choosing a folder doesn't include what's inside.{' '}
+                  <button className="link" disabled={act.busy || !g.pickerReady} onClick={grantAccess}>
+                    Choose the files in Google Drive
+                  </button>
+                </div>
+              )}
+              {!sync?.cantSeeFiles && !!sync?.needsAccess?.length && (
                 <div className="warn-box">
                   SynTeX can't open {sync.needsAccess.length === 1 ? 'one file' : `${sync.needsAccess.length} files`} of this
                   project yet: {sync.needsAccess.slice(0, 6).join(', ')}
@@ -273,7 +302,7 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
       {picking && (
         <div className="picking">
           <span className="grow muted">
-            {picking === 'folder' ? 'Choose the shared folder' : 'Choose the files'} in the browser tab SynTeX opened, then come back here.
+            {picking}
           </span>
           <button onClick={() => pickAbort.current?.abort()}>Cancel</button>
         </div>

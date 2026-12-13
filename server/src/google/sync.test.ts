@@ -192,6 +192,40 @@ test('presence: others\' records are read, stale ones hidden; ours is written', 
   assert.ok(!('email' in mine), 'no e-mail address in presence records');
 });
 
+test('a co-author who can\'t see the files is told where to choose them, and gets them once chosen', async () => {
+  // drive.file: picking the folder gives access to the folder, not to what's inside it.
+  const root = fake.byName('SynTeX – paper')!;
+  const byPath = (name: string) => fake.byName(name)!.id;
+  for (const f of fake.files.values()) if (f.id !== root.id) fake.hidden.add(f.id);
+  try {
+    const C = join(tmp, 'projects', await sync.joinProject(root.id));
+    await engine(C).flush();
+    let st = engine(C).getStatus();
+    assert.equal(st.cantSeeFiles, true);
+    assert.equal(st.needsAccessIn, root.id, 'choose in the project folder');
+    assert.ok(!existsSync(join(C, 'main.tex')));
+
+    // Everything in the project folder chosen, subfolders included (but not what's in them)
+    for (const n of ['.syntex-project.json', 'main.tex', 'notes.txt', 'sections', 'figures']) fake.hidden.delete(byPath(n));
+    await engine(C).flush();
+    st = engine(C).getStatus();
+    assert.equal(st.cantSeeFiles, false);
+    assert.equal(get(C, 'main.tex'), get(A, 'main.tex'));
+    assert.equal(JSON.parse(get(C, '.syntex/config.json')).main, 'main.tex', 'main file set once visible');
+    assert.deepEqual(st.needsAccess, ['figures/fig.png', 'sections/introduction.tex', 'sections/method.tex']);
+    assert.equal(st.needsAccessIn, byPath('figures'), 'then choose inside the first subfolder');
+
+    fake.hidden.clear();
+    await engine(C).flush();
+    st = engine(C).getStatus();
+    assert.deepEqual(st.needsAccess, []);
+    assert.equal(st.needsAccessIn, null);
+    assert.equal(get(C, 'sections/method.tex'), 'Yöntem.\n');
+  } finally {
+    fake.hidden.clear();
+  }
+});
+
 test('unlinking stops syncing and keeps the files', async () => {
   await sync.unlinkDrive(B);
   assert.ok(!sync.isLinkedToDrive(B));

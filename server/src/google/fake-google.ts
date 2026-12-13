@@ -27,6 +27,8 @@ export interface FakeGoogle {
   maxRevisionAge: number;
   requests: string[];
   tokenRequests: Record<string, string>[];
+  /** Files this account can't see (drive.file: not created by it, not picked): not listed, 404 when asked for. */
+  hidden: Set<string>;
   /** Simulate someone editing a Doc in the browser. */
   editDoc(id: string, text: string): void;
   byName(name: string): FakeFile | undefined;
@@ -106,6 +108,7 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
     maxRevisionAge: 50,
     requests: [],
     tokenRequests: [],
+    hidden: new Set(),
     editDoc(id, text) {
       setDocText(files.get(id)!, text);
     },
@@ -151,7 +154,7 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
       // --- Docs
       let m = /^\/docs\/v1\/documents\/([^/:]+)(:batchUpdate)?$/.exec(path);
       if (m) {
-        const f = files.get(m[1]);
+        const f = fake.hidden.has(m[1]) ? undefined : files.get(m[1]);
         if (!f || f.mimeType !== DOC_MIME) return err(404, 'Document not found');
         if (!m[2]) return send(200, docJson(f));
         const { requests, writeControl } = JSON.parse(body.toString()) as { requests: Req[]; writeControl?: { targetRevisionId?: string } };
@@ -185,7 +188,7 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
       }
       m = /^\/upload\/drive\/v3\/files\/([^/]+)$/.exec(path);
       if (m && req.method === 'PATCH') {
-        const f = files.get(m[1]);
+        const f = fake.hidden.has(m[1]) ? undefined : files.get(m[1]);
         if (!f) return err(404, 'File not found');
         f.data = body;
         f.version++;
@@ -196,7 +199,7 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
       if (path === '/drive/v3/files' && req.method === 'GET') {
         const q = url.searchParams.get('q') ?? '';
         const parents = [...q.matchAll(/'([^']+)' in parents/g)].map((x) => x[1]);
-        const list = [...files.values()].filter((f) => !f.trashed && f.parents.some((p) => parents.includes(p)));
+        const list = [...files.values()].filter((f) => !f.trashed && !fake.hidden.has(f.id) && f.parents.some((p) => parents.includes(p)));
         return send(200, { files: list.map(meta) });
       }
       if (path === '/drive/v3/files' && req.method === 'POST') {
@@ -211,7 +214,7 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
       }
       m = /^\/drive\/v3\/files\/([^/]+)$/.exec(path);
       if (m) {
-        const f = files.get(m[1]);
+        const f = fake.hidden.has(m[1]) ? undefined : files.get(m[1]);
         if (!f) return err(404, 'File not found');
         if (req.method === 'GET') {
           if (url.searchParams.get('alt') === 'media') {

@@ -218,6 +218,13 @@ export interface SyncStatus {
   presence?: Presence[];
   /** Files listed in the shared project that this account can't open yet (see "Grant access"). */
   needsAccess?: string[];
+  /**
+   * This account can't see the project's files at all, not even its file list: Google only lets
+   * SynTeX open files the user picked, and picking a folder doesn't include what's inside.
+   */
+  cantSeeFiles?: boolean;
+  /** The Drive folder to choose the missing files in (the nearest one this account can see). */
+  needsAccessIn?: string | null;
   me?: string;
 }
 
@@ -245,6 +252,8 @@ export class SyncEngine {
     notices: [],
     presence: [],
     needsAccess: [],
+    cantSeeFiles: false,
+    needsAccessIn: null,
   };
   private noticed = new Set<string>();
   private me: { sub: string; name: string } | null = null;
@@ -253,6 +262,7 @@ export class SyncEngine {
   private peers = new Map<string, { version?: string; data: Presence }>();
   private manifestVersion?: string;
   private manifestFiles: Record<string, string> = {};
+  private manifestMain: string | null = null;
   private manifestDirty = false;
   private backoffUntil = 0;
   private savedState = '';
@@ -625,6 +635,7 @@ export class SyncEngine {
     s.folders = folders;
 
     // Files and their paths; the manifest and presence records are handled separately.
+    let manifestSeen = false;
     const remote = new Map<string, { path: string; file: DriveFile }>();
     const byPath = new Map<string, string>();
     for (const f of listing.values()) {
@@ -634,6 +645,7 @@ export class SyncEngine {
         continue;
       }
       if (f.parents?.includes(s.folderId) && f.name === MANIFEST_NAME) {
+        manifestSeen = true;
         if (!s.manifestId) s.manifestId = f.id;
         if (f.id === s.manifestId && f.version !== this.manifestVersion) await this.readManifest(f);
         continue;
@@ -715,6 +727,29 @@ export class SyncEngine {
       .filter(([, id]) => !visible.has(id))
       .map(([p]) => p)
       .sort();
+    this.status.cantSeeFiles = !manifestSeen;
+    this.status.needsAccessIn = this.status.cantSeeFiles ? s.folderId : this.folderToChooseIn(this.status.needsAccess[0]);
+    if (manifestSeen) await this.adoptMain();
+  }
+
+  /** The nearest folder of `path` this account can see, to choose the file (or its folder) in. */
+  private folderToChooseIn(path: string | undefined): string | null {
+    if (path === undefined) return null;
+    let dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+    while (dir && !(dir in this.state.folders)) dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '';
+    return this.state.folders[dir] ?? this.state.folderId;
+  }
+
+  /**
+   * Sets the main file from the shared project's file list, once this account can open it, if
+   * none is set here yet (joining couldn't when the files weren't visible then).
+   */
+  private async adoptMain() {
+    const main = this.manifestMain;
+    const config = join(this.dir, '.syntex', 'config.json');
+    if (!main || !this.state.files[main] || existsSync(config)) return;
+    await mkdir(join(this.dir, '.syntex'), { recursive: true });
+    await writeFile(config, JSON.stringify({ main }, null, 2));
   }
 
   /** A file that's on Drive but not synced here yet. */
@@ -818,6 +853,7 @@ export class SyncEngine {
     try {
       const m = JSON.parse((await drive.download(f.id)).toString('utf8')) as Manifest;
       this.manifestFiles = { ...(m.files ?? {}) };
+      this.manifestMain = typeof m.main === 'string' ? m.main : null;
       for (const [p, file] of Object.entries(this.state.files)) this.manifestFiles[p] = file.id;
       if (m.presenceFolderId && !this.state.presenceId) this.state.presenceId = m.presenceFolderId;
       this.manifestVersion = f.version;

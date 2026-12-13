@@ -56,6 +56,12 @@ export function PickPage({ id }: { id: string }) {
       {(state === 'ready' || state === 'picking') && (
         <>
           <p>Choose {what} in Google's window.</p>
+          {kind === 'files' && (
+            <p className="hint">
+              Select everything in the folder (Ctrl+A), subfolders included, and press Select. Google only lets SynTeX open
+              files you choose; SynTeX asks again for files inside subfolders.
+            </p>
+          )}
           {email && (
             <p className="hint">
               SynTeX is connected as <b>{email}</b>. If Google shows another account, switch to this one.

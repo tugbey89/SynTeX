@@ -80,6 +80,10 @@ export interface SyncStatus {
   notices?: SyncNotice[];
   presence?: Peer[];
   needsAccess?: string[];
+  /** This account can't see the project's files at all yet (picking a folder doesn't include its files) */
+  cantSeeFiles?: boolean;
+  /** The Drive folder to choose the missing files in */
+  needsAccessIn?: string | null;
   me?: string;
 }
 

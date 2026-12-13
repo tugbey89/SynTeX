@@ -111,7 +111,7 @@ export async function showPicker(kind: 'folder' | 'files', parent?: string): Pro
       .addView(view)
       .setOAuthToken(cfg.token)
       .setDeveloperKey(cfg.apiKey)
-      .setTitle(kind === 'folder' ? 'Choose the shared SynTeX project folder' : 'Choose the project\'s files to give SynTeX access')
+      .setTitle(kind === 'folder' ? 'Choose the shared SynTeX project folder' : 'Select everything here (Ctrl+A) so SynTeX can open the project\'s files')
       .enableFeature(picker.Feature.SUPPORT_DRIVES)
       .setCallback((data) => {
         if (data.action === picker.Action.PICKED) resolve(data.docs ?? []);

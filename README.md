@@ -156,7 +156,11 @@ to different journal formats in one click.
   changes sharing settings.
 - Co-authors choose **Open a shared project → Choose from Google Drive…** and pick that folder. SynTeX downloads it
   (into a new project, or an empty folder chosen on the desktop) and keeps it in sync. Everyone uses SynTeX on their own
-  computer and compiles there.
+  computer and compiles there. In the desktop app Google's chooser opens in the system browser, where you're signed in
+  to Google, and the choice comes back to SynTeX.
+- Google lets SynTeX open only the files a co-author chose, and choosing a folder doesn't include what's in it. So after
+  the folder, SynTeX asks to choose its files: select everything (Ctrl+A) and press Select, and again inside each
+  subfolder it asks about. Cancelled? **☁ Drive** keeps offering **Choose the files in Google Drive**.
 - While a shared project is open, SynTeX saves as you type (after a 1.5-second pause) and sends the change to the Doc as
   a small edit; others' changes arrive within a few seconds and are applied in the editor without moving your cursor
   (Ctrl+Z undoes only your own typing). **Save and compile** first sends your pending changes and fetches everyone's
