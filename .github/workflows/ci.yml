@@ -15,7 +15,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # macOS minutes cost ten times as much on a private repository, so the macOS job (tests and
+        # the .dmg) runs only when started by hand: Actions → CI → Run workflow.
+        os: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["ubuntu-latest", "windows-latest", "macos-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -32,6 +34,14 @@ jobs:
         run: |
           mkdir -p bin
           curl -fsSL -o "$RUNNER_TEMP/tectonic.tar.gz" "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-unknown-linux-musl.tar.gz"
+          tar -xzf "$RUNNER_TEMP/tectonic.tar.gz" -C bin
+
+      - name: Download Tectonic (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p bin
+          arch=$([ "$(uname -m)" = arm64 ] && echo aarch64 || echo x86_64)
+          curl -fsSL -o "$RUNNER_TEMP/tectonic.tar.gz" "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-${arch}-apple-darwin.tar.gz"
           tar -xzf "$RUNNER_TEMP/tectonic.tar.gz" -C bin
 
       - name: Download Tectonic (Windows)
@@ -58,4 +68,15 @@ jobs:
         with:
           name: SynTeX-Windows-installer
           path: desktop/release/*.exe
+          if-no-files-found: error
+
+      - name: Build the macOS app
+        if: runner.os == 'macOS'
+        run: npm run dist:mac
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: SynTeX-macOS
+          path: desktop/release/*.dmg
           if-no-files-found: error

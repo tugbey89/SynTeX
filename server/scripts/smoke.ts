@@ -1,4 +1,4 @@
-// End-to-end check of the server on the current platform (used by CI on Windows and Linux):
+// End-to-end check of the server on the current platform (used by CI on Linux, Windows and macOS):
 // creates a project with a subfolder, compiles it with Tectonic, and checks paths, SyncTeX,
 // renaming, linked folders and journal conversion. Needs Tectonic (TECTONIC, bin/ or PATH).
 //

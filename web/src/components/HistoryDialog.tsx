@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { diffLines, type LineOp } from '../../../shared/diff.ts';
 import { api, type FileVersion } from '../api';
 import { Dialog, useAsyncAction } from './Dialog';
+import { keys } from '../lib/platform';
 
 interface Props {
   project: string;
@@ -164,7 +165,7 @@ export function HistoryDialog({ project, path, current, onRestore, onClose }: Pr
               <>
                 <p className="hint">
                   Restoring replaces the current text: <span className="del-count">−{removed}</span> lines go,{' '}
-                  <span className="ins-count">+{added}</span> lines come back. You can undo it with Ctrl+Z, and the current text
+                  <span className="ins-count">+{added}</span> lines come back. You can undo it with {keys('Ctrl+Z')}, and the current text
                   is kept as a "before restore" version.
                 </p>
                 {hunks(diff).map((h, i) => (

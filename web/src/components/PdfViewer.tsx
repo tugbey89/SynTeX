@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { GlobalWorkerOptions, getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { keys } from '../lib/platform';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -187,7 +188,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse }: Props)
         )}
       </div>
       <div className="pdf-scroll" ref={scroller}>
-        {!url && <div className="placeholder">No PDF yet. Press Ctrl+S to compile.</div>}
+        {!url && <div className="placeholder">No PDF yet. Press {keys('Ctrl+S')} to compile.</div>}
         {error && <div className="placeholder error">Couldn't load the PDF: {error}</div>}
         <div ref={pagesHost} onDoubleClick={onDoubleClick} />
       </div>

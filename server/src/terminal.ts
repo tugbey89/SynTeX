@@ -8,7 +8,10 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import websocket from '@fastify/websocket';
 import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { platform } from 'node:os';
+import { dirname, join } from 'node:path';
 import type { Diagnostic } from './compiler.ts';
 import { findTectonic } from './compiler.ts';
 import { HttpError, projectDir } from './paths.ts';
@@ -18,8 +21,29 @@ let ptyModule: Promise<Pty> | null = null;
 
 /** Loaded on first use, so the rest of the app works even if the native module is missing. */
 function loadPty(): Promise<Pty> {
-  ptyModule ??= import('node-pty').then((m) => ((m as { default?: Pty }).default ?? m) as Pty);
+  ptyModule ??= Promise.resolve()
+    .then(makeSpawnHelperExecutable)
+    .then(() => import('node-pty'))
+    .then((m) => ((m as { default?: Pty }).default ?? m) as Pty);
   return ptyModule;
+}
+
+/**
+ * On macOS node-pty starts shells through a small `spawn-helper` program, but npm installs its
+ * prebuilt copy without the executable bit ("posix_spawnp failed"). Sets it if it's missing; in
+ * the packaged app the helper lies in app.asar.unpacked, where node-pty itself looks for it.
+ */
+export function makeSpawnHelperExecutable() {
+  if (platform() !== 'darwin') return;
+  try {
+    const dir = dirname(createRequire(import.meta.url).resolve('node-pty/package.json')).replace(/\.asar([/\\])/, '.asar.unpacked$1');
+    for (const sub of [`prebuilds/darwin-${process.arch}`, 'build/Release']) {
+      const helper = join(dir, sub, 'spawn-helper');
+      if (existsSync(helper) && !(statSync(helper).mode & 0o111)) chmodSync(helper, 0o755);
+    }
+  } catch {
+    /* node-pty missing, or a read-only install: loading it reports the problem */
+  }
 }
 
 /** The user's shell; a login shell on Linux and macOS, so PATH matches their own terminal. */

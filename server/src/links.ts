@@ -53,7 +53,12 @@ export function nameFromFolder(folder: string): string {
 export async function linkFolder(input: string): Promise<string> {
   const raw = (input ?? '').trim();
   if (!raw || !isAbsolute(raw)) {
-    const example = process.platform === 'win32' ? 'C:\\Users\\name\\papers\\new-paper' : '/home/name/papers/new-paper';
+    const example =
+      process.platform === 'win32'
+        ? 'C:\\Users\\name\\papers\\new-paper'
+        : process.platform === 'darwin'
+          ? '/Users/name/papers/new-paper'
+          : '/home/name/papers/new-paper';
     throw new HttpError(400, `Enter the full path of the folder (e.g. ${example})`);
   }
   let path: string;

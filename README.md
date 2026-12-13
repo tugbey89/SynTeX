@@ -207,7 +207,9 @@ to different journal formats in one click.
 
 ## Installation
 
-Requirements: Node.js 22+ and [Tectonic](https://tectonic-typesetting.github.io). Works on Linux and Windows.
+Requirements: Node.js 22+ and [Tectonic](https://tectonic-typesetting.github.io). Works on Linux, Windows and macOS.
+On a Mac, shortcuts use ⌘ where this README says Ctrl (⌘S, ⌘O, ⌘/…) and the interface shows them that way; Ctrl+`
+(terminal) stays Ctrl, and in the terminal Ctrl+C always interrupts while ⌘C/⌘V copy and paste.
 
 ```bash
 npm install
@@ -216,6 +218,8 @@ npm install
 The terminal uses `node-pty`, a native module. It ships prebuilt binaries for Windows and macOS; on Linux `npm install`
 compiles it, which needs `python3`, `make` and a C++ compiler (`sudo apt install build-essential python3`). If npm
 skipped its install script, run `npm rebuild node-pty`. Without it everything else works; the terminal says it's missing.
+On macOS npm installs node-pty's helper program without permission to run; `npm install` fixes that
+(`desktop/scripts/node-pty-permissions.mjs`), and so does SynTeX when it starts a terminal.
 
 ### Tectonic
 
@@ -237,6 +241,14 @@ For Windows x64 (PowerShell, in this folder):
 ```powershell
 Invoke-WebRequest -Uri "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-pc-windows-msvc.zip" -OutFile tectonic.zip
 Expand-Archive tectonic.zip -DestinationPath bin -Force
+```
+
+For macOS, with [Homebrew](https://brew.sh) (`brew install tectonic`, found through `PATH`), or the release build in
+`bin/` (Apple silicon; use `x86_64-apple-darwin` for an Intel Mac):
+
+```bash
+curl -L -o /tmp/tectonic.tar.gz "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-aarch64-apple-darwin.tar.gz"
+tar -xzf /tmp/tectonic.tar.gz -C bin/
 ```
 
 The first compile can take a few minutes while packages download; later compiles take a few seconds.
@@ -295,6 +307,13 @@ sudo sh desktop/scripts/install-apparmor-profile.sh
 opened folders are kept in `%APPDATA%\SynTeX` (on Linux: `~/.config/syntex`). New file and project names must also be
 valid on Windows (no `< > : " | ? * \`, no trailing dot or space, no reserved names such as `CON` or `aux`).
 
+**macOS:** `npm run desktop` works the same way (install the Xcode command line tools for git: `xcode-select --install`).
+Projects go to `~/Documents/SynTeX`; settings are kept in `~/.config/syntex`, as on Linux. SynTeX has the usual Mac
+menus (SynTeX, File, Edit, View, Window, Help), and closing its window quits it. Started from the Finder or the Dock, the
+app takes `PATH` from your login shell, so Tectonic, git and `claude` installed with Homebrew are found; other variables
+from your shell profile (such as `ANTHROPIC_API_KEY`) still aren't seen, so use `ant auth login` or the **AI** button.
+File names that differ only in case are the same file on a Mac, as on Windows.
+
 **Packaging (Linux):**
 
 ```bash
@@ -315,8 +334,22 @@ Produces `desktop/release/SynTeX-Setup-<version>-x64.exe`, an installer that ins
 admin rights and adds Start menu and desktop shortcuts. The installer isn't code-signed, so Windows SmartScreen asks for
 confirmation the first time ("More info" → "Run anyway").
 
+**Packaging (macOS):** run this on a Mac, with the macOS `bin/tectonic` in place (the Homebrew one isn't bundled):
+
+```bash
+npm run dist:mac
+```
+
+Produces `desktop/release/SynTeX-<version>-<arch>.dmg` for the Mac's own processor (`arm64` on Apple silicon, `x64` on
+Intel). Open it and drag SynTeX to Applications. The app has no Apple Developer ID signature (only an ad-hoc one) and
+isn't notarized, so the first time macOS refuses to open it: right-click SynTeX in Applications → **Open** → **Open**,
+or **System Settings → Privacy & Security → Open Anyway**. If macOS says the app "is damaged" (a copy downloaded from
+the internet), run `xattr -cr /Applications/SynTeX.app` once.
+
 **CI:** `.github/workflows/ci.yml` runs type checks, tests and an end-to-end smoke test (`server/scripts/smoke.ts`:
-compile, SyncTeX, paths) on Linux and Windows, and builds the Windows installer as a downloadable artifact.
+compile, SyncTeX, paths) on Linux and Windows, and builds the Windows installer as a downloadable artifact. Started by
+hand (**Actions → CI → Run workflow**), it also runs them on macOS and builds the `.dmg`; that job isn't run on every
+push because macOS minutes cost ten times as much on a private repository.
 
 ### In the browser (development)
 
@@ -348,4 +381,4 @@ projects/ Paper projects (build output in each project's .syntex/ folder)
 2. ~~Projects and references: new projects/files, image uploads, BibTeX from DOI~~
 3. ~~Journal conversion: APS, AIP, ACS, RSC and Elsevier journals~~
 4. ~~AI features: writing assistant, error fixes, journal requirement review~~
-5. Polish: ~~SyncTeX (PDF ↔ source)~~, ~~desktop package (Linux AppImage)~~ (later: .deb, Windows/macOS)
+5. Polish: ~~SyncTeX (PDF ↔ source)~~, ~~desktop package (Linux AppImage, Windows installer, macOS .dmg)~~ (later: .deb, signed builds)

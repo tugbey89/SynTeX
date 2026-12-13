@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { showPicker } from '../lib/picker';
+import { keys } from '../lib/platform';
 
 /**
  * The page the desktop app opens in the system browser to choose from Google Drive (see
@@ -58,7 +59,7 @@ export function PickPage({ id }: { id: string }) {
           <p>Choose {what} in Google's window.</p>
           {kind === 'files' && (
             <p className="hint">
-              Select everything in the folder (Ctrl+A), subfolders included, and press Select. Google only lets SynTeX open
+              Select everything in the folder ({keys('Ctrl+A')}), subfolders included, and press Select. Google only lets SynTeX open
               files you choose; SynTeX asks again for files inside subfolders.
             </p>
           )}

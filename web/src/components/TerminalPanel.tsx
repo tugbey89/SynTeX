@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import type { Diagnostic } from '../api';
+import { IS_MAC } from '../lib/platform';
 
 /** Starts Claude Code in a new shell with the compile problems as its first message. */
 export interface ClaudeRequest {
@@ -88,8 +89,9 @@ export function TerminalPanel({ project, folder, visible, claude, onHide, onClos
       // Leave these to the app: toggle terminal, save and compile (also keeps ^S from freezing output)
       if (isTerminalShortcut(e)) return false;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 's') return false;
-      // Copy: Ctrl+Shift+C, or Ctrl+C while text is selected (otherwise Ctrl+C interrupts)
-      const copy = e.ctrlKey && e.key.toLowerCase() === 'c' && (e.shiftKey || t.hasSelection());
+      // Copy: Ctrl+Shift+C, or Ctrl+C while text is selected (otherwise Ctrl+C interrupts).
+      // On a Mac ⌘C copies (through the Edit menu) and Ctrl+C always interrupts, as in Terminal.
+      const copy = !IS_MAC && e.ctrlKey && e.key.toLowerCase() === 'c' && (e.shiftKey || t.hasSelection());
       if (copy) {
         if (t.hasSelection()) void navigator.clipboard?.writeText(t.getSelection());
         t.clearSelection();
@@ -97,7 +99,7 @@ export function TerminalPanel({ project, folder, visible, claude, onHide, onClos
         return false;
       }
       // Paste: let the browser fire its paste event, which xterm handles
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'v') return false;
+      if (!IS_MAC && e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'v') return false;
       // After the shell has ended, Enter starts a new one
       if (endedRef.current && e.key === 'Enter') {
         setSession((n) => n + 1);

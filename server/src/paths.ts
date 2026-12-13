@@ -8,8 +8,10 @@ export const PROJECTS_DIR = process.env.SYNTEX_PROJECTS ?? resolve(ROOT, 'projec
 export const WEB_DIST = process.env.SYNTEX_WEB_DIST ?? resolve(ROOT, 'web', 'dist');
 
 const IS_WINDOWS = process.platform === 'win32';
+/** Windows and macOS (APFS, HFS+) file systems ignore case by default; Linux file systems don't. */
+const CASE_INSENSITIVE_FS = IS_WINDOWS || process.platform === 'darwin';
 
-/** Per-user settings folder: %APPDATA%\SynTeX on Windows, ~/.config/syntex elsewhere. */
+/** Per-user settings folder: %APPDATA%\SynTeX on Windows, ~/.config/syntex on Linux and macOS. */
 export const CONFIG_DIR = IS_WINDOWS
   ? join(process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming'), 'SynTeX')
   : join(homedir(), '.config', 'syntex');
@@ -20,9 +22,9 @@ export const CONFIG_DIR = IS_WINDOWS
  */
 export const LINKS_FILE = process.env.SYNTEX_LINKS ?? join(CONFIG_DIR, 'linked-projects.json');
 
-/** Compares file system paths; Windows paths are case-insensitive. */
+/** Compares file system paths; Windows and macOS paths are case-insensitive. */
 export function samePath(a: string, b: string): boolean {
-  return IS_WINDOWS ? a.toLowerCase() === b.toLowerCase() : a === b;
+  return CASE_INSENSITIVE_FS ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 /** Is `path` the folder `dir` itself or inside it? (".gitignore" isn't inside ".git".) */

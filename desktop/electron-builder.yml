@@ -9,6 +9,10 @@ files:
 extraResources:
   - from: ../web/dist
     to: web
+# The terminal's native module and its helper programs (spawn-helper on macOS, conpty/winpty on
+# Windows) must be real files on disk, not inside app.asar; node-pty looks in app.asar.unpacked.
+asarUnpack:
+  - node_modules/node-pty/**
 linux:
   target: [AppImage]
   # Tectonic for Linux is bundled from bin/tectonic.
@@ -30,6 +34,19 @@ win:
       to: bin
       filter: [tectonic.exe]
   artifactName: ${productName}-Setup-${version}-${arch}.${ext}
+mac:
+  target: [dmg]
+  # Tectonic for macOS is bundled from bin/tectonic (the macOS build, for the Mac's own processor).
+  extraResources:
+    - from: ../bin
+      to: bin
+      filter: [tectonic]
+  category: public.app-category.productivity
+  # Not signed with an Apple Developer ID: ad-hoc signing keeps the app runnable on Apple silicon.
+  # Hardened runtime would reject Electron's own frameworks under an ad-hoc signature.
+  identity: '-'
+  hardenedRuntime: false
+  artifactName: ${productName}-${version}-${arch}.${ext}
 nsis:
   # Per-user install without admin rights; the user can pick the folder.
   oneClick: false

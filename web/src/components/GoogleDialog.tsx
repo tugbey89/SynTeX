@@ -3,6 +3,7 @@ import { api, type GoogleStatus, type SyncStatus } from '../api';
 import { desktop } from '../desktop';
 import { pickFromDrive, picksInBrowser } from '../lib/picker';
 import { Dialog, useAsyncAction } from './Dialog';
+import { keys } from '../lib/platform';
 
 interface Props {
   project: string | null;
@@ -42,7 +43,7 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
       setPicking(
         kind === 'folder'
           ? 'Choose the shared folder in the browser tab SynTeX opened, then come back here.'
-          : 'Google only lets SynTeX open files you choose. In the browser tab SynTeX opened, select everything (Ctrl+A) and press Select.',
+          : keys('Google only lets SynTeX open files you choose. In the browser tab SynTeX opened, select everything (Ctrl+A) and press Select.'),
       );
     }
     try {

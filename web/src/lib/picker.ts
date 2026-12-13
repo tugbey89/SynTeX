@@ -7,6 +7,7 @@
 // the system browser, where the user is signed in, and waits for the choice it reports.
 import { api } from '../api';
 import { desktop } from '../desktop';
+import { keys } from './platform';
 
 interface PickerDoc {
   id: string;
@@ -111,7 +112,7 @@ export async function showPicker(kind: 'folder' | 'files', parent?: string): Pro
       .addView(view)
       .setOAuthToken(cfg.token)
       .setDeveloperKey(cfg.apiKey)
-      .setTitle(kind === 'folder' ? 'Choose the shared SynTeX project folder' : 'Select everything here (Ctrl+A) so SynTeX can open the project\'s files')
+      .setTitle(kind === 'folder' ? 'Choose the shared SynTeX project folder' : keys('Select everything here (Ctrl+A) so SynTeX can open the project\'s files'))
       .enableFeature(picker.Feature.SUPPORT_DRIVES)
       .setCallback((data) => {
         if (data.action === picker.Action.PICKED) resolve(data.docs ?? []);

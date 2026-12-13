@@ -3,6 +3,7 @@ import { diffWords } from '../../../shared/diff.ts';
 import { api, type AiProvider, type AiSource, type AiStatus, type AiTask, type Diagnostic, type FixEdit, type RewriteAction } from '../api';
 import { Dialog, useAsyncAction } from './Dialog';
 import type { TextSelection } from './Editor';
+import { keys } from '../lib/platform';
 
 /** Word-level diff: deletions in red strikethrough, insertions in green. */
 export function DiffView({ before, after }: { before: string; after: string }) {
@@ -282,7 +283,7 @@ export function FixDialog({ request, otherFiles = [], onApply, onOpenSettings, o
       wide
       footer={
         <>
-          <span className="footer-note">The change is applied in the editor; undo with Ctrl+Z, or save and compile with Ctrl+S.</span>
+          <span className="footer-note">{keys('The change is applied in the editor; undo with Ctrl+Z, or save and compile with Ctrl+S.')}</span>
           <button onClick={onClose}>Cancel</button>
           {result && !result.edits.length && (
             <button onClick={ask} disabled={busy}>
@@ -453,7 +454,7 @@ export function AssistDialog({ selection, onReplace, onOpenSettings, onClose }: 
         </>
       )}
       <p className="hint">
-        Shortcut: select text and press <kbd>Ctrl+Shift+A</kbd>. With no selection, the paragraph at the cursor is used. The AI is
+        Shortcut: select text and press <kbd>{keys('Ctrl+Shift+A')}</kbd>. With no selection, the paragraph at the cursor is used. The AI is
         told not to add new findings or citations; still, read the changes before accepting them.
       </p>
     </Dialog>

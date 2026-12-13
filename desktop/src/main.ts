@@ -1,8 +1,10 @@
 // SynTeX desktop app: starts the Fastify server in this process and opens the interface
 // in an Electron window. The server is reachable only from 127.0.0.1.
 import { BrowserWindow, Menu, app, dialog, ipcMain, shell, type MenuItemConstructorOptions } from 'electron';
+import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { delimiter, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const HERE = import.meta.dirname; // desktop/dist (development) or app.asar/dist (packaged)
@@ -16,6 +18,7 @@ const PREFERRED_PORT = 41731;
 
 let serverUrl = '';
 let mainWindow: BrowserWindow | null = null;
+const IS_MAC = process.platform === 'darwin';
 
 // Windows groups taskbar buttons and pinned shortcuts by this id; it must match the installer's appId.
 if (process.platform === 'win32') app.setAppUserModelId('app.syntex.desktop');
@@ -35,7 +38,31 @@ app.on('window-all-closed', () => app.quit());
 
 // --- Environment ----------------------------------------------------------
 
+/**
+ * Apps opened from the Finder or the Dock get only the system PATH (/usr/bin:/bin:…), so programs
+ * installed with Homebrew or in the user's own folders (tectonic, git, npm, claude) aren't found.
+ * Takes the PATH from the user's login shell, as their own terminal has it, and adds the usual
+ * Homebrew folders in case the shell can't be asked.
+ */
+function fixMacPath() {
+  if (!IS_MAC) return;
+  const parts = (process.env.PATH ?? '').split(delimiter).filter(Boolean);
+  try {
+    const shellPath = execFileSync(process.env.SHELL || '/bin/zsh', ['-l', '-c', 'printf %s "$PATH"'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    parts.unshift(...shellPath.trim().split(delimiter).filter(Boolean));
+  } catch {
+    /* a broken or slow shell profile: fall back to the usual folders */
+  }
+  parts.push('/opt/homebrew/bin', '/usr/local/bin', join(homedir(), '.local', 'bin'), join(homedir(), '.cargo', 'bin'));
+  process.env.PATH = [...new Set(parts)].join(delimiter);
+}
+
 function configureEnvironment(): string {
+  fixMacPath();
   const projects = process.env.SYNTEX_PROJECTS ?? join(app.getPath('documents'), 'SynTeX');
   if (!existsSync(projects)) {
     mkdirSync(projects, { recursive: true });
@@ -179,7 +206,37 @@ function createWindow() {
 }
 
 function buildMenu(projectsDir: string) {
+  const checkUpdates: MenuItemConstructorOptions = {
+    label: 'Check for Updates…',
+    click: () => mainWindow?.webContents.send('syntex:check-updates'),
+  };
+  const about = () =>
+    void dialog.showMessageBox({
+      title: 'SynTeX',
+      message: `SynTeX ${app.getVersion()}`,
+      detail: `AI-assisted LaTeX editor that runs locally.\n\nProjects: ${projectsDir}`,
+    });
   const template: MenuItemConstructorOptions[] = [
+    // On macOS the first menu is the app menu, named after the app (About, Hide, Quit…).
+    ...(IS_MAC
+      ? [
+          {
+            label: app.name,
+            submenu: [
+              { label: 'About SynTeX', click: about },
+              checkUpdates,
+              { type: 'separator' },
+              { role: 'services' },
+              { type: 'separator' },
+              { role: 'hide' },
+              { role: 'hideOthers' },
+              { role: 'unhide' },
+              { type: 'separator' },
+              { role: 'quit' },
+            ],
+          } as MenuItemConstructorOptions,
+        ]
+      : []),
     {
       label: 'File',
       submenu: [
@@ -188,13 +245,13 @@ function buildMenu(projectsDir: string) {
           accelerator: 'CmdOrCtrl+O',
           click: () => mainWindow?.webContents.send('syntex:open-folder'),
         },
-        { label: 'Show Projects Folder', click: () => void shell.openPath(projectsDir) },
+        { label: IS_MAC ? 'Show Projects Folder in Finder' : 'Show Projects Folder', click: () => void shell.openPath(projectsDir) },
         { type: 'separator' },
-        { role: 'quit', label: 'Quit' },
+        IS_MAC ? { role: 'close' } : { role: 'quit', label: 'Quit' },
       ],
     },
     // On macOS copy/paste shortcuts don't work without a menu.
-    ...(process.platform === 'darwin' ? [{ role: 'editMenu' } as MenuItemConstructorOptions] : []),
+    ...(IS_MAC ? [{ role: 'editMenu' } as MenuItemConstructorOptions] : []),
     {
       label: 'View',
       submenu: [
@@ -208,21 +265,10 @@ function buildMenu(projectsDir: string) {
         { role: 'togglefullscreen', label: 'Full Screen' },
       ],
     },
+    ...(IS_MAC ? [{ role: 'windowMenu' } as MenuItemConstructorOptions] : []),
     {
       label: 'Help',
-      submenu: [
-        { label: 'Check for Updates…', click: () => mainWindow?.webContents.send('syntex:check-updates') },
-        { type: 'separator' },
-        {
-          label: 'About SynTeX',
-          click: () =>
-            void dialog.showMessageBox({
-              title: 'SynTeX',
-              message: `SynTeX ${app.getVersion()}`,
-              detail: `AI-assisted LaTeX editor that runs locally.\n\nProjects: ${projectsDir}`,
-            }),
-        },
-      ],
+      submenu: IS_MAC ? [checkUpdates] : [checkUpdates, { type: 'separator' }, { label: 'About SynTeX', click: about }],
     },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -272,6 +318,8 @@ async function main() {
   try {
     const projectsDir = configureEnvironment();
     serverUrl = await startBackend();
+    // The development build has no app bundle icon; the packaged app's comes from electron-builder.
+    if (IS_MAC && !app.isPackaged) app.dock?.setIcon(join(HERE, '..', 'build', 'icon.png'));
     buildMenu(projectsDir);
     createWindow();
   } catch (err) {

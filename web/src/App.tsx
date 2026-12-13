@@ -33,6 +33,7 @@ import { ProjectsDialog } from './components/ProjectsDialog';
 import { UpdateDialog } from './components/UpdateDialog';
 import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import { extractLabels, type CompletionData } from './lib/completions';
+import { keys } from './lib/platform';
 
 const AUTO_COMPILE_DELAY = 1500;
 /** In a project synced with Google Drive, typing is saved after this pause. */
@@ -916,7 +917,7 @@ export function App() {
     choosing.current?.abort();
     const ctl = new AbortController();
     choosing.current = ctl;
-    const hint = 'In the browser tab SynTeX opened, select the new files (or everything, Ctrl+A) and press Select.';
+    const hint = keys('In the browser tab SynTeX opened, select the new files (or everything, Ctrl+A) and press Select.');
     try {
       // A new folder needs choosing before the files in it, so this can take a round per folder.
       for (let round = 0; round < 10 && !ctl.signal.aborted; round++) {
@@ -1100,7 +1101,7 @@ export function App() {
       if (!boxes.length) {
         setMessage(
           dirtyRef.current.size
-            ? 'This line wasn\'t found in the PDF. You have unsaved changes; compile with Ctrl+S first.'
+            ? keys('This line wasn\'t found in the PDF. You have unsaved changes; compile with Ctrl+S first.')
             : 'This line wasn\'t found in the PDF (it may be in the preamble, a comment, or produce no output).',
         );
         return;
@@ -1190,7 +1191,7 @@ export function App() {
         )}
         <span className="sep" />
         <button className="primary" onClick={saveAndCompile} disabled={compiling || !main}>
-          {compiling ? 'Compiling…' : 'Save and compile'} <kbd>Ctrl+S</kbd>
+          {compiling ? 'Compiling…' : 'Save and compile'} <kbd>{keys('Ctrl+S')}</kbd>
         </button>
         <label className="toggle" title="Compile automatically as you type">
           <input
@@ -1210,7 +1211,7 @@ export function App() {
         <button onClick={openConvert} disabled={!project || !main} title="Convert the draft to a journal format">
           ⇄<span className="label"> Convert to journal</span>
         </button>
-        <button onClick={assist} disabled={!editorDoc || previewing} title="Edit the selected text with AI (Ctrl+Shift+A)">
+        <button onClick={assist} disabled={!editorDoc || previewing} title={keys('Edit the selected text with AI (Ctrl+Shift+A)')}>
           ✨<span className="label"> Writing assistant</span>
         </button>
         <button
@@ -1353,7 +1354,7 @@ export function App() {
                   <button
                     className={`sync-btn ${hideComments ? 'on' : ''}`}
                     onClick={() => toggleComments(!hideComments)}
-                    title={hideComments ? 'Comments are hidden; show them' : 'Hide comment lines and end-of-line comments (the text is unchanged). Ctrl+/ comments or uncomments lines.'}
+                    title={hideComments ? 'Comments are hidden; show them' : keys('Hide comment lines and end-of-line comments (the text is unchanged). Ctrl+/ comments or uncomments lines.')}
                   >
                     {hideComments ? '% Show comments' : '% Hide comments'}
                   </button>
@@ -1363,7 +1364,7 @@ export function App() {
                 </>
               )}
               {editorPath?.endsWith('.tex') && !previewing && pdfUrl && (
-                <button className="sync-btn" onClick={syncToPdf} title="Show the cursor's line in the PDF (Alt+Enter)">
+                <button className="sync-btn" onClick={syncToPdf} title={keys('Show the cursor\'s line in the PDF (Alt+Enter)')}>
                   Show in PDF →
                 </button>
               )}
