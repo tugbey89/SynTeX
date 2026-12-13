@@ -803,6 +803,8 @@ export function App() {
 
   /** Newest sync notice already shown */
   const lastNotice = useRef<number | null>(null);
+  /** Shared files this account can't open that the banner already named */
+  const announcedNeedsAccess = useRef(new Set<string>());
 
   const refreshSync = useCallback(async () => {
     if (!project) return;
@@ -818,11 +820,21 @@ export function App() {
       lastNotice.current = newest;
       setMessage(fresh.map((n) => n.text).join(' '));
     }
+    // A co-author added files this Google account can't open yet (drive.file access): say so once each.
+    const unseen = (s.needsAccess ?? []).filter((p) => !announcedNeedsAccess.current.has(p));
+    if (unseen.length) {
+      unseen.forEach((p) => announcedNeedsAccess.current.add(p));
+      setMessage(
+        `${unseen.length === 1 ? `${unseen[0]} is` : `${unseen.length} files are`} in the shared project, but SynTeX can't open ` +
+          `${unseen.length === 1 ? 'it' : 'them'} until you choose ${unseen.length === 1 ? 'it' : 'them'} in Google Drive: click ☁ in the top bar.`,
+      );
+    }
   }, [project]);
 
   useEffect(() => {
     setSync(null);
     lastNotice.current = null;
+    announcedNeedsAccess.current = new Set();
     if (!project) return;
     refreshSync();
     const id = window.setInterval(refreshSync, driveLinked ? 2000 : 15000);
@@ -851,6 +863,8 @@ export function App() {
     [editorPath, sendPresence],
   );
 
+  /** Shared files this Google account can't open yet (or all of them, before any were chosen) */
+  const unopened = sync?.cantSeeFiles ? 1 : (sync?.needsAccess?.length ?? 0);
   const peers = sync?.presence ?? [];
   const peersKey = JSON.stringify(peers.map((p) => [p.id, p.file, p.line, p.name, p.color]));
   // Stable identities, so the editor and the file list only update when someone moved.
@@ -1178,13 +1192,17 @@ export function App() {
           </span>
         )}
         <button
-          className={`drive-status ${driveLinked ? sync?.state ?? '' : 'off'}`}
+          className={`drive-status ${!driveLinked ? 'off' : unopened && !['offline', 'disconnected', 'error'].includes(sync?.state ?? '') ? 'needs-access' : sync?.state ?? ''}`}
           onClick={openGoogle}
           title={
             driveLinked
               ? sync?.error
                 ? `Google Drive: ${sync.error}`
-                : 'Synced with Google Drive: click for sharing and sync settings'
+                : sync?.cantSeeFiles
+                  ? "SynTeX can't open this project's files in Drive yet: click to choose them"
+                  : unopened
+                    ? `SynTeX can't open ${sync!.needsAccess!.join(', ')} yet: click to choose ${unopened === 1 ? 'it' : 'them'} in Google Drive`
+                    : 'Synced with Google Drive: click for sharing and sync settings'
               : 'Share this project with Google Drive, or open a shared one'
           }
         >
@@ -1196,9 +1214,13 @@ export function App() {
                 ? '☁ Not connected'
                 : sync?.state === 'error'
                   ? '☁ Sync error'
-                  : dirty.size || sync?.pending
-                    ? '☁ Sending…'
-                    : `☁ Synced${sync?.lastSync ? ` · ${ago(sync.lastSync)}` : ''}`}
+                  : sync?.cantSeeFiles
+                    ? '☁ Choose files'
+                    : unopened
+                      ? `☁ ${unopened} file${unopened === 1 ? '' : 's'} to open`
+                      : dirty.size || sync?.pending
+                        ? '☁ Sending…'
+                        : `☁ Synced${sync?.lastSync ? ` · ${ago(sync.lastSync)}` : ''}`}
         </button>
         <button
           className={`ai-status ${aiConnected ? 'on' : 'off'}`}
