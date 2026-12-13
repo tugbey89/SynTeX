@@ -106,6 +106,8 @@ export interface AiModel {
   name: string;
   price: string;
   note: string;
+  /** Also on the provider's free tier */
+  freeTier: boolean;
 }
 
 export interface AiStatus {

@@ -331,7 +331,7 @@ app.post<P & { Body: ConvertBody }>('/api/projects/:project/convert', async (req
 app.get('/api/ai/status', async () => ({
   providers: await credentialSources(),
   models: await getModels(),
-  catalog: MODELS.map(({ id, provider, name, price, note }) => ({ id, provider, name, price, note })),
+  catalog: MODELS.map(({ id, provider, name, price, note, freeTier }) => ({ id, provider, name, price, note, freeTier })),
   defaultModel: DEFAULT_MODEL,
 }));
 

@@ -78,7 +78,13 @@ const PROVIDERS: {
     company: 'Google',
     placeholder: 'AIza…',
     env: 'GEMINI_API_KEY',
-    hint: <>Create a key in Google AI Studio → Get API key.</>,
+    hint: (
+      <>
+        Create a key in Google AI Studio → Get API key. Some models (marked “free tier” below) are free while the key's
+        Google Cloud project has no billing; then Google uses what you send, such as your paper's text, to improve its
+        products, and daily limits apply.
+      </>
+    ),
   },
 ];
 
@@ -191,13 +197,20 @@ export function AiSettingsDialog({ onChanged, onClose }: { onChanged: (s: Source
                           .filter((m) => m.provider === p.id)
                           .map((m) => (
                             <option key={m.id} value={m.id}>
-                              {m.name} ({m.price}){m.id === status.defaultModel ? ' · default' : ''}
+                              {m.name} ({m.price}){m.freeTier ? ' · free tier' : ''}
+                              {m.id === status.defaultModel ? ' · default' : ''}
                             </option>
                           ))}
                       </optgroup>
                     ))}
                   </select>
                   {current && <span className="model-note">{current.note}</span>}
+                  {current?.freeTier && (
+                    <span className="model-note free-tier-note">
+                      Free tier: free without billing, within daily limits, but Google uses what you send (your paper's
+                      text) to improve its products. With billing on, the price above applies and your text isn't used.
+                    </span>
+                  )}
                   {!connected && current && (
                     <span className="form-error">
                       {PROVIDERS.find((p) => p.id === current.provider)?.name} isn't connected; add its API key above.

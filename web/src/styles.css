@@ -330,3 +330,4 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .terminal-host { flex: 1; min-height: 0; padding: 4px 0 0 8px; overflow: hidden; }
 .terminal-host .xterm { height: 100%; }
 .topbar button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.free-tier-note { color: var(--warn); }

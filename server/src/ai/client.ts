@@ -22,6 +22,7 @@ export const MODELS = [
     name: 'Claude Fable 5.2',
     price: '$8 / $40',
     note: 'Most capable; slowest and most expensive. For demanding journal reviews.',
+    freeTier: false,
     serverFallback: true,
   },
   {
@@ -30,6 +31,7 @@ export const MODELS = [
     name: 'Claude Opus 5.5',
     price: '$4 / $20',
     note: 'Balanced and strong; a good default for fixing errors and reviews.',
+    freeTier: false,
     serverFallback: true,
   },
   {
@@ -38,6 +40,7 @@ export const MODELS = [
     name: 'Claude Sonnet 5.5',
     price: '$2 / $10',
     note: 'Faster, half the price of Opus; good for the writing assistant.',
+    freeTier: false,
     serverFallback: true,
   },
   {
@@ -47,6 +50,7 @@ export const MODELS = [
     price: '$0.10 / $0.50',
     note: 'Very cheap and fast; for simple edits such as grammar or shortening.',
     // Haiku 5.5 has no server-side fallback on refusal
+    freeTier: false,
     serverFallback: false,
   },
   {
@@ -55,6 +59,7 @@ export const MODELS = [
     name: 'GPT-6.3 Astra',
     price: '$8 / $40',
     note: 'OpenAI\'s flagship; for demanding journal reviews.',
+    freeTier: false,
     serverFallback: false,
   },
   {
@@ -63,6 +68,7 @@ export const MODELS = [
     name: 'GPT-6.2 Sol',
     price: '$2 / $10',
     note: 'OpenAI\'s everyday model; balances quality and cost.',
+    freeTier: false,
     serverFallback: false,
   },
   {
@@ -71,6 +77,7 @@ export const MODELS = [
     name: 'GPT-6.1 Terra',
     price: '$1 / $5',
     note: 'Fast and cheaper; fine for the writing assistant.',
+    freeTier: false,
     serverFallback: false,
   },
   {
@@ -79,6 +86,7 @@ export const MODELS = [
     name: 'GPT-6 Luna',
     price: '$0.10 / $0.50',
     note: 'Smallest and cheapest; for grammar or shortening.',
+    freeTier: false,
     serverFallback: false,
   },
   {
@@ -87,6 +95,7 @@ export const MODELS = [
     name: 'Gemini 4 Carbon',
     price: '$4 / $20',
     note: 'Google\'s strongest reasoning model; for journal reviews.',
+    freeTier: false,
     serverFallback: false,
   },
   {
@@ -95,6 +104,7 @@ export const MODELS = [
     name: 'Gemini 4 Neon',
     price: '$3 / $15',
     note: 'Fast frontier model; good for fixing errors and reviews.',
+    freeTier: false,
     serverFallback: false,
   },
   {
@@ -103,6 +113,8 @@ export const MODELS = [
     name: 'Gemini 4 Hydrogen',
     price: '$1.50 / $7.50',
     note: 'Efficient and fast; good for the writing assistant.',
+    /** Also on the provider's free tier (Gemini: AI Studio key on a project without billing) */
+    freeTier: true,
     serverFallback: false,
   },
   {
@@ -111,9 +123,11 @@ export const MODELS = [
     name: 'Gemini 3.8 Flash',
     price: '$0.75 / $3.75',
     note: 'Cheap and fast (introductory price until 31 Dec 2026, then $1.50 / $7.50).',
+    /** Also on the provider's free tier (Gemini: AI Studio key on a project without billing) */
+    freeTier: true,
     serverFallback: false,
   },
-] as const satisfies readonly { id: string; provider: Provider; name: string; price: string; note: string; serverFallback: boolean }[];
+] as const satisfies readonly { id: string; provider: Provider; name: string; price: string; note: string; freeTier: boolean; serverFallback: boolean }[];
 
 export type ModelId = (typeof MODELS)[number]['id'];
 export type AiTask = 'fix' | 'rewrite' | 'review';
