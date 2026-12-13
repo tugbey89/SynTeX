@@ -69,6 +69,16 @@ function apply(text: string, requests: Req[]): string {
   return body.slice(0, -1);
 }
 
+/** Whether a field selection's parentheses are balanced, as Google requires. */
+function balanced(fields: string): boolean {
+  let depth = 0;
+  for (const c of fields) {
+    if (c === '(') depth++;
+    else if (c === ')' && --depth < 0) return false;
+  }
+  return depth === 0;
+}
+
 export async function startFakeGoogle(): Promise<FakeGoogle> {
   const files = new Map<string, FakeFile>();
   let seq = 0;
@@ -131,6 +141,9 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
       if (req.headers.authorization !== 'Bearer test-token' && req.headers.authorization !== 'Bearer fresh-token') {
         return err(401, 'Unauthorized');
       }
+      // Google refuses a malformed field selection with 400 "Request contains an invalid argument".
+      const fields = url.searchParams.get('fields');
+      if (fields !== null && !balanced(fields)) return err(400, 'Request contains an invalid argument.');
 
       // --- Docs
       let m = /^\/docs\/v1\/documents\/([^/:]+)(:batchUpdate)?$/.exec(path);

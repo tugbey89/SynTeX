@@ -156,12 +156,12 @@ export async function trashFile(id: string): Promise<void> {
 
 // --- Docs -------------------------------------------------------------------
 
+/** The parts of a Doc that readDoc uses: paragraphs' text runs, also inside tables. */
+const PARAGRAPH = 'paragraph(elements(startIndex,endIndex,textRun(content)))';
+export const DOC_FIELDS = `documentId,revisionId,body(content(startIndex,endIndex,${PARAGRAPH},table(tableRows(tableCells(content(startIndex,endIndex,${PARAGRAPH}))))))`;
+
 export async function getDoc(id: string): Promise<DocsDocument> {
-  return callJson<DocsDocument>(
-    `${endpoints().docs}/documents/${encodeURIComponent(id)}?${q({
-      fields: 'documentId,revisionId,body(content(startIndex,endIndex,paragraph(elements(startIndex,endIndex,textRun(content))),table(tableRows(tableCells(content(startIndex,endIndex,paragraph(elements(startIndex,endIndex,textRun(content))))))))))',
-    })}`,
-  );
+  return callJson<DocsDocument>(`${endpoints().docs}/documents/${encodeURIComponent(id)}?${q({ fields: DOC_FIELDS })}`);
 }
 
 /**
