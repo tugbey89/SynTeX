@@ -167,29 +167,35 @@ test('renames, new files, deletions and figures travel both ways', async () => {
   assert.ok(!manifest.files['refs.bib']);
 });
 
-test('presence: others\' records are read, stale ones hidden; ours is written', async () => {
-  const presence = fake.byName('.syntex-presence')!;
-  const peer = (sub: string, at: number) =>
-    fake.files.set(`p-${sub}`, {
-      id: `p-${sub}`,
-      name: `${sub}.json`,
-      mimeType: 'application/json',
-      parents: [presence.id],
-      trashed: false,
-      version: 1,
-      data: Buffer.from(JSON.stringify({ name: 'Mehmet', color: '#00798c', file: 'main.tex', line: 3, updatedAt: at })),
-    });
-  peer('u2', Date.now());
-  peer('u3', Date.now() - 5 * 60_000);
+test('presence: kept in the project folder, so co-authors on other accounts see each other', async () => {
+  const root = fake.byName('SynTeX – paper')!;
+  // Another account's records: written to the folder by its SynTeX. A record file it made
+  // (older versions) is invisible here with drive.file access, so the folder is what counts.
+  const [k2, v2] = sync.encodePresence('u2', 'Mehmet', 'main.tex', 3, Date.now());
+  const [k3, v3] = sync.encodePresence('u3', 'Zeynep', 'refs.bib', 1, Date.now() - 5 * 60_000);
+  const [k4, v4] = sync.encodePresence('u4', 'Eski', 'refs.bib', 1, Date.now() - 2 * 24 * 3600_000);
+  root.properties = { ...root.properties, [k2]: v2, [k3]: v3, [k4]: v4 };
   engine(A).setPresence('main.tex', 7);
   await engine(A).flush();
   const st = engine(A).getStatus();
-  assert.deepEqual(st.presence!.map((p) => [p.id, p.name, p.file, p.line]), [['u2', 'Mehmet', 'main.tex', 3]]);
-  const mine = JSON.parse(fake.byName('u1.json')!.data!.toString());
-  assert.equal(mine.file, 'main.tex');
-  assert.equal(mine.line, 7);
-  assert.equal(mine.name, 'Ayşe');
-  assert.ok(!('email' in mine), 'no e-mail address in presence records');
+  assert.deepEqual(st.presence!.map((p) => [p.id, p.name, p.file, p.line]), [['u2', 'Mehmet', 'main.tex', 3]], 'stale records are hidden');
+  const mine = sync.decodePresence(`${sync.PRESENCE_KEY}u1`, root.properties![`${sync.PRESENCE_KEY}u1`])!;
+  assert.deepEqual([mine.name, mine.file, mine.line], ['Ayşe', 'main.tex', 7]);
+  assert.ok(!Object.values(root.properties!).some((v) => v.includes('@')), 'no e-mail address in presence records');
+  assert.ok(!(k4 in root.properties!), 'records older than a day are removed');
+});
+
+test('presence records fit Google\'s property size, and a path that doesn\'t is left out', () => {
+  const sub = '114609026584511284361';
+  const long = `${'çok-uzun-klasör/'.repeat(8)}main.tex`;
+  const [k, v] = sync.encodePresence(sub, 'Ayşe Gül Yılmaz-Öztürk | Lab', long, 1234, Date.now());
+  assert.ok(Buffer.byteLength(k + v) <= 124);
+  const p = sync.decodePresence(k, v)!;
+  assert.equal(p.file, null);
+  assert.equal(p.line, 1234);
+  assert.ok(!p.name.includes('|'));
+  const [k2, v2] = sync.encodePresence(sub, 'Ayşe', 'sections/a|b.tex', null, Date.now());
+  assert.deepEqual([sync.decodePresence(k2, v2)!.file, sync.decodePresence(k2, v2)!.line], ['sections/a|b.tex', null]);
 });
 
 test('a co-author who can\'t see the files is told where to choose them, and gets them once chosen', async () => {

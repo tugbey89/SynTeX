@@ -152,6 +152,25 @@ export async function moveFile(id: string, name: string, addParent?: string, rem
   );
 }
 
+/** A file's public custom properties (visible to every app that can open the file). */
+export async function getProperties(id: string): Promise<Record<string, string>> {
+  const r = await callJson<{ properties?: Record<string, string> }>(
+    `${endpoints().drive}/files/${encodeURIComponent(id)}?${q({ fields: 'properties', supportsAllDrives: 'true' })}`,
+  );
+  return r.properties ?? {};
+}
+
+/**
+ * Sets (or, with null, removes) some of a file's public custom properties; the others are kept.
+ * Google allows 30 public properties a file and 124 bytes for a key and its value together.
+ */
+export async function setProperties(id: string, properties: Record<string, string | null>): Promise<void> {
+  await call(`${endpoints().drive}/files/${encodeURIComponent(id)}?${q({ fields: 'id', supportsAllDrives: 'true' })}`, {
+    method: 'PATCH',
+    json: { properties },
+  });
+}
+
 /** Moves a file to Drive's trash. SynTeX never deletes anything permanently on Drive. */
 export async function trashFile(id: string): Promise<void> {
   await call(`${endpoints().drive}/files/${encodeURIComponent(id)}?${q({ supportsAllDrives: 'true' })}`, { method: 'PATCH', json: { trashed: true } });

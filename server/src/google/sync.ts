@@ -195,6 +195,51 @@ export interface Presence {
   updatedAt: number;
 }
 
+/**
+ * Presence is kept in the project folder's public properties, one per person, because every
+ * member's SynTeX can open that folder; with drive.file access a record file one member's SynTeX
+ * creates can't be opened by the others'. Key: PRESENCE_KEY + Google account id. Value:
+ * "<seconds, base 36>|<line>|<name>|<file>", cut to Google's 124 bytes for key and value together.
+ */
+export const PRESENCE_KEY = 'syntex-here-';
+const PROPERTY_BYTES = 124;
+/** Others' presence properties older than this are removed when ours is written (Google allows 30). */
+const PRESENCE_PRUNE_MS = 24 * 3600_000;
+
+/** The longest prefix of `text` that fits in `bytes` bytes of UTF-8 (whole characters). */
+function fitBytes(text: string, bytes: number): string {
+  let out = '';
+  let used = 0;
+  for (const ch of text) {
+    const n = Buffer.byteLength(ch);
+    if (used + n > bytes) break;
+    out += ch;
+    used += n;
+  }
+  return out;
+}
+
+export function encodePresence(sub: string, name: string, file: string | null, line: number | null, at: number): [string, string] {
+  const key = PRESENCE_KEY + sub;
+  const head = `${Math.floor(at / 1000).toString(36)}|${line ?? ''}|`;
+  const room = PROPERTY_BYTES - Buffer.byteLength(key) - Buffer.byteLength(head);
+  const shortName = fitBytes(name.replace(/\|/g, '/'), Math.min(40, room));
+  const rest = room - Buffer.byteLength(shortName) - 1;
+  // A path that doesn't fit is left out rather than cut: a cut one would name a file that doesn't exist.
+  const where = file && Buffer.byteLength(file) <= rest ? file : '';
+  return [key, `${head}${shortName}|${where}`];
+}
+
+export function decodePresence(key: string, value: string): Presence | null {
+  if (!key.startsWith(PRESENCE_KEY)) return null;
+  const id = key.slice(PRESENCE_KEY.length);
+  const [t, line, name, ...file] = value.split('|');
+  const at = parseInt(t, 36) * 1000;
+  if (!id || !Number.isFinite(at)) return null;
+  const n = Number(line);
+  return { id, name: name || '?', color: colorFor(id), file: file.join('|') || null, line: line && Number.isInteger(n) ? n : null, updatedAt: at };
+}
+
 const COLORS = ['#d1495b', '#00798c', '#edae49', '#66a182', '#8d6cab', '#e07a5f', '#3d5a80', '#c06c84'];
 export const colorFor = (id: string) => COLORS[parseInt(createHash('sha1').update(id).digest('hex').slice(0, 6), 16) % COLORS.length];
 
@@ -664,6 +709,8 @@ export class SyncEngine {
       remote.set(f.id, { path, file: f });
     }
 
+    await this.readPresence();
+
     const tracked = new Map(Object.entries(s.files).map(([p, f]) => [f.id, p]));
 
     // Gone from the listing: deleted, moved out of the project, or no longer shared.
@@ -910,25 +957,47 @@ export class SyncEngine {
     }
   }
 
+  /** Others' presence, from the project folder's properties. */
+  private async readPresence() {
+    let props: Record<string, string>;
+    try {
+      props = await drive.getProperties(this.state.folderId);
+    } catch (e) {
+      if (e instanceof GoogleApiError && (e.status === 403 || e.status === 404)) return;
+      throw e;
+    }
+    for (const [k, v] of Object.entries(props)) {
+      const p = decodePresence(k, v);
+      if (!p || p.id === this.me?.sub) continue;
+      const known = this.peers.get(p.id);
+      if (!known || known.data.updatedAt <= p.updatedAt) this.peers.set(p.id, { data: p });
+    }
+  }
+
   private async presencePass(force: boolean) {
     const s = this.state;
-    if (!s.presenceId || !this.me) return;
+    if (!this.me) return;
     const key = JSON.stringify(this.myPresence);
     const since = Date.now() - this.presenceWritten.at;
     const changed = key !== this.presenceWritten.key;
     if (!(changed ? force || since >= PRESENCE_MIN_MS : since >= PRESENCE_KEEPALIVE_MS)) return;
-    const record: Presence = { id: this.me.sub, name: this.me.name, color: colorFor(this.me.sub), ...this.myPresence, updatedAt: Date.now() };
-    const data = Buffer.from(JSON.stringify(record));
-    if (s.presenceFile) {
-      try {
-        await drive.updateFileContent(s.presenceFile, data, 'application/json');
-      } catch (e) {
-        if (!(e instanceof GoogleApiError && e.status === 404)) throw e;
-        s.presenceFile = undefined;
+    const now = Date.now();
+    const [k, v] = encodePresence(this.me.sub, this.me.name, this.myPresence.file, this.myPresence.line, now);
+    const update: Record<string, string | null> = { [k]: v };
+    // Make room: people who haven't been here for a day.
+    for (const [id, p] of this.peers) {
+      if (now - p.data.updatedAt > PRESENCE_PRUNE_MS) {
+        update[PRESENCE_KEY + id] = null;
+        this.peers.delete(id);
       }
     }
-    if (!s.presenceFile) s.presenceFile = (await drive.uploadFile(`${this.me.sub}.json`, s.presenceId, data, 'application/json')).id;
-    this.presenceWritten = { at: Date.now(), key };
+    try {
+      await drive.setProperties(s.folderId, update);
+    } catch (e) {
+      // Without write access to the folder, others just don't see this person here.
+      if (!(e instanceof GoogleApiError && (e.status === 403 || e.status === 404))) throw e;
+    }
+    this.presenceWritten = { at: now, key };
   }
 }
 

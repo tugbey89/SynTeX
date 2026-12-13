@@ -18,6 +18,8 @@ interface FakeFile {
   /** Docs: text and its revisions */
   text?: string;
   revs?: { id: string; text: string }[];
+  /** Public custom properties */
+  properties?: Record<string, string>;
 }
 
 export interface FakeGoogle {
@@ -222,10 +224,21 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
             res.writeHead(200, { 'content-type': 'application/octet-stream' }).end(f.data);
             return;
           }
+          if (url.searchParams.get('fields') === 'properties') return send(200, f.properties ? { properties: f.properties } : {});
           return send(200, meta(f));
         }
         if (req.method === 'PATCH') {
           const md = body.length ? JSON.parse(body.toString()) : {};
+          if (md.properties) {
+            const props = { ...f.properties };
+            for (const [k, v] of Object.entries(md.properties as Record<string, string | null>)) {
+              if (v === null) delete props[k];
+              else if (Buffer.byteLength(k + v) > 124) return err(400, `Property ${k} is too long`);
+              else props[k] = v;
+            }
+            if (Object.keys(props).length > 30) return err(400, 'Too many properties');
+            f.properties = props;
+          }
           if (md.name) f.name = md.name;
           if (md.trashed) f.trashed = true;
           const add = url.searchParams.get('addParents');
