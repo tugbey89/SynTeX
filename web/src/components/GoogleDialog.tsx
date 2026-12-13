@@ -25,6 +25,7 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
   const [joinLink, setJoinLink] = useState('');
   const [target, setTarget] = useState<string | null>(null);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
+  const [editClient, setEditClient] = useState(false);
   const act = useAsyncAction();
 
   useEffect(() => {
@@ -113,12 +114,15 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
       <div className="drive-dialog">
       {!g && !act.error && <p className="muted">Checking the Google connection…</p>}
 
-      {g && !g.configured && (
-        <div className="warn-box">
-          Google isn't set up in this copy of SynTeX. It needs a Google Cloud project with the Drive and Docs APIs, and the
-          variables <code>SYNTEX_GOOGLE_CLIENT_ID</code>, <code>SYNTEX_GOOGLE_CLIENT_SECRET</code> and{' '}
-          <code>SYNTEX_GOOGLE_API_KEY</code> set before starting SynTeX. The README explains the steps.
-        </div>
+      {g && (!g.configured || editClient) && (
+        <ClientSettings
+          status={g}
+          onSaved={async () => {
+            setEditClient(false);
+            setG(await api.googleStatus());
+          }}
+          onCancel={g.configured ? () => setEditClient(false) : undefined}
+        />
       )}
 
       {g?.configured && (
@@ -236,6 +240,13 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
       )}
 
       {act.error && <p className="form-error">{act.error}</p>}
+      {g?.configured && !editClient && g.clientSource !== 'env' && (
+        <p className="hint client-link">
+          <button className="link" onClick={() => setEditClient(true)}>
+            Google client settings…
+          </button>
+        </p>
+      )}
       </div>
     </Dialog>
   );
@@ -257,5 +268,65 @@ function ShareHelp({ url }: { url: string }) {
         into characters LaTeX doesn't expect. SynTeX warns when such characters arrive, but doesn't change them.
       </p>
     </div>
+  );
+}
+
+/**
+ * The Google Cloud project's OAuth client (Desktop app) and the Picker API key, entered once.
+ * Stored on this computer in SynTeX's settings folder, readable only by you.
+ */
+function ClientSettings({ status, onSaved, onCancel }: { status: GoogleStatus; onSaved: () => void; onCancel?: () => void }) {
+  const [clientId, setClientId] = useState(status.clientSource === 'file' ? (status.clientId ?? '') : '');
+  const [clientSecret, setClientSecret] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const act = useAsyncAction();
+  const editing = status.clientSource === 'file';
+  const save = () =>
+    act.run(async () => {
+      await api.googleSaveClient({ clientId, clientSecret, apiKey });
+      onSaved();
+    });
+  return (
+    <section>
+      <h4 className="settings-h">Google client settings</h4>
+      <p className="hint">
+        From your Google Cloud project (the README lists the steps): the OAuth client of type <b>Desktop app</b>, and an API
+        key for the Google Picker. They're saved on this computer, readable only by you; every computer and co-author uses
+        the same values.
+      </p>
+      <label className="field">
+        <span>Client ID</span>
+        <input value={clientId} placeholder="123456789-abc….apps.googleusercontent.com" onChange={(e) => setClientId(e.target.value)} />
+      </label>
+      <label className="field">
+        <span>Client secret</span>
+        <input
+          type="password"
+          value={clientSecret}
+          placeholder={editing ? 'Leave empty to keep the saved one' : 'GOCSPX-…'}
+          onChange={(e) => setClientSecret(e.target.value)}
+        />
+      </label>
+      <label className="field">
+        <span>
+          API key <span className="muted">— for choosing a shared folder with the Google Picker</span>
+        </span>
+        <input
+          type="password"
+          value={apiKey}
+          placeholder={editing ? 'Leave empty to keep the saved one' : 'AIza…'}
+          onChange={(e) => setApiKey(e.target.value)}
+        />
+      </label>
+      {editing && <p className="hint">Changing the client ID disconnects the Google account; connect again afterwards.</p>}
+      <div className="key-row">
+        <span className="grow" />
+        {onCancel && <button onClick={onCancel}>Cancel</button>}
+        <button className="primary" disabled={act.busy || !clientId.trim() || (!editing && !clientSecret.trim())} onClick={save}>
+          Save
+        </button>
+      </div>
+      {act.error && <p className="form-error">{act.error}</p>}
+    </section>
   );
 }

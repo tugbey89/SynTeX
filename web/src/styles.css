@@ -355,3 +355,4 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .drive-dialog .warn-box p { margin: 4px 0; }
 /* "· API key" on the AI fix buttons: they use the provider's API key, unlike Claude Code */
 .ai-fix .via, .row-ai-fix .via { opacity: 0.75; font-size: 0.9em; }
+.drive-dialog .client-link { margin-top: 14px; }

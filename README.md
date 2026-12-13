@@ -177,9 +177,12 @@ to different journal formats in one click.
 >    (SynTeX then asks to connect again). Once it works, **Publish app** (Audience → *In production*) to lift that
 >    and the test-user list; with only these scopes and no logo, Google doesn't require verification.
 > 3. Create an **OAuth client ID** of type **Desktop app**, and an **API key** (restrict it to the Picker API).
-> 4. Start SynTeX with `SYNTEX_GOOGLE_CLIENT_ID`, `SYNTEX_GOOGLE_CLIENT_SECRET` and `SYNTEX_GOOGLE_API_KEY` set (for
->    `npm run desktop` / `dist:*`, set them when building: they're embedded in the desktop bundle, never in the
->    repository). Google treats a desktop app's client secret as not secret, but keep it out of version control anyway.
+> 4. In SynTeX, open **☁ Drive** and enter the client ID, client secret and API key. They're saved in
+>    `~/.config/syntex/google-client.json` (`%APPDATA%\SynTeX\google-client.json` on Windows), readable only by you;
+>    each computer needs them once. Alternatively set `SYNTEX_GOOGLE_CLIENT_ID`, `SYNTEX_GOOGLE_CLIENT_SECRET` and
+>    `SYNTEX_GOOGLE_API_KEY` (they take precedence; set when building `npm run desktop` / `dist:*`, they're embedded in
+>    the desktop bundle, never in the repository). Google treats a desktop app's client secret as not secret, but keep
+>    it out of version control anyway.
 > 5. **☁ Drive → Connect Google account** opens Google's sign-in in your browser and comes back to SynTeX on
 >    `http://127.0.0.1:<port>/api/google/callback`. The connection (refresh token) is stored in
 >    `~/.config/syntex/google.json` (`%APPDATA%\SynTeX\google.json` on Windows), readable only by you; the interface

@@ -32,8 +32,11 @@ export interface CompileResult {
 }
 
 export interface GoogleStatus {
-  /** SYNTEX_GOOGLE_CLIENT_ID is set */
+  /** A Google OAuth client is set up */
   configured: boolean;
+  /** env: SYNTEX_GOOGLE_* variables (can't be changed in the app); file: saved in the app; builtin: in the desktop build */
+  clientSource: 'env' | 'file' | 'builtin' | null;
+  clientId: string | null;
   /** An API key for the Google Picker is set */
   pickerReady: boolean;
   /** SynTeX asks for the whole Drive rather than only its own files */
@@ -289,6 +292,8 @@ export const api = {
   saveVersion: (project: string, path: string, content: string, kind: 'manual' | 'restore' | 'conflict') =>
     req<{ id: string | null }>(`${p(project)}/history?path=${encodeURIComponent(path)}`, json('POST', { content, kind })),
   googleStatus: () => req<GoogleStatus>('/api/google/status'),
+  googleSaveClient: (client: { clientId: string; clientSecret: string; apiKey: string }) =>
+    req<{ ok: true }>('/api/google/client', json('PUT', client)),
   googleConnect: () => req<{ url: string }>('/api/google/connect', json('POST', {})),
   googleDisconnect: () => req<{ ok: true }>('/api/google/disconnect', json('POST', {})),
   googlePicker: () => req<{ token: string; apiKey: string; appId: string }>('/api/google/picker'),

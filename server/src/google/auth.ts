@@ -63,7 +63,7 @@ const base64url = (b: Buffer) => b.toString('base64url');
 /** The Google sign-in address; `origin` is the address SynTeX is reached at (http://127.0.0.1:port). */
 export function startSignIn(origin: string): string {
   const cfg = googleConfig();
-  if (!cfg) throw new HttpError(400, 'Google isn\'t set up: SYNTEX_GOOGLE_CLIENT_ID is missing (see the README).');
+  if (!cfg) throw new HttpError(400, 'Google isn\'t set up: enter the client ID in the Google Drive dialog (see the README).');
   for (const [k, v] of pending) if (Date.now() - v.at > 15 * 60_000) pending.delete(k);
   const state = base64url(randomBytes(24));
   const verifier = base64url(randomBytes(48));
@@ -164,7 +164,7 @@ export async function accessToken(): Promise<string> {
   refreshing ??= (async () => {
     try {
       const cfg = googleConfig();
-      if (!cfg) throw new NotConnected('Google isn\'t set up: SYNTEX_GOOGLE_CLIENT_ID is missing');
+      if (!cfg) throw new NotConnected('Google isn\'t set up: enter the client ID in the Google Drive dialog');
       let r: TokenResponse;
       try {
         r = await tokenRequest({

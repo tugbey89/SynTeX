@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { HttpError, projectDir } from '../paths.ts';
 import { isSameOrigin } from '../terminal.ts';
 import { account, accessToken, disconnect, finishSignIn, startSignIn } from './auth.ts';
-import { driveScope, googleConfig } from './config.ts';
+import { driveScope, googleConfig, saveClientConfig } from './config.ts';
 import { joinProject, readState, shareProject, syncStatus, unlinkDrive, engineFor } from './sync.ts';
 
 type P = { Params: { project: string } };
@@ -31,12 +31,26 @@ export function registerGoogle(app: FastifyInstance, readMain: (dir: string) => 
     const a = await account();
     return {
       configured: !!cfg,
+      /** env: set by environment variables (can't be changed here); file: saved here; builtin: in the app */
+      clientSource: cfg?.source ?? null,
+      clientId: cfg?.clientId ?? null,
       pickerReady: !!cfg?.apiKey,
       fullDrive: driveScope().endsWith('/drive'),
       connected: !!a,
       email: a?.email ?? null,
       name: a?.name ?? null,
     };
+  });
+
+  /** Saves the client id, secret and Picker key entered in the Google Drive dialog. */
+  app.put<{ Body: { clientId?: string; clientSecret?: string; apiKey?: string } }>('/api/google/client', async (req) => {
+    if (googleConfig()?.source === 'env') {
+      throw new HttpError(400, 'The Google client is set by SYNTEX_GOOGLE_* environment variables; change it there.');
+    }
+    const { clientChanged } = await saveClientConfig(req.body ?? {});
+    // A connection made with another client can't be refreshed with this one.
+    if (clientChanged) await disconnect();
+    return { ok: true };
   });
 
   app.post('/api/google/connect', async (req) => {
@@ -67,7 +81,7 @@ export function registerGoogle(app: FastifyInstance, readMain: (dir: string) => 
   app.get('/api/google/picker', async () => {
     const cfg = googleConfig();
     if (!cfg) throw new HttpError(400, 'Google isn\'t set up');
-    if (!cfg.apiKey) throw new HttpError(400, 'The Google Picker needs an API key: set SYNTEX_GOOGLE_API_KEY (see the README).');
+    if (!cfg.apiKey) throw new HttpError(400, 'The Google Picker needs an API key: add it in the Google Drive dialog (see the README).');
     return { token: await accessToken(), apiKey: cfg.apiKey, appId: cfg.appId };
   });
 
