@@ -9,9 +9,14 @@ files:
 extraResources:
   - from: ../web/dist
     to: web
+  # SynTeX's license and the third-party notices travel with the installed app.
+  - from: ../LICENSE
+    to: LICENSE
+  - from: ../THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
 # Update feed: the installed app (electron-updater, desktop/src/updater.ts) looks for new versions
 # among this public repository's releases; scripts/release.mjs uploads them there. The source
-# repository stays private. Keep in step with RELEASE_REPO in server/src/update.ts.
+# repository holds only the code. Keep in step with RELEASE_REPO in server/src/update.ts.
 publish:
   provider: github
   owner: tugbey89

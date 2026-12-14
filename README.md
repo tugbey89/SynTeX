@@ -381,7 +381,7 @@ or **System Settings → Privacy & Security → Open Anyway**. If macOS says the
 the internet), run `xattr -cr /Applications/SynTeX.app` once.
 
 **Publishing a release:** installers are published to the public
-[tugbey89/SynTeX-releases](https://github.com/tugbey89/SynTeX-releases) repository (this one stays private); installed
+[tugbey89/SynTeX-releases](https://github.com/tugbey89/SynTeX-releases) repository (this one holds the source); installed
 copies look for new versions there. With the GitHub CLI signed in (`gh auth login`) and a clean working tree:
 
 ```bash
@@ -399,7 +399,7 @@ building (see above).
 **CI:** `.github/workflows/ci.yml` runs type checks, tests and an end-to-end smoke test (`server/scripts/smoke.ts`:
 compile, SyncTeX, paths) on Linux and Windows, and builds the Windows installer as a downloadable artifact. Started by
 hand (**Actions → CI → Run workflow**), it also runs them on macOS and builds the `.dmg`; that job isn't run on every
-push because macOS minutes cost ten times as much on a private repository.
+push to keep runs short.
 
 ### In the browser (development)
 
@@ -432,3 +432,9 @@ projects/ Paper projects (build output in each project's .syntex/ folder)
 3. ~~Journal conversion: APS, AIP, ACS, RSC and Elsevier journals~~
 4. ~~AI features: writing assistant, error fixes, journal requirement review~~
 5. Polish: ~~SyncTeX (PDF ↔ source)~~, ~~desktop package (Linux AppImage, Windows installer, macOS .dmg)~~ (later: .deb, signed builds)
+
+## License
+
+SynTeX is released under the [MIT License](LICENSE). It builds on, and its installers bundle, third-party software
+(Tectonic, Electron, PDF.js, CodeMirror, KaTeX and others) under their own licenses; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

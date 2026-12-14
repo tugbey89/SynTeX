@@ -4,6 +4,7 @@
   "private": true,
   "version": "0.2.0",
   "description": "AI-assisted LaTeX editor that runs locally",
+  "license": "MIT",
   "author": "SynTeX",
   "type": "module",
   "main": "dist/main.mjs",

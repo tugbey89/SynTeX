@@ -15,8 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS minutes cost ten times as much on a private repository, so the macOS job (tests and
-        # the .dmg) runs only when started by hand: Actions → CI → Run workflow.
+        # The macOS job (tests and the .dmg) runs only when started by hand, to keep runs short:
+        # Actions → CI → Run workflow.
         os: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["ubuntu-latest", "windows-latest", "macos-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:

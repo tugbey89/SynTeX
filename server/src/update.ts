@@ -42,8 +42,8 @@ export interface UpdateStatus {
 }
 
 /**
- * Public GitHub repository whose releases the installed app compares with (the source repository
- * is private). Keep in step with `publish` in desktop/electron-builder.yml.
+ * Public GitHub repository whose releases the installed app compares with (installers live apart
+ * from the source repository). Keep in step with `publish` in desktop/electron-builder.yml.
  */
 const RELEASE_REPO = process.env.SYNTEX_UPDATE_REPO ?? 'tugbey89/SynTeX-releases';
 const CACHE_MS = 10 * 60_000;
