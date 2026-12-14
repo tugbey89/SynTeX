@@ -776,6 +776,8 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .pane-btn.accent { color: var(--accent); }
 .pane-btn.accent:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
 .pane-btn.icon-only { width: 28px; padding: 0; justify-content: center; }
+.sidebar[hidden] { display: none; }
+.pane-title .files-toggle { margin-left: -8px; }
 .zoom-label { width: 44px; font-variant-numeric: tabular-nums; }
 .pdf-scroll { background: var(--canvas); }
 .pdf-page { border-radius: 2px; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.18); }

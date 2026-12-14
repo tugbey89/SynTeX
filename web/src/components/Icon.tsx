@@ -135,6 +135,12 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M4.5 4.5V9H9M12 8v4.5l3 2" />
     </>
   ),
+  sidebar: (
+    <>
+      <rect x="3.5" y="5" width="17" height="14" rx="2" />
+      <path d="M9.5 5v14" />
+    </>
+  ),
   locate: (
     <>
       <circle cx="12" cy="12" r="6.5" />

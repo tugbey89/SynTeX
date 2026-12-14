@@ -43,7 +43,7 @@ import { UpdateDialog } from './components/UpdateDialog';
 import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import { toCiteEntry, type CiteEntry } from './lib/bibDisplay';
 import { extractLabels, type CompletionData } from './lib/completions';
-import { keys } from './lib/platform';
+import { IS_MAC, keys } from './lib/platform';
 
 const AUTO_COMPILE_DELAY = 1500;
 /** In a project synced with Google Drive, typing is saved after this pause. */
@@ -117,6 +117,15 @@ export function App() {
   /** closed: no shell; hidden: the shell keeps running behind the scenes */
   const [terminal, setTerminal] = useState<'closed' | 'open' | 'hidden'>('closed');
   const toggleTerminal = useCallback(() => setTerminal((t) => (t === 'open' ? 'hidden' : 'open')), []);
+  const [filesHidden, setFilesHidden] = useState(() => localStorage.getItem('syntex.filesHidden') === '1');
+  const toggleFiles = useCallback(
+    () =>
+      setFilesHidden((h) => {
+        localStorage.setItem('syntex.filesHidden', h ? '0' : '1');
+        return !h;
+      }),
+    [],
+  );
   const [agentRequest, setAgentRequest] = useState<AgentRequest | null>(null);
   const [agents, setAgents] = useState<AgentInfo[] | null>(null);
   const [agentSettings, setAgentSettings] = useState<AgentSettings>(loadAgentSettings);
@@ -890,6 +899,11 @@ export function App() {
         e.preventDefault();
         toggleTerminal();
       }
+      // Ctrl+B (⌘B on a Mac, where Ctrl+B moves the cursor) shows or hides the files column; not inside the terminal.
+      if ((IS_MAC ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b' && !(e.target as Element | null)?.closest?.('.terminal-panel')) {
+        e.preventDefault();
+        toggleFiles();
+      }
       // On desktop Ctrl+O comes from the menu; in the browser it's caught here.
       if (!desktop && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
         e.preventDefault();
@@ -898,7 +912,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [saveAndCompile, toggleTerminal]);
+  }, [saveAndCompile, toggleTerminal, toggleFiles]);
 
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
@@ -1671,7 +1685,7 @@ export function App() {
       )}
 
       <div className="workspace">
-        <aside className="sidebar">
+        <aside className="sidebar" hidden={filesHidden}>
           {peers.length > 0 && (
             <div className="here-now">
               <div className="sidebar-title">Here now</div>
@@ -1734,6 +1748,14 @@ export function App() {
         <div className="panes" style={{ gridTemplateColumns: `${split}% 6px 1fr` }}>
           <section className="editor-pane">
             <div className="pane-title">
+              <button
+                className={`pane-btn icon-only files-toggle${filesHidden ? '' : ' on'}`}
+                onClick={toggleFiles}
+                title={keys(filesHidden ? 'Show the files column (Ctrl+B)' : 'Hide the files column (Ctrl+B)')}
+                aria-pressed={!filesHidden}
+              >
+                <Icon name="sidebar" size={15} />
+              </button>
               <span className="pane-file">{selected ?? 'No file selected'}</span>
               {!previewing &&
                 (peersByFile.get(editorPath ?? '') ?? []).map((p) => (
