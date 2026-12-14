@@ -1,7 +1,10 @@
 import { memo, useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { GlobalWorkerOptions, getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import type { CiteEntry } from '../lib/bibDisplay';
+import { addLinkLayer, bibliographyOrder, resolveDest } from '../lib/pdfLinks';
 import { keys } from '../lib/platform';
+import { CitePopup, type CiteLinkInfo } from './CitePopup';
 import { Icon } from './Icon';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
@@ -27,7 +30,21 @@ interface Props {
   onInverse?: (page: number, x: number, y: number) => void;
   /** "Save PDF": into the project folder */
   onSave?: () => void;
+  /** The .bib entry of a citation key, for the popup over the PDF's citations */
+  lookupCite?: (key: string) => CiteEntry | null;
+  /** Open the .bib file at this entry */
+  onShowInBib?: (entry: CiteEntry) => void;
 }
+
+interface OpenCite {
+  links: CiteLinkInfo[];
+  index: number;
+  pos: { left: number; top: number; above: boolean; width: number };
+}
+
+/** Hover this long over a citation before its popup opens; leave for this long before it closes */
+const CITE_OPEN_MS = 250;
+const CITE_CLOSE_MS = 350;
 
 const HIGHLIGHT_MS = 2500;
 
@@ -50,7 +67,7 @@ function snapToPixels(root: HTMLElement) {
   });
 }
 
-export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave }: Props) {
+export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, lookupCite, onShowInBib }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const pagesHost = useRef<HTMLDivElement>(null);
   const docRef = useRef<PDFDocumentProxy | null>(null);
@@ -61,6 +78,9 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave }
   const [error, setError] = useState<string | null>(null);
   const onInverseRef = useRef(onInverse);
   onInverseRef.current = onInverse;
+  const [cite, setCite] = useState<OpenCite | null>(null);
+  const openTimer = useRef<number | undefined>(undefined);
+  const closeTimer = useRef<number | undefined>(undefined);
 
   /** Renders all pages into a new layer and swaps it in when done (no flicker). */
   const render = useCallback(async () => {
@@ -104,6 +124,9 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave }
         transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
       }).promise;
       if (gen !== generation.current) return;
+      // Links are a nicety: a page whose annotations can't be read still shows.
+      await addLinkLayer(wrap, page, viewport).catch(() => {});
+      if (gen !== generation.current) return;
     }
     } catch (e) {
       // If a newer render started, the old one's error doesn't matter.
@@ -113,6 +136,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave }
 
     const ratio = sc.scrollHeight > 0 ? sc.scrollTop / sc.scrollHeight : 0;
     host.replaceChildren(layer);
+    setCite(null);
     sc.scrollTop = ratio * sc.scrollHeight;
     snapToPixels(layer);
   }, [zoom]);
@@ -176,7 +200,111 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave }
     },
   }));
 
+  /** Scroll to where a link points and flash the line there. */
+  const goToDest = useCallback(async (dest: string | unknown[]) => {
+    const doc = docRef.current;
+    const host = pagesHost.current;
+    const sc = scroller.current;
+    if (!doc || !host || !sc) return;
+    const target = await resolveDest(doc, dest).catch(() => null);
+    if (!target) return;
+    const wrap = host.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${target.page}"]`);
+    if (!wrap) return;
+    const k = Number(wrap.dataset.scale);
+    const top = wrap.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop + target.y * k;
+    sc.scrollTo({ top: top - sc.clientHeight / 4, behavior: 'smooth' });
+    host.querySelectorAll('.pdf-highlight').forEach((el) => el.remove());
+    const el = document.createElement('div');
+    el.className = 'pdf-highlight';
+    const x = Math.max(target.x * k - 3, 0);
+    el.style.left = `${x}px`;
+    el.style.top = `${target.y * k - 2}px`;
+    el.style.width = `${Math.max(wrap.clientWidth - 2 * x, 40)}px`;
+    el.style.height = `${14 * k}px`;
+    wrap.appendChild(el);
+    window.setTimeout(() => el.remove(), HIGHLIGHT_MS);
+  }, []);
+
+  const citeOrder = useRef<{ doc: PDFDocumentProxy; keys: Promise<string[]> } | null>(null);
+
+  /** The citations of one bracket; a range such as [1–4] is filled in from the bibliography's order. */
+  const citeGroup = async (els: HTMLElement[]): Promise<CiteLinkInfo[]> => {
+    const links = els.map((e) => ({ key: e.dataset.cite ?? '', label: e.dataset.label ?? '' }));
+    const doc = docRef.current;
+    if (!doc || !els.some((e) => e.dataset.rangeFromPrev)) return links;
+    if (citeOrder.current?.doc !== doc) citeOrder.current = { doc, keys: bibliographyOrder(doc).catch(() => []) };
+    const order = await citeOrder.current.keys;
+    const out: CiteLinkInfo[] = [];
+    links.forEach((l, i) => {
+      const a = Number(links[i - 1]?.label);
+      const b = Number(l.label);
+      // Only when the numbers agree with the order, so a style with other numbering isn't guessed at
+      if (els[i].dataset.rangeFromPrev && b > a + 1 && order[a - 1] === links[i - 1].key && order[b - 1] === l.key) {
+        for (let n = a + 1; n < b; n++) out.push({ key: order[n - 1], label: String(n) });
+      }
+      out.push(l);
+    });
+    return out;
+  };
+
+  const openCite = async (el: HTMLElement) => {
+    const sc = scroller.current;
+    const host = pagesHost.current;
+    if (!sc || !host) return;
+    const els = [...host.querySelectorAll<HTMLElement>(`.pdf-link[data-group="${el.dataset.group}"]`)];
+    const links = await citeGroup(els);
+    const s = sc.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    const width = Math.min(460, sc.clientWidth - 16);
+    const firstLeft = (els[0] ?? el).getBoundingClientRect().left - s.left + sc.scrollLeft;
+    const left = Math.max(sc.scrollLeft + 8, Math.min(firstLeft, sc.scrollLeft + sc.clientWidth - width - 8));
+    const below = s.bottom - r.bottom;
+    const above = below < 320 && r.top - s.top > below;
+    const top = (above ? r.top - s.top - 6 : r.bottom - s.top + 6) + sc.scrollTop;
+    setCite({
+      links,
+      index: Math.max(links.findIndex((l) => l.key === el.dataset.cite && l.label === (el.dataset.label ?? '')), 0),
+      pos: { left, top, above, width },
+    });
+  };
+
+  const scheduleClose = () => {
+    clearTimeout(closeTimer.current);
+    closeTimer.current = window.setTimeout(() => setCite(null), CITE_CLOSE_MS);
+  };
+
+  const onMouseOver = (e: React.MouseEvent) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('.pdf-link[data-cite]');
+    if (!el || !lookupCite) return;
+    clearTimeout(closeTimer.current);
+    clearTimeout(openTimer.current);
+    // With a popup already open, moving to another citation switches at once
+    if (cite) void openCite(el);
+    else openTimer.current = window.setTimeout(() => void openCite(el), CITE_OPEN_MS);
+  };
+
+  const onMouseOut = (e: React.MouseEvent) => {
+    if (!(e.target as HTMLElement).closest('.pdf-link[data-cite]')) return;
+    clearTimeout(openTimer.current);
+    if (cite) scheduleClose();
+  };
+
+  const onClick = (e: React.MouseEvent) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('.pdf-link[data-dest]');
+    if (!el?.dataset.dest) return;
+    e.preventDefault();
+    clearTimeout(openTimer.current);
+    void goToDest(JSON.parse(el.dataset.dest));
+  };
+
+  useEffect(() => () => {
+    clearTimeout(openTimer.current);
+    clearTimeout(closeTimer.current);
+  }, []);
+
   const onDoubleClick = (e: React.MouseEvent) => {
+    // A double-click on a link already followed it with the first click
+    if ((e.target as HTMLElement).closest('.pdf-link')) return;
     const wrap = (e.target as HTMLElement).closest<HTMLElement>('.pdf-page-wrap');
     if (!wrap || !onInverseRef.current) return;
     const rect = wrap.getBoundingClientRect();
@@ -233,7 +361,29 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave }
       <div className="pdf-scroll" ref={scroller}>
         {!url && <div className="placeholder">No PDF yet. Press {keys('Ctrl+S')} to compile.</div>}
         {error && <div className="placeholder error">Couldn't load the PDF: {error}</div>}
-        <div ref={pagesHost} onDoubleClick={onDoubleClick} />
+        <div ref={pagesHost} onDoubleClick={onDoubleClick} onMouseOver={onMouseOver} onMouseOut={onMouseOut} onClick={onClick} />
+        {cite && lookupCite && (
+          <CitePopup
+            links={cite.links}
+            index={cite.index}
+            pos={cite.pos}
+            onIndex={(index) => setCite((c) => (c ? { ...c, index } : c))}
+            lookup={lookupCite}
+            onClose={() => setCite(null)}
+            onPointerInside={(inside) => (inside ? clearTimeout(closeTimer.current) : scheduleClose())}
+            onShowInReferences={(key) => {
+              setCite(null);
+              void goToDest(`cite.${key}`);
+            }}
+            onShowInBib={
+              onShowInBib &&
+              ((entry) => {
+                setCite(null);
+                onShowInBib(entry);
+              })
+            }
+          />
+        )}
       </div>
     </div>
   );

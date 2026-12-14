@@ -41,6 +41,7 @@ import { NewProjectDialog } from './components/NewProjectDialog';
 import { ProjectsDialog } from './components/ProjectsDialog';
 import { UpdateDialog } from './components/UpdateDialog';
 import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
+import { toCiteEntry, type CiteEntry } from './lib/bibDisplay';
 import { extractLabels, type CompletionData } from './lib/completions';
 import { keys } from './lib/platform';
 
@@ -373,6 +374,30 @@ export function App() {
     }
     return { bib, labels };
   }, []);
+
+  /** A citation's .bib entry, for the popup over the PDF's citations. */
+  const lookupCite = useCallback(
+    (key: string): CiteEntry | null => {
+      const hit = getCompletionData().bib.find((b) => b.entry.key === key);
+      return hit ? toCiteEntry(hit.file, hit.entry) : null;
+    },
+    [getCompletionData],
+  );
+
+  /** Opens the .bib file at an entry. */
+  const showInBib = useCallback(
+    async (entry: CiteEntry) => {
+      if (!project) return;
+      const f = files.find((x) => x.path === entry.file);
+      if (!f) return;
+      const text = buffers.current.get(f.path) ?? '';
+      const esc = entry.key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const at = text.search(new RegExp(`@\\w+\\s*[{(]\\s*${esc}\\s*,`));
+      if (f.path !== editorPath || selected !== f.path) await openFile(project, f);
+      setReveal({ line: at < 0 ? 1 : text.slice(0, at).split('\n').length, nonce: Date.now() });
+    },
+    [project, files, editorPath, selected, openFile],
+  );
 
   /** Inserts text at the cursor in the last opened .tex file (or the main file). */
   const insertIntoTex = useCallback(
@@ -1802,7 +1827,14 @@ export function App() {
           </section>
           <div className="divider" onMouseDown={startDrag} />
           <section className="pdf-pane">
-            <PdfViewer ref={pdfViewer} url={pdfUrl} onInverse={syncFromPdf} onSave={savePdf} />
+            <PdfViewer
+              ref={pdfViewer}
+              url={pdfUrl}
+              onInverse={syncFromPdf}
+              onSave={savePdf}
+              lookupCite={lookupCite}
+              onShowInBib={showInBib}
+            />
           </section>
         </div>
       </div>

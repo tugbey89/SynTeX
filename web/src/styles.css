@@ -883,3 +883,39 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .matrix-sample { grid-column: 1 / -1; display: flex; justify-content: center; padding: 10px; background: var(--bg); border-radius: 10px; font-size: 1.1em; }
 .matrix-builder > button { grid-column: 1 / -1; }
 @media (max-width: 760px) { .formula-main { grid-template-columns: 1fr; } }
+
+/* --- PDF links and the citation popup --- */
+.pdf-scroll { position: relative; }
+.pdf-link { position: absolute; cursor: pointer; border-radius: 2px; }
+.pdf-link:hover { background: rgba(37, 99, 235, 0.1); }
+.cite-popup { position: absolute; z-index: 20; background: var(--raised); color: var(--text); border: 1px solid var(--border);
+  border-radius: 10px; box-shadow: var(--shadow-lg); font-size: 13px; line-height: 1.45; overflow: hidden; }
+.cite-popup.above { transform: translateY(-100%); }
+.cite-head { display: flex; align-items: center; gap: 4px; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--border); }
+.cite-head .spacer { flex: 1; }
+.cite-head .muted { margin-right: 4px; font-size: 12px; }
+.cite-labels { font-variant-numeric: tabular-nums; color: var(--text-soft); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cite-labels button { border: 0; background: none; padding: 0 1px; font: inherit; color: inherit; cursor: pointer; border-radius: 3px; }
+.cite-labels button.current { font-weight: 700; color: var(--text); background: var(--selection); }
+.cite-icon { display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+.cite-icon:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.cite-icon:disabled { opacity: 0.35; cursor: default; }
+.cite-icon .flip { transform: scaleX(-1); }
+.cite-icon .rotate45 { transform: rotate(45deg); }
+.cite-body { padding: 12px 14px 6px; display: flex; flex-direction: column; gap: 4px; }
+.cite-title { font-size: 14.5px; font-weight: 600; color: var(--accent, #1a56db); text-decoration: none; line-height: 1.35; }
+a.cite-title:hover { text-decoration: underline; }
+.cite-meta { color: var(--muted); font-size: 12px; }
+.cite-abstract { color: var(--text-soft); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; margin-top: 2px; }
+.cite-abstract.expanded { display: block; max-height: 240px; overflow-y: auto; }
+.cite-abstract.muted { color: var(--muted); font-style: italic; }
+.cite-more { align-self: flex-start; border: 0; background: none; padding: 0; font: inherit; font-size: 12px; color: var(--accent, #1a56db); cursor: pointer; }
+.cite-links { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; font-size: 12px; }
+.cite-links a, .cite-links button { color: var(--accent, #1a56db); text-decoration: none; border: 0; background: none; padding: 0; font: inherit; cursor: pointer; }
+.cite-links a:hover, .cite-links button:hover { text-decoration: underline; }
+.cite-missing code { font-size: 12px; background: var(--hover); padding: 1px 4px; border-radius: 4px; }
+.cite-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 14px 14px; }
+.cite-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--border-strong);
+  background: var(--panel); color: var(--accent, #1a56db); font: inherit; font-size: 12.5px; text-decoration: none; cursor: pointer; }
+.cite-btn:hover { background: var(--hover); }
+.cite-btn.primary { background: var(--accent-soft); border-color: transparent; }

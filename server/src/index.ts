@@ -11,6 +11,7 @@ import { compile, findTectonic, tectonicVersion } from './compiler.ts';
 import { analyse, convertInPlace, convertProject, getJournal, previewConversion } from './convert/index.ts';
 import { JOURNALS, type ConvertOptions } from './convert/journals.ts';
 import { fetchDoi } from './doi.ts';
+import { referenceDetails } from './references.ts';
 import {
   BUILD_SUBDIR,
   HttpError,
@@ -170,6 +171,11 @@ app.post('/api/update/apply', async (req) => {
 
 app.post<{ Body: { doi?: string; existingKeys?: string[] } }>('/api/doi', async (req) => {
   return fetchDoi(req.body?.doi ?? '', req.body?.existingKeys ?? []);
+});
+
+// Abstract, citation count and open-access PDF of a cited work (for the PDF's citation popup)
+app.get<{ Querystring: { doi?: string; title?: string } }>('/api/reference', async (req) => {
+  return referenceDetails({ doi: req.query.doi, title: req.query.title });
 });
 
 // --- Projeler ------------------------------------------------------------

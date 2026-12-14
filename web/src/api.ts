@@ -124,6 +124,16 @@ export interface DoiResult {
   bibtex: string;
 }
 
+export interface RefDetails {
+  doi: string | null;
+  abstract: string | null;
+  citedBy: number | null;
+  citedByUrl: string | null;
+  pdfUrl: string | null;
+  landingUrl: string | null;
+  source: 'openalex' | 'crossref' | null;
+}
+
 export interface Journal {
   id: string;
   name: string;
@@ -330,6 +340,8 @@ export const api = {
   rawUrl: (project: string, path: string, version = 0) =>
     `${p(project)}/file?path=${encodeURIComponent(path)}&v=${version}`,
   doi: (doi: string, existingKeys: string[]) => req<DoiResult>('/api/doi', json('POST', { doi, existingKeys })),
+  reference: (q: { doi?: string; title?: string }) =>
+    req<RefDetails>(`/api/reference?${new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][])}`),
   projects: () => req<ProjectInfo[]>('/api/projects'),
   linkFolder: (path: string) => req<{ name: string }>('/api/projects/link', json('POST', { path })),
   unlinkProject: (project: string) => req<{ ok: true }>(`${p(project)}/link`, { method: 'DELETE' }),
