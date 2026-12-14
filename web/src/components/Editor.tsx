@@ -10,6 +10,7 @@ import { lintGutter, setDiagnostics, type Diagnostic as CmDiagnostic } from '@co
 import type { Diagnostic } from '../api';
 import { latexHighlight, hideComments } from '../lib/comments';
 import { latexCompletionSource, type CompletionData } from '../lib/completions';
+import { mathPreview } from '../lib/mathPreview';
 
 export interface EditorHandle {
   /** Replaces a document's text from outside (undo history is kept). */
@@ -355,6 +356,7 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
             ]),
             texLanguage,
             latexHighlight,
+            mathPreview,
             commentsSlot.of(hideRef.current ? hiddenComments : []),
             EditorState.languageData.of(() => [{ autocomplete: completionSource }]),
             EditorView.lineWrapping,
