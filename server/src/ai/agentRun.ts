@@ -1,0 +1,122 @@
+/**
+ * Runs an AI option's request through a coding agent on this computer (Claude Code, Antigravity,
+ * Gemini CLI, Codex) instead of an API: the agent answers once in print mode, under its own
+ * sign-in, and its answer is used like an API model's.
+ *
+ * It runs in an empty temporary folder, so it can't see or change the project; everything it
+ * needs is in the prompt.
+ */
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { platform, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { agentChoice, agentEnv, agentPrintArgs, installedAgents } from '../agents.ts';
+import { HttpError } from '../paths.ts';
+import { defaultShell } from '../terminal.ts';
+import type { AiRoute } from './client.ts';
+import type { Prompt } from './llm.ts';
+
+type AgentRoute = Extract<AiRoute, { via: 'agent' }>;
+
+/** One command-line argument may not be longer (Linux: 128 KiB); longer prompts go in a file. */
+const MAX_ARG = 100_000;
+/** An agent that hasn't answered by then is stopped. */
+const TIMEOUT_MS = 10 * 60_000;
+
+/** The system prompt and the request as one message, as agents take no separate system prompt. */
+export function agentMessage(prompt: Prompt, answer = 'the answer'): string {
+  return `${prompt.system}
+
+${prompt.user}
+
+Reply with ${answer} only: no introduction, no description of your steps. Don't use tools and don't create or change any files.`;
+}
+
+/** Terminal colours and cursor codes some agents print even when not on a terminal. */
+const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
+
+export const agentName = (route: AgentRoute) => agentChoice(route.agent, route.model, route.effort)?.agent.name ?? route.agent;
+
+/** Streams the agent's answer as it prints it. */
+export async function* runAgent(route: AgentRoute, message: string): AsyncGenerator<string> {
+  const choice = agentChoice(route.agent, route.model, route.effort);
+  if (!choice) throw new HttpError(400, `Unknown agent: ${route.agent}`);
+  const name = choice.agent.name;
+  if (!installedAgents().has(choice.agent.id)) {
+    throw new HttpError(400, `${name} isn't installed on this computer (${choice.agent.site}). Choose another one in AI settings.`);
+  }
+
+  const cwd = await mkdtemp(join(tmpdir(), 'syntex-ai-'));
+  let prompt = message;
+  if (Buffer.byteLength(message) > MAX_ARG) {
+    await writeFile(join(cwd, 'request.md'), message);
+    prompt = 'Read the file request.md in the current folder and do exactly what it asks. Reply with what it asks for only.';
+  }
+  const win = platform() === 'win32';
+  const child = spawn(defaultShell().file, agentPrintArgs(choice, defaultShell()), {
+    cwd,
+    env: { ...process.env, ...agentEnv(choice, prompt), NO_COLOR: '1' },
+    // Its own process group, so stopping it also stops what it started
+    detached: !win,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (code) => resolve(code));
+  });
+  const stop = () => {
+    if (child.exitCode !== null || child.pid === undefined) return;
+    try {
+      if (win) child.kill();
+      else process.kill(-child.pid, 'SIGTERM');
+    } catch {
+      /* already gone */
+    }
+  };
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    stop();
+  }, TIMEOUT_MS);
+  let errors = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (d: string) => {
+    errors = (errors + d).slice(-4000);
+  });
+
+  try {
+    child.stdout.setEncoding('utf8');
+    let any = false;
+    for await (const chunk of child.stdout as AsyncIterable<string>) {
+      const text = chunk.replace(ANSI, '').replace(/\r/g, '');
+      if (!text) continue;
+      any = true;
+      yield text;
+    }
+    const code = await exited;
+    if (timedOut) throw new HttpError(504, `${name} didn't answer within ${TIMEOUT_MS / 60_000} minutes.`);
+    if (code !== 0 || !any) {
+      const detail = errors.replace(ANSI, '').trim().split('\n').slice(-6).join('\n');
+      throw new HttpError(
+        502,
+        `${name} ${code !== 0 ? `stopped with an error (exit code ${code})` : 'gave no answer'}${detail ? `:\n${detail}` : '.'}` +
+          (/log(ged)? ?in|sign(ed)? ?in|auth|credential/i.test(detail) ? `\nSign in to ${name} in the terminal first.` : ''),
+      );
+    }
+  } finally {
+    clearTimeout(timer);
+    stop(); // the request was cancelled (dialog closed) while it was still running
+    await rm(cwd, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/** The JSON object in an agent's answer (it may come in a code fence or with a sentence around it). */
+export function jsonFromText(text: string): unknown {
+  const fenced = /```(?:json)?\s*\n([\s\S]*?)\n```/.exec(text);
+  const body = fenced ? fenced[1] : text;
+  const start = body.indexOf('{');
+  const end = body.lastIndexOf('}');
+  if (start < 0 || end < start) throw new Error('no JSON object');
+  return JSON.parse(body.slice(start, end + 1));
+}

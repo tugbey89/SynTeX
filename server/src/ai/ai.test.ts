@@ -195,3 +195,65 @@ test('API keys: Gemini formats other than AIza…, copied whitespace, and a chec
   endpoints.gemini = 'http://127.0.0.1:1';
   await checkApiKey('gemini', 'AQ.any-key-0123456789');
 });
+
+test('AI options: API model or agent per option', async () => {
+  process.env.SYNTEX_SETTINGS = join(mkdtempSync(join(tmpdir(), 'syntex-')), 'settings.json');
+  const { getRoutes, setRoute, setModels, validRoute } = await import('./client.ts');
+  await setModels({ rewrite: 'claude-haiku-5-5', fix: 'claude-sonnet-5-5' });
+  const routes = await getRoutes();
+  assert.deepEqual(routes.polish, { via: 'api', model: 'claude-haiku-5-5' }, 'without a choice, the task model');
+  assert.deepEqual(routes.fix, { via: 'api', model: 'claude-sonnet-5-5' });
+  await setRoute('grammar', { via: 'agent', agent: 'agy', model: 'gemini-4-hydrogen', effort: 'medium' });
+  await setRoute('polish', { via: 'api', model: 'claude-opus-5-5' });
+  const after = await getRoutes();
+  assert.deepEqual(after.grammar, { via: 'agent', agent: 'agy', model: 'gemini-4-hydrogen', effort: 'medium' });
+  assert.deepEqual(after.polish, { via: 'api', model: 'claude-opus-5-5' });
+  assert.deepEqual(after.shorten, { via: 'api', model: 'claude-haiku-5-5' }, 'other options keep the task model');
+  // Refused: unknown option, model, agent, a model name that could be a command, an effort the agent lacks
+  await assert.rejects(setRoute('other', { via: 'api', model: 'claude-opus-5-5' }), /Unknown AI option/);
+  await assert.rejects(setRoute('fix', { via: 'api', model: 'gpt-4' }), /Unknown model/);
+  await assert.rejects(setRoute('fix', { via: 'agent', agent: 'rm' }), /Unknown model, agent/);
+  await assert.rejects(setRoute('fix', { via: 'agent', agent: 'claude', model: 'opus; rm -rf ~' }), /Unknown model, agent/);
+  assert.deepEqual(validRoute({ via: 'agent', agent: 'gemini', effort: 'high' }), { via: 'agent', agent: 'gemini' }, 'Gemini CLI takes no effort');
+});
+
+test('AI options through an agent: answer streamed, runs in an empty folder, errors explained', async () => {
+  process.env.SYNTEX_SETTINGS = join(mkdtempSync(join(tmpdir(), 'syntex-')), 'settings.json');
+  const { writeFileSync, chmodSync } = await import('node:fs');
+  const { z } = await import('zod');
+  // A stand-in "claude" on the PATH that prints where it runs, its model and the end of its prompt
+  const bin = mkdtempSync(join(tmpdir(), 'syntex-bin-'));
+  const script = join(bin, 'claude');
+  const write = (body: string) => {
+    writeFileSync(script, `#!/bin/sh\n${body}\n`);
+    chmodSync(script, 0o755);
+  };
+  write(`eval last=\\\${$#}; printf 'cwd=%s model=%s ' "$PWD" "$SYNTEX_AGENT_MODEL"; printf '%s' "$last" | tail -c 40`);
+  // A stand-in login shell whose PATH has only the stand-in agent and the system tools, so a real
+  // agent installed on this computer can never run (a real login shell would reset the PATH)
+  const shell = join(bin, 'fake-shell');
+  writeFileSync(shell, `#!/bin/sh\nshift; shift\nPATH='${bin}:/usr/bin:/bin' exec /bin/sh -c "$1"\n`);
+  chmodSync(shell, 0o755);
+  process.env.SYNTEX_SHELL = shell;
+  const { setRoute } = await import('./client.ts');
+  const { streamText, generateJson } = await import('./llm.ts');
+  await setRoute('polish', { via: 'agent', agent: 'claude', model: 'haiku' });
+
+  let out = '';
+  for await (const d of streamText('rewrite', { system: 'SYS', user: 'USER' }, 'polish')) out += d;
+  assert.match(out, new RegExp(`cwd=${tmpdir()}/syntex-ai-\\S+ model=haiku `), 'an empty temporary folder, the chosen model');
+  assert.match(out, /don't create or change any files\.$/, 'the whole prompt as one argument');
+
+  write(`echo 'Here it is:'; echo '\`\`\`json'; echo '{"explanation":"ok","n":2}'; echo '\`\`\`'`);
+  await setRoute('fix', { via: 'agent', agent: 'claude' });
+  const json = await generateJson('fix', { system: 's', user: 'u' }, z.object({ explanation: z.string(), n: z.number() }));
+  assert.deepEqual(json, { explanation: 'ok', n: 2 });
+
+  write(`echo 'Error: not logged in' >&2; exit 1`);
+  await assert.rejects(
+    (async () => {
+      for await (const _ of streamText('rewrite', { system: 's', user: 'u' }, 'polish'));
+    })(),
+    /Claude Code stopped with an error \(exit code 1\):\nError: not logged in\nSign in to Claude Code/,
+  );
+});

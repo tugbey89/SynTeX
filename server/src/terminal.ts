@@ -89,8 +89,60 @@ Guidelines:
 - At the end, list each problem briefly: fixed, harmless, or what the user should do.`;
 }
 
+/** Text the user selected in the editor and what they asked the agent to do with it */
+export interface SelectionTask {
+  file: string;
+  fromLine: number;
+  toLine: number;
+  text: string;
+  instruction: string;
+  main?: string;
+}
+
+const MAX_SELECTION = 20000;
+
+/** The agent's first message for a request about selected text ("Ask the agent about this…"). */
+export function selectionPrompt(task: SelectionTask, tectonic: string | null = findTectonic()): string {
+  const text = task.text.length > MAX_SELECTION ? `${task.text.slice(0, MAX_SELECTION)}\n[…cut: the selection is longer]` : task.text;
+  const lines = task.fromLine === task.toLine ? `line ${task.fromLine}` : `lines ${task.fromLine}–${task.toLine}`;
+  const compile =
+    tectonic && task.main
+      ? `To check your changes, compile with: "${tectonic}" --outdir .syntex/agent-build --keep-logs ${task.main}\n  Use that output folder, not .syntex/build (SynTeX compiles there itself).`
+      : 'Compiling to check is optional.';
+  return `SynTeX, the LaTeX editor this project is open in, sends you text the user selected, with their request.
+
+File: ${task.file} (${lines})
+Selected text:
+<<<
+${text}
+>>>
+
+Request: ${task.instruction.trim()}
+
+Guidelines:
+- Edit ${task.file} directly. Change what the request asks for and leave the rest as it is.
+- Keep the LaTeX valid; keep citation keys, labels and numbers unless the request is about them.
+- ${compile}
+- Don't change anything inside .syntex/. SynTeX reloads edited files in its editor on its own.
+- At the end, say briefly what you changed.`;
+}
+
+const asTask = (t: unknown): SelectionTask | null => {
+  const o = t as Partial<SelectionTask> | null;
+  if (!o || typeof o.file !== 'string' || typeof o.text !== 'string' || typeof o.instruction !== 'string' || !o.instruction.trim()) return null;
+  const line = (n: unknown) => (Number.isInteger(n) && (n as number) > 0 ? (n as number) : 1);
+  return {
+    file: o.file,
+    fromLine: line(o.fromLine),
+    toLine: Math.max(line(o.fromLine), line(o.toLine)),
+    text: o.text,
+    instruction: o.instruction.slice(0, 4000),
+    main: typeof o.main === 'string' ? o.main : undefined,
+  };
+};
+
 type ClientMessage =
-  | { type: 'start'; cols?: number; rows?: number; agent?: { id?: string; model?: string; effort?: string; main?: string; diagnostics?: Diagnostic[] } }
+  | { type: 'start'; cols?: number; rows?: number; agent?: { id?: string; model?: string; effort?: string; main?: string; diagnostics?: Diagnostic[]; task?: SelectionTask } }
   | { type: 'input'; data: string }
   | { type: 'resize'; cols: number; rows: number };
 
@@ -150,10 +202,16 @@ export async function registerTerminal(app: FastifyInstance) {
         const shell = defaultShell();
         const env: Record<string, string> = { ...(process.env as Record<string, string>), TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'SynTeX' };
         let args = shell.args;
-        // An agent with the compile problems as its first message, or on its own (from the terminal's header)
+        // An agent with the compile problems or a request about selected text as its first message, or on its
+        // own (from the terminal's header)
         const choice = msg.agent ? agentChoice(msg.agent.id, msg.agent.model, msg.agent.effort) : null;
         if (choice) {
-          const prompt = msg.agent?.main ? agentPrompt(msg.agent.main, asDiagnostics(msg.agent.diagnostics)) : undefined;
+          const task = asTask(msg.agent?.task);
+          const prompt = task
+            ? selectionPrompt(task)
+            : msg.agent?.main
+              ? agentPrompt(msg.agent.main, asDiagnostics(msg.agent.diagnostics))
+              : undefined;
           Object.assign(env, agentEnv(choice, prompt));
           args = agentShellArgs(choice, shell, platform(), prompt !== undefined);
         }

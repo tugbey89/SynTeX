@@ -13,6 +13,7 @@ import {
   type FixEdit,
   type Peer,
   type ProjectInfo,
+  type RewriteAction,
   type SyncStatus,
   type UpdateStatus,
 } from './api';
@@ -20,6 +21,12 @@ import { GoogleDialog } from './components/GoogleDialog';
 import { AiSettingsDialog, AssistDialog, FixDialog } from './components/AiDialogs';
 import { ConvertDialog } from './components/ConvertDialog';
 import { ConfirmDialog, PromptDialog } from './components/Dialog';
+import { ContextMenu, type MenuEntry } from './components/ContextMenu';
+import { Icon } from './components/Icon';
+import { Wordmark } from './components/Wordmark';
+import { FormulaDialog, lastFormulaMode } from './components/FormulaDialog';
+import { parseFormula } from './lib/formula';
+import { ThemeButton } from './components/ThemeMenu';
 import { DoiDialog } from './components/DoiDialog';
 import { HistoryDialog } from './components/HistoryDialog';
 import { desktop } from './desktop';
@@ -84,6 +91,8 @@ export function App() {
   const [files, setFiles] = useState<FileEntry[]>([]);
   /** All folders, empty ones too */
   const [folders, setFolders] = useState<string[]>([]);
+  /** The project's folder on disk */
+  const [projectPath, setProjectPath] = useState<string | null>(null);
   const [main, setMain] = useState<string | null>(null);
   /** File selected in the file tree (text or image). */
   const [selected, setSelected] = useState<string | null>(null);
@@ -180,6 +189,7 @@ export function App() {
     mtimes.current = new Map(r.files.map((f) => [f.path, f.mtime]));
     setFiles(r.files);
     setFolders(r.folders ?? []);
+    setProjectPath(r.dir ?? null);
     setMain(r.main);
     return r;
   }, []);
@@ -436,16 +446,6 @@ export function App() {
     );
   };
 
-  const deleteFolder = async (path: string) => {
-    if (!project) return;
-    try {
-      await api.removeFolder(project, path);
-      await refreshFiles(project);
-    } catch (e) {
-      setMessage((e as Error).message);
-    }
-  };
-
   const doUpload = async (proj: string, list: { file: File; path: string }[]) => {
     for (const { file, path } of list) await api.upload(proj, path, file);
     const r = await refreshFiles(proj);
@@ -467,11 +467,12 @@ export function App() {
     setMessage(`${list.length === 1 ? '1 file' : `${list.length} files`} uploaded${list.length === 1 ? `: ${list[0].path}` : ''}`);
   };
 
-  const upload = (picked: File[]) => {
+  /** Into `folder` when given; otherwise figures go to figures/ and the rest to the top. */
+  const upload = (picked: File[], folder?: string) => {
     if (!project) return;
     const list = picked.map((file) => {
       const name = safeFileName(file.name);
-      return { file, path: FIGURE_EXT.test(name) ? `figures/${name}` : name };
+      return { file, path: folder ? `${folder}/${name}` : FIGURE_EXT.test(name) ? `figures/${name}` : name };
     });
     const conflicts = list.filter((x) => files.some((f) => f.path === x.path)).map((x) => x.path);
     const go = () => doUpload(project, list).catch((e) => setMessage(`Upload failed: ${(e as Error).message}`));
@@ -494,76 +495,194 @@ export function App() {
     );
   };
 
-  const renameFile = (f: FileEntry) => {
+  /** Files at `path`, or inside it when it's a folder. */
+  const filesUnder = (path: string) => files.filter((f) => f.path === path || f.path.startsWith(`${path}/`));
+
+  /** After `from` (a file or folder) moved to `to`: open documents, unsaved text and editor state follow it. */
+  const afterMove = async (proj: string, from: string, to: string, affected: FileEntry[]) => {
+    const moved = (p: string) => (p === from ? to : p.startsWith(`${from}/`) ? to + p.slice(from.length) : null);
+    for (const map of [buffers.current, onDisk.current]) {
+      for (const [p, text] of [...map]) {
+        const np = moved(p);
+        if (np === null) continue;
+        map.delete(p);
+        map.set(np, text);
+      }
+    }
+    for (const f of affected) {
+      editor.current?.forget(docId(f.path));
+      bibCache.current.delete(f.path);
+    }
+    setDirty((d) => new Set([...d].map((p) => moved(p) ?? p)));
+    if (lastTex.current) lastTex.current = moved(lastTex.current) ?? lastTex.current;
+    const r = await refreshFiles(proj);
+    const open = [editorPath, selected].map((p) => (p ? moved(p) : null)).find((p) => p !== null);
+    const nf = open ? r.files.find((x) => x.path === open) : undefined;
+    if (nf) await openFile(proj, nf);
+  };
+
+  /** After files were deleted: forget their documents, and open the main file if one of them was open. */
+  const afterRemove = async (proj: string, removed: FileEntry[]) => {
+    const paths = removed.map((f) => f.path);
+    for (const p of paths) {
+      buffers.current.delete(p);
+      onDisk.current.delete(p);
+      bibCache.current.delete(p);
+      editor.current?.forget(docId(p));
+    }
+    markClean(paths);
+    if (lastTex.current && paths.includes(lastTex.current)) lastTex.current = null;
+    const r = await refreshFiles(proj);
+    if ((editorPath && paths.includes(editorPath)) || (selected && paths.includes(selected))) {
+      const next = r.files.find((x) => x.path === r.main) ?? r.files.find((x) => x.type === 'text');
+      if (next) await openFile(proj, next);
+      else {
+        setSelected(null);
+        setEditorDoc(null);
+      }
+    }
+  };
+
+  /** Moves or renames a file or folder. */
+  const movePath = async (from: string, to: string) => {
+    if (!project) return;
+    to = to.trim().replace(/\/+$/, '');
+    if (!to || to === from) return;
+    const affected = filesUnder(from);
+    await api.rename(project, from, to);
+    await afterMove(project, from, to, affected);
+  };
+
+  /** Drag and drop in the tree: into `folder` ('' = the top of the project). */
+  const moveInto = (path: string, folder: string) => {
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    const to = folder ? `${folder}/${name}` : name;
+    if (to === path) return;
+    movePath(path, to)
+      .then(() => setMessage(`Moved to ${to}`))
+      .catch((e) => setMessage(`Couldn't move ${path}: ${(e as Error).message}`));
+  };
+
+  const renamePath = (path: string, kind: 'file' | 'folder') => {
     if (!project) return;
     setDialog(
       <PromptDialog
-        title="Rename / move"
+        title={kind === 'folder' ? 'Rename / move folder' : 'Rename / move file'}
         label="New path"
-        initial={f.path}
+        initial={path}
+        hint="Change the folders in the path to move it, or drag it onto a folder in the list. \input and \includegraphics lines that use the old path aren't changed."
         confirmLabel="Save"
         onClose={closeDialog}
         onSubmit={async (to) => {
-          if (to === f.path) return closeDialog();
-          await api.rename(project, f.path, to);
-          const text = buffers.current.get(f.path);
-          buffers.current.delete(f.path);
-          if (text !== undefined) buffers.current.set(to, text);
-          editor.current?.forget(docId(f.path));
-          if (dirtyRef.current.has(f.path)) {
-            setDirty((d) => {
-              const n = new Set(d);
-              n.delete(f.path);
-              n.add(to);
-              return n;
-            });
-          }
-          if (lastTex.current === f.path) lastTex.current = to.endsWith('.tex') ? to : null;
-          const r = await refreshFiles(project);
-          if (editorPath === f.path || selected === f.path) {
-            const nf = r.files.find((x) => x.path === to);
-            if (nf) await openFile(project, nf);
-          }
+          await movePath(path, to);
           closeDialog();
         }}
       />,
     );
   };
 
-  const deleteFile = (f: FileEntry) => {
+  /** "intro.tex" → "intro-copy.tex", "figures" → "figures-copy" */
+  const copyName = (path: string, kind: 'file' | 'folder') => {
+    const slash = path.lastIndexOf('/');
+    const dot = path.lastIndexOf('.');
+    return kind === 'file' && dot > slash + 1 ? `${path.slice(0, dot)}-copy${path.slice(dot)}` : `${path}-copy`;
+  };
+
+  const duplicatePath = (path: string, kind: 'file' | 'folder') => {
     if (!project) return;
     setDialog(
+      <PromptDialog
+        title={kind === 'folder' ? 'Duplicate folder' : 'Duplicate file'}
+        label="Path of the copy"
+        initial={copyName(path, kind)}
+        confirmLabel="Duplicate"
+        onClose={closeDialog}
+        onSubmit={async (to) => {
+          to = to.replace(/\/+$/, '');
+          // Unsaved text goes into the copy too.
+          if (filesUnder(path).some((f) => dirtyRef.current.has(f.path))) await saveAll();
+          await api.copy(project, path, to);
+          const r = await refreshFiles(project);
+          const nf = r.files.find((x) => x.path === to);
+          if (nf) await openFile(project, nf);
+          closeDialog();
+        }}
+      />,
+    );
+  };
+
+  const deletePath = (path: string, kind: 'file' | 'folder') => {
+    if (!project) return;
+    const removed = filesUnder(path);
+    const unsaved = removed.filter((f) => dirty.has(f.path));
+    const go = async () => {
+      if (kind === 'folder') await api.removeFolder(project, path);
+      else await api.remove(project, path);
+      await afterRemove(project, removed);
+    };
+    // An empty folder goes without asking: nothing is lost.
+    if (kind === 'folder' && !removed.length) {
+      go().catch((e) => setMessage((e as Error).message));
+      return;
+    }
+    setDialog(
       <ConfirmDialog
-        title="Delete file?"
+        title={kind === 'folder' ? 'Delete folder?' : 'Delete file?'}
         message={
           <>
-            <b>{f.path}</b> will be removed from the project. It isn't deleted permanently; it's moved to the project's{' '}
-            <code>.syntex/trash</code> folder.
-            {dirty.has(f.path) && <p className="form-error">This file has unsaved changes.</p>}
+            <b>{path}</b>
+            {kind === 'folder' && ` and the ${removed.length === 1 ? 'file' : `${removed.length} files`} in it`} will be
+            removed from the project. Nothing is deleted permanently; it's moved to the project's <code>.syntex/trash</code>{' '}
+            folder.
+            {unsaved.length > 0 && <p className="form-error">Unsaved changes will be lost: {unsaved.map((f) => f.path).join(', ')}</p>}
           </>
         }
         confirmLabel="Delete"
         danger
         onClose={closeDialog}
         onConfirm={async () => {
-          await api.remove(project, f.path);
-          buffers.current.delete(f.path);
-          editor.current?.forget(docId(f.path));
-          markClean([f.path]);
-          if (lastTex.current === f.path) lastTex.current = null;
-          const r = await refreshFiles(project);
-          if (editorPath === f.path || selected === f.path) {
-            const next = r.files.find((x) => x.path === r.main) ?? r.files.find((x) => x.type === 'text');
-            if (next) await openFile(project, next);
-            else {
-              setSelected(null);
-              setEditorDoc(null);
-            }
-          }
+          await go();
           closeDialog();
         }}
       />,
     );
+  };
+
+  const downloadFile = (path: string) => {
+    if (!project) return;
+    const a = document.createElement('a');
+    a.href = api.downloadUrl(project, path);
+    a.download = path.slice(path.lastIndexOf('/') + 1);
+    a.click();
+  };
+
+  const copyPath = (path: string) => {
+    navigator.clipboard
+      .writeText(path)
+      .then(() => setMessage(`Copied: ${path}`))
+      .catch(() => setMessage(`Couldn't copy to the clipboard: ${path}`));
+  };
+
+  /** The LaTeX that uses a file: \input for .tex, a figure for images, \bibliography for .bib. */
+  const referenceTo = (path: string): string | null => {
+    const name = path.slice(path.lastIndexOf('/') + 1).replace(/\.[^.]+$/, '');
+    if (path.endsWith('.tex')) return `\\input{${path.replace(/\.tex$/, '')}}\n`;
+    if (path.endsWith('.bib')) return `\\bibliography{${path.replace(/\.bib$/, '')}}\n`;
+    if (FIGURE_EXT.test(path)) {
+      return `\\begin{figure}[htbp]\n\t\\centering\n\t\\includegraphics[width=\\linewidth]{${path}}\n\t\\caption{}\n\t\\label{fig:${name}}\n\\end{figure}\n`;
+    }
+    return null;
+  };
+
+  /** Show in the file manager (desktop app): the folder itself, or the folder a file is in. */
+  const revealPath = (path: string, kind: 'file' | 'folder') => {
+    if (!projectPath || !desktop?.showFolder) return;
+    const folder = kind === 'folder' ? path : path.slice(0, Math.max(0, path.lastIndexOf('/')));
+    const sepChar = projectPath.includes('\\') ? '\\' : '/';
+    const full = folder ? `${projectPath}${sepChar}${folder.split('/').join(sepChar)}` : projectPath;
+    void desktop.showFolder(full).then((ok) => {
+      if (!ok) setMessage(`Couldn't open ${full}`);
+    });
   };
 
   const setMainFile = async (f: FileEntry) => {
@@ -1116,21 +1235,143 @@ export function App() {
     return true;
   };
 
-  const assist = useCallback(() => {
-    const sel = editor.current?.getSelection();
-    if (!sel || !sel.text.trim()) {
-      setMessage('Select some text in the editor (or put the cursor inside a paragraph) to use the writing assistant.');
+  /** The writing assistant on the selection (or the paragraph at the cursor), optionally starting an action. */
+  const openAssist = useCallback(
+    (opts?: { action?: RewriteAction; focusInstruction?: boolean }) => {
+      const sel = editor.current?.getSelection();
+      if (!sel || !sel.text.trim()) {
+        setMessage('Select some text in the editor (or put the cursor inside a paragraph) to use the writing assistant.');
+        return;
+      }
+      setDialog(
+        <AssistDialog
+          selection={sel}
+          initialAction={opts?.action}
+          focusInstruction={opts?.focusInstruction}
+          onOpenSettings={openAiSettings}
+          onClose={closeDialog}
+          onReplace={(s: TextSelection, text: string) => editor.current?.replaceRange(s.docId, s.from, s.to, s.text, text) ?? false}
+        />,
+      );
+    },
+    [openAiSettings, closeDialog],
+  );
+  const assist = useCallback(() => openAssist(), [openAssist]);
+
+  /**
+   * The formula editor: the formula at the cursor to edit; else the selected text as a new formula
+   * (replacing it); else a new formula at the cursor.
+   */
+  const openFormula = useCallback(() => {
+    const ed = editor.current;
+    // A picture or PDF shown in place of the editor
+    const previewNow = files.find((f) => f.path === selected)?.type === 'binary';
+    if (!ed || !editorDoc || previewNow) {
+      setMessage('Open a .tex file in the editor to write formulas.');
       return;
     }
+    const math = ed.getMath();
+    const sel = math ? null : ed.getSelection();
+    const picked = sel && !sel.paragraph && sel.text.trim() ? sel : null;
+    const start = math ? parseFormula(math) : { body: picked?.text.trim() ?? '', mode: lastFormulaMode(), label: '' };
     setDialog(
-      <AssistDialog
-        selection={sel}
-        onOpenSettings={openAiSettings}
+      <FormulaDialog
+        start={start}
+        editing={!!math}
+        macros={ed.previewMacros()}
         onClose={closeDialog}
-        onReplace={(s: TextSelection, text: string) => editor.current?.replaceRange(s.docId, s.from, s.to, s.text, text) ?? false}
+        onDone={(text, block) => {
+          const ok = math
+            ? ed.replaceRange(math.docId, math.from, math.to, math.source, text, block)
+            : picked
+              ? ed.replaceRange(picked.docId, picked.from, picked.to, picked.text, text, block)
+              : (ed.insert(text, block), true);
+          if (!ok) setMessage("The text changed in the meantime, so the formula couldn't be put back. Copy it with Copy LaTeX and paste it.");
+          else closeDialog();
+        }}
       />,
     );
-  }, [openAiSettings, closeDialog]);
+  }, [closeDialog, editorDoc, files, selected]);
+
+  /** Sends the selected text and an instruction to the chosen terminal agent (Claude Code, Gemini CLI …). */
+  const askAgentAbout = (sel: TextSelection) => {
+    const agent = currentAgent(agents, agentSettings);
+    if (!project || !agent?.installed) return;
+    const file = sel.docId.slice(project.length + 1);
+    const where = sel.fromLine === sel.toLine ? `line ${sel.fromLine}` : `lines ${sel.fromLine}–${sel.toLine}`;
+    setDialog(
+      <PromptDialog
+        title={`Ask ${agent.name}`}
+        label={`What should it do with ${sel.paragraph ? 'this paragraph' : 'the selected text'} (${file}, ${where})?`}
+        placeholder="e.g. turn this into a table; add citations for these claims; check the units"
+        hint={`${agent.name} opens in the terminal below with the text and your request, edits ${file} itself, and SynTeX reloads it. You can keep talking to it there.`}
+        confirmLabel="Send"
+        onClose={closeDialog}
+        onSubmit={async (instruction) => {
+          await saveAll(); // the agent reads the files from disk
+          setAgentRequest({
+            id: Date.now(),
+            ...agentFor(agent.id),
+            task: { file, fromLine: sel.fromLine, toLine: sel.toLine, text: sel.text, instruction, main: main ?? undefined },
+          });
+          setTerminal('open');
+          closeDialog();
+        }}
+      />,
+    );
+  };
+
+  /** Right-click in the editor: AI on the selection (or paragraph), and the clipboard. */
+  const [editorMenu, setEditorMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null);
+  const openEditorMenu = (x: number, y: number) => {
+    const sel = editor.current?.getSelection() ?? null;
+    const explicit = !!sel && !sel.paragraph;
+    const agent = currentAgent(agents, agentSettings);
+    const clip = (command: 'cut' | 'copy' | 'paste' | 'selectAll', key: string) => () =>
+      void editor.current?.edit(command).then((ok) => {
+        if (!ok && command === 'paste') setMessage(`Paste with ${key}: the clipboard can't be read from the menu here.`);
+      });
+    const items: MenuEntry[] = [];
+    const inMath = !!editor.current?.getMath();
+    items.push({ label: inMath ? 'Edit formula…' : explicit ? 'Make a formula of the selection…' : 'Insert formula…', hint: keys('Ctrl+Shift+M'), run: openFormula }, 'separator');
+    if (sel && sel.text.trim()) {
+      const words = sel.text.split(/\s+/).filter(Boolean).length;
+      items.push(
+        { heading: explicit ? `AI · selected text (${words} ${words === 1 ? 'word' : 'words'})` : `AI · this paragraph (${words} words)` },
+        { label: 'Academic tone', run: () => openAssist({ action: 'polish' }) },
+        { label: 'Fix grammar', run: () => openAssist({ action: 'grammar' }) },
+        { label: 'Shorten', run: () => openAssist({ action: 'shorten' }) },
+        { label: 'Translate to English', run: () => openAssist({ action: 'translate' }) },
+        { label: 'Tell the AI what to do…', hint: keys('Ctrl+Shift+A'), run: () => openAssist({ focusInstruction: true }) },
+      );
+      if (agent?.installed) items.push({ label: `Ask ${agent.name} about this…`, run: () => askAgentAbout(sel) });
+      items.push('separator');
+    }
+    if (explicit) {
+      items.push({ label: 'Cut', hint: keys('Ctrl+X'), run: clip('cut', keys('Ctrl+X')) });
+      items.push({ label: 'Copy', hint: keys('Ctrl+C'), run: clip('copy', keys('Ctrl+C')) });
+    }
+    items.push({ label: 'Paste', hint: keys('Ctrl+V'), run: clip('paste', keys('Ctrl+V')) });
+    items.push({ label: 'Select all', hint: keys('Ctrl+A'), run: clip('selectAll', keys('Ctrl+A')) });
+    setEditorMenu({ x, y, items });
+  };
+
+  /** "Save PDF": the compiled PDF into the project folder, without asking where */
+  const savePdf = useCallback(async () => {
+    if (!project || !main) return;
+    try {
+      const r = await api.savePdf(project, main);
+      await refreshFiles(project);
+      const text = `PDF saved in the project folder: ${r.path}`;
+      setMessage(text);
+      if (desktop?.showFolder) {
+        const folder = r.full.slice(0, Math.max(r.full.lastIndexOf('/'), r.full.lastIndexOf('\\')));
+        setMessageAction({ for: text, label: 'Show in folder', run: () => void desktop?.showFolder?.(folder) });
+      }
+    } catch (e) {
+      setMessage(`Couldn't save the PDF: ${(e as Error).message}`);
+    }
+  }, [project, main, refreshFiles]);
 
   // --- SyncTeX ---------------------------------------------------------------
 
@@ -1212,118 +1453,149 @@ export function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <span className="logo" title="SynTeX">
-          <img src="/favicon.svg" alt="SynTeX" width={32} height={32} />
-        </span>
-        <select
-          value={project ?? ''}
-          onChange={(e) => switchProject(e.target.value)}
-          title={current?.linked ? `Folder: ${current.path}` : 'Project'}
-        >
-          {projectsByRecent.map((p) => (
-            <option key={p.name} value={p.name} title={p.path}>
-              {p.linked ? `📂 ${p.name}${p.missing ? ' (not found)' : ''}` : p.name}
-            </option>
-          ))}
-        </select>
-        <button onClick={openProjects} title="All projects: open, create, rename, duplicate, remove">
-          ☰ Projects
-        </button>
-        {update?.available ? (
+        <div className="tb-section tb-brand">
+          <span className="logo" title="SynTeX">
+            <img src="/favicon.svg" alt="" width={26} height={26} />
+            <Wordmark height={20} />
+          </span>
+          <div className="project-pick" title={current?.linked ? `Folder: ${current.path}` : 'Project'}>
+            <select value={project ?? ''} onChange={(e) => switchProject(e.target.value)} aria-label="Project">
+              {projectsByRecent.map((p) => (
+                <option key={p.name} value={p.name} title={p.path}>
+                  {p.linked ? `📂 ${p.name}${p.missing ? ' (not found)' : ''}` : p.name}
+                </option>
+              ))}
+            </select>
+            <Icon name="chevron" size={14} className="project-chevron" />
+          </div>
+          <button className="tb-btn icon-only" onClick={openProjects} title="All projects: open, create, rename, duplicate, remove">
+            <Icon name="grid" size={17} />
+          </button>
+        </div>
+
+        <div className="tb-section tb-main">
+          <div className="compile-group">
+            <button
+              className="compile-btn"
+              onClick={saveAndCompile}
+              disabled={compiling || !main}
+              title={tectonic ? `Save and compile with ${tectonic} (${keys('Ctrl+S')})` : keys('Save and compile (Ctrl+S)')}
+            >
+              {compiling ? <span className="spinner" /> : <Icon name="play" size={15} />}
+              <span className="label">{compiling ? 'Compiling…' : 'Compile'}</span>
+              <kbd>{keys('Ctrl+S')}</kbd>
+            </button>
+            <label className={`auto-toggle${autoCompile ? ' on' : ''}`} title="Compile automatically as you type">
+              <input
+                type="checkbox"
+                checked={autoCompile}
+                onChange={(e) => {
+                  setAutoCompile(e.target.checked);
+                  localStorage.setItem('syntex.auto', e.target.checked ? '1' : '0');
+                }}
+              />
+              <Icon name="auto" size={14} />
+              <span>Auto</span>
+            </label>
+          </div>
+
+          <div className={`ai-group${aiConnected ? '' : ' off'}`}>
+            <button
+              className="ai-btn"
+              onClick={aiConnected ? assist : openAiSettings}
+              disabled={aiConnected && (!editorDoc || previewing)}
+              title={aiConnected ? keys('AI writing assistant: edit the selected text (Ctrl+Shift+A), or right-click it') : 'Set up AI: connect an API key or choose an agent'}
+            >
+              <Icon name="sparkles" size={16} />
+              <span className="label">{aiConnected ? 'AI assistant' : 'Set up AI'}</span>
+            </button>
+            <button className="ai-settings" onClick={openAiSettings} title={aiConnected ? 'AI settings: models and agents per option' : 'AI not connected: click to set up'}>
+              <Icon name="sliders" size={15} />
+              <span className={`ai-dot${aiConnected ? ' on' : ''}`} />
+            </button>
+          </div>
+
+          <span className="tb-divider" />
+
+          <div className="tb-tools">
+            <button className="tb-btn" onClick={addFromDoi} disabled={!project} title="Add a BibTeX entry from a DOI">
+              <Icon name="book" />
+              <span className="label">Reference</span>
+            </button>
+            <button className="tb-btn" onClick={openFormula} disabled={!editorDoc || previewing} title={keys('Formula editor: symbols, live preview, numbered equations (Ctrl+Shift+M or Alt+=)')}>
+              <Icon name="sigma" />
+              <span className="label">Formula</span>
+            </button>
+            <button className="tb-btn" onClick={openConvert} disabled={!project || !main} title="Convert the draft to a journal format">
+              <Icon name="convert" />
+              <span className="label">Journal</span>
+            </button>
+            <button
+              className={`tb-btn${terminal === 'open' ? ' on' : ''}`}
+              onClick={toggleTerminal}
+              disabled={!project}
+              title="Terminal in the project folder (Ctrl+`)"
+            >
+              <Icon name="terminal" />
+              <span className="label">Terminal</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="tb-section tb-end">
+          {tectonic === null && <span className="tb-warn" title="Compiling won't work until Tectonic is installed">Tectonic missing</span>}
           <button
-            className="update-status available"
-            onClick={() => openUpdates(false)}
+            className={`tb-btn drive-status ${!driveLinked ? 'off' : driveNeedsChoice ? 'needs-access' : sync?.state ?? ''}`}
+            onClick={(e) => (driveNeedsChoice && !e.shiftKey ? void chooseUnopened() : openGoogle())}
             title={
-              update.kind === 'git'
-                ? `A new version of SynTeX is available (${update.behind} change${update.behind === 1 ? '' : 's'})`
-                : `SynTeX ${update.latest} is available`
+              driveLinked
+                ? sync?.error
+                  ? `Google Drive: ${sync.error}`
+                  : sync?.cantSeeFiles
+                    ? "SynTeX can't open this project's files in Drive yet: click to choose them (Drive settings: Shift+click)"
+                    : unopened
+                      ? `SynTeX can't open ${sync!.needsAccess!.join(', ')} yet: click to choose ${unopened === 1 ? 'it' : 'them'} in Google Drive (Drive settings: Shift+click)`
+                      : 'Synced with Google Drive: click for sharing and sync settings'
+                : 'Share this project with Google Drive, or open a shared one'
             }
           >
-            ⬆ Update
+            <Icon name="cloud" />
+            <span className="label">
+              {!driveLinked
+                ? 'Drive'
+                : sync?.state === 'offline'
+                  ? 'Offline'
+                  : sync?.state === 'disconnected'
+                    ? 'Not connected'
+                    : sync?.state === 'error'
+                      ? 'Sync error'
+                      : sync?.cantSeeFiles
+                        ? 'Choose files'
+                        : unopened
+                          ? `${unopened} file${unopened === 1 ? '' : 's'} to open`
+                          : dirty.size || sync?.pending
+                            ? 'Sending…'
+                            : `Synced${sync?.lastSync ? ` · ${ago(sync.lastSync)}` : ''}`}
+            </span>
           </button>
-        ) : (
+          <ThemeButton />
           <button
-            className="update-status"
-            onClick={() => openUpdates(true)}
-            title={update ? `SynTeX ${update.current}: check for a newer version` : 'Check for a newer version of SynTeX'}
+            className={`tb-btn icon-only update-status${update?.available ? ' available' : ''}`}
+            onClick={() => openUpdates(!update?.available)}
+            title={
+              update?.available
+                ? update.kind === 'git'
+                  ? `A new version of SynTeX is available (${update.behind} change${update.behind === 1 ? '' : 's'})`
+                  : `SynTeX ${update.latest} is available`
+                : update
+                  ? `SynTeX ${update.current}: check for a newer version`
+                  : 'Check for a newer version of SynTeX'
+            }
           >
-            ⬆ Updates
+            <Icon name="update" size={17} />
+            {update?.available && <span className="badge-dot" />}
           </button>
-        )}
-        <span className="sep" />
-        <button className="primary" onClick={saveAndCompile} disabled={compiling || !main}>
-          {compiling ? 'Compiling…' : 'Save and compile'} <kbd>{keys('Ctrl+S')}</kbd>
-        </button>
-        <label className="toggle" title="Compile automatically as you type">
-          <input
-            type="checkbox"
-            checked={autoCompile}
-            onChange={(e) => {
-              setAutoCompile(e.target.checked);
-              localStorage.setItem('syntex.auto', e.target.checked ? '1' : '0');
-            }}
-          />
-          <span className="label">Auto-compile</span>
-          <span className="short">Auto</span>
-        </label>
-        <button onClick={addFromDoi} disabled={!project} title="Add a BibTeX entry from a DOI">
-          📚<span className="label"> Add reference (DOI)</span>
-        </button>
-        <button onClick={openConvert} disabled={!project || !main} title="Convert the draft to a journal format">
-          ⇄<span className="label"> Convert to journal</span>
-        </button>
-        <button onClick={assist} disabled={!editorDoc || previewing} title={keys('Edit the selected text with AI (Ctrl+Shift+A)')}>
-          ✨<span className="label"> Writing assistant</span>
-        </button>
-        <button
-          className={terminal === 'open' ? 'on' : ''}
-          onClick={toggleTerminal}
-          disabled={!project}
-          title="Terminal in the project folder (Ctrl+`)"
-        >
-          &gt;_<span className="label"> Terminal</span>
-        </button>
-        <span className="spacer" />
-        <button
-          className={`drive-status ${!driveLinked ? 'off' : driveNeedsChoice ? 'needs-access' : sync?.state ?? ''}`}
-          onClick={(e) => (driveNeedsChoice && !e.shiftKey ? void chooseUnopened() : openGoogle())}
-          title={
-            driveLinked
-              ? sync?.error
-                ? `Google Drive: ${sync.error}`
-                : sync?.cantSeeFiles
-                  ? "SynTeX can't open this project's files in Drive yet: click to choose them (Drive settings: Shift+click)"
-                  : unopened
-                    ? `SynTeX can't open ${sync!.needsAccess!.join(', ')} yet: click to choose ${unopened === 1 ? 'it' : 'them'} in Google Drive (Drive settings: Shift+click)`
-                    : 'Synced with Google Drive: click for sharing and sync settings'
-              : 'Share this project with Google Drive, or open a shared one'
-          }
-        >
-          {!driveLinked
-            ? '☁ Drive'
-            : sync?.state === 'offline'
-              ? '☁ Offline'
-              : sync?.state === 'disconnected'
-                ? '☁ Not connected'
-                : sync?.state === 'error'
-                  ? '☁ Sync error'
-                  : sync?.cantSeeFiles
-                    ? '☁ Choose files'
-                    : unopened
-                      ? `☁ ${unopened} file${unopened === 1 ? '' : 's'} to open`
-                      : dirty.size || sync?.pending
-                        ? '☁ Sending…'
-                        : `☁ Synced${sync?.lastSync ? ` · ${ago(sync.lastSync)}` : ''}`}
-        </button>
-        <button
-          className={`ai-status ${aiConnected ? 'on' : 'off'}`}
-          onClick={openAiSettings}
-          title={aiConnected ? 'AI connected' : 'AI not connected: click to set up'}
-        >
-          AI {aiConnected ? '●' : '○'}
-        </button>
-        {tectonic === null && <span className="warn">Tectonic isn't installed, so compiling won't work</span>}
-        {tectonic && <span className="muted">{tectonic}</span>}
+        </div>
       </header>
 
       {message && (
@@ -1386,11 +1658,21 @@ export function App() {
               onOpen={(f) => openFile(project, f)}
               onNewFile={newFile}
               onNewFolder={newFolder}
-              onDeleteFolder={deleteFolder}
               onUpload={upload}
-              onRename={renameFile}
-              onDelete={deleteFile}
+              onRename={renamePath}
+              onDelete={deletePath}
+              onDuplicate={duplicatePath}
+              onMove={moveInto}
               onSetMain={setMainFile}
+              onDownload={downloadFile}
+              onCopyPath={copyPath}
+              insertTarget={editorPath?.endsWith('.tex') ? editorPath : null}
+              onInsert={(path) => {
+                const text = referenceTo(path);
+                if (text) editor.current?.insert(text);
+              }}
+              canInsert={(path) => referenceTo(path) !== null}
+              onReveal={desktop?.showFolder && projectPath ? revealPath : undefined}
               peers={peersByFile}
             />
           )}
@@ -1416,20 +1698,23 @@ export function App() {
               {editorPath && !previewing && (
                 <>
                   <button
-                    className={`sync-btn ${hideComments ? 'on' : ''}`}
+                    className={`pane-btn ${hideComments ? 'on' : ''}`}
                     onClick={() => toggleComments(!hideComments)}
                     title={hideComments ? 'Comments are hidden; show them' : keys('Hide comment lines and end-of-line comments (the text is unchanged). Ctrl+/ comments or uncomments lines.')}
                   >
-                    {hideComments ? '% Show comments' : '% Hide comments'}
+                    <Icon name="comment" size={14} />
+                    {hideComments ? 'Show comments' : 'Hide comments'}
                   </button>
-                  <button className="sync-btn" onClick={openHistory} title="Earlier versions of this file">
+                  <button className="pane-btn" onClick={openHistory} title="Earlier versions of this file">
+                    <Icon name="history" size={14} />
                     History
                   </button>
                 </>
               )}
               {editorPath?.endsWith('.tex') && !previewing && pdfUrl && (
-                <button className="sync-btn" onClick={syncToPdf} title={keys('Show the cursor\'s line in the PDF (Alt+Enter)')}>
-                  Show in PDF →
+                <button className="pane-btn" onClick={syncToPdf} title={keys('Show the cursor\'s line in the PDF (Alt+Enter)')}>
+                  <Icon name="locate" size={14} />
+                  Show in PDF
                 </button>
               )}
             </div>
@@ -1451,12 +1736,15 @@ export function App() {
                 onChange={onChange}
                 getCompletionData={getCompletionData}
                 onAssist={assist}
+                onFormula={openFormula}
                 onSyncToPdf={syncToPdf}
                 hideComments={hideComments}
                 onShowComments={() => toggleComments(false)}
                 peers={editorPeers}
                 onCursorLine={onCursorLine}
+                onContextMenu={openEditorMenu}
               />
+              {editorMenu && <ContextMenu {...editorMenu} onClose={() => setEditorMenu(null)} />}
             </div>
             <LogPanel
               result={result}
@@ -1471,7 +1759,7 @@ export function App() {
           </section>
           <div className="divider" onMouseDown={startDrag} />
           <section className="pdf-pane">
-            <PdfViewer ref={pdfViewer} url={pdfUrl} onInverse={syncFromPdf} />
+            <PdfViewer ref={pdfViewer} url={pdfUrl} onInverse={syncFromPdf} onSave={savePdf} />
           </section>
         </div>
       </div>

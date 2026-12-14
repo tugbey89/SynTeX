@@ -1,5 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import type { FileEntry, Peer } from '../api';
+import { ContextMenu, type MenuEntry } from './ContextMenu';
+import { Icon, type IconName } from './Icon';
+
+type Kind = 'file' | 'folder';
 
 interface Props {
   /** Used to remember which folders are open, per project. */
@@ -14,15 +18,29 @@ interface Props {
   /** With a folder: start the new file's path there. */
   onNewFile: (folder?: string) => void;
   onNewFolder: (parent?: string) => void;
-  /** Only offered for empty folders */
-  onDeleteFolder: (path: string) => void;
-  onUpload: (files: File[]) => void;
-  onRename: (f: FileEntry) => void;
-  onDelete: (f: FileEntry) => void;
+  /** Into `folder` when given */
+  onUpload: (files: File[], folder?: string) => void;
+  onRename: (path: string, kind: Kind) => void;
+  onDelete: (path: string, kind: Kind) => void;
+  onDuplicate: (path: string, kind: Kind) => void;
+  /** Drag and drop: move `path` into `folder` ('' = the top of the project) */
+  onMove: (path: string, folder: string) => void;
   onSetMain: (f: FileEntry) => void;
+  onDownload: (path: string) => void;
+  onCopyPath: (path: string) => void;
+  /** The open .tex file that "Insert into …" writes to; null when none is open */
+  insertTarget: string | null;
+  onInsert: (path: string) => void;
+  /** Whether a file has something to insert (\input, a figure, \bibliography) */
+  canInsert: (path: string) => boolean;
+  /** Show in the file manager; only in the desktop app */
+  onReveal?: (path: string, kind: Kind) => void;
   /** Co-authors working on each file (Google Drive sync) */
   peers?: Map<string, Peer[]>;
 }
+
+/** Drag data type for moving files and folders inside the tree */
+const DRAG_TYPE = 'application/x-syntex-path';
 
 interface Folder {
   name: string;
@@ -33,15 +51,19 @@ interface Folder {
   count: number;
 }
 
-function icon(path: string): string {
-  if (path.endsWith('.tex')) return '📄';
-  if (path.endsWith('.bib')) return '📚';
-  if (/\.(png|jpe?g|gif|pdf|eps|svg)$/i.test(path)) return '🖼';
-  return '·';
+/** Icon and colour class of a file row, by its kind */
+function iconKind(path: string): string {
+  if (path.endsWith('.tex')) return 'tex';
+  if (path.endsWith('.bib')) return 'bib';
+  if (/\.(png|jpe?g|gif|pdf|eps|svg)$/i.test(path)) return 'img';
+  return 'other';
 }
+const ICONS: Record<string, IconName> = { tex: 'filetext', bib: 'bib', img: 'image', other: 'file' };
+const iconName = (path: string): IconName => ICONS[iconKind(path)];
 
 const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 
 /** Builds a folder tree from the flat file list; folders first, then files, both by name. */
 function buildTree(files: FileEntry[], folders: string[]): Folder {
@@ -99,11 +121,15 @@ function loadExpanded(project: string): Set<string> {
 }
 
 export function FileTree(props: Props) {
-  const { project, files, folders = [], openPath, main, dirty, onOpen, onNewFile, onNewFolder, onDeleteFolder, onUpload, onRename, onDelete, onSetMain, peers } =
-    props;
+  const { project, files, folders = [], openPath, main, dirty, peers } = props;
   const picker = useRef<HTMLInputElement>(null);
-  const [dragOver, setDragOver] = useState(false);
+  /** The folder the file picker uploads into ('' = the usual place) */
+  const uploadTarget = useRef('');
+  /** Where a drag would drop: a folder path, '' for the top of the project, null when not dragging */
+  const [dropFolder, setDropFolder] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null);
   const tree = useMemo(() => buildTree(files, folders), [files, folders]);
+  const byPath = useMemo(() => new Map(files.map((f) => [f.path, f])), [files]);
   // Folders start closed; the ones holding the main file or the open file open by themselves.
   const [expanded, setExpanded] = useState(() => loadExpanded(project));
 
@@ -118,12 +144,129 @@ export function FileTree(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [main, openPath]);
 
-  const toggle = (path: string) => {
+  const toggle = (path: string, open = !expanded.has(path)) => {
     const next = new Set(expanded);
-    if (next.has(path)) next.delete(path);
-    else next.add(path);
+    if (open) next.add(path);
+    else next.delete(path);
     update(next);
   };
+
+  const pickFiles = (folder = '') => {
+    uploadTarget.current = folder;
+    picker.current?.click();
+  };
+
+  // --- Menus -------------------------------------------------------------------
+
+  const fileMenu = (f: FileEntry): MenuEntry[] => [
+    { label: 'Open', run: () => props.onOpen(f) },
+    ...(props.insertTarget && props.insertTarget !== f.path && props.canInsert(f.path)
+      ? [{ label: `Insert into ${baseName(props.insertTarget)}`, run: () => props.onInsert(f.path) }]
+      : []),
+    ...(f.path.endsWith('.tex') && f.path !== main ? [{ label: 'Set as main file', run: () => props.onSetMain(f) }] : []),
+    'separator',
+    { label: 'Rename / move…', hint: 'F2', run: () => props.onRename(f.path, 'file') },
+    { label: 'Duplicate…', run: () => props.onDuplicate(f.path, 'file') },
+    { label: 'Copy path', run: () => props.onCopyPath(f.path) },
+    { label: 'Download', run: () => props.onDownload(f.path) },
+    ...(props.onReveal ? [{ label: 'Show in file manager', run: () => props.onReveal!(f.path, 'file') }] : []),
+    'separator',
+    { label: 'Delete…', hint: 'Del', danger: true, run: () => props.onDelete(f.path, 'file') },
+  ];
+
+  const folderMenu = (d: Folder): MenuEntry[] => [
+    { label: 'New file here…', run: () => props.onNewFile(d.path) },
+    { label: 'New folder here…', run: () => props.onNewFolder(d.path) },
+    { label: 'Upload files here…', run: () => pickFiles(d.path) },
+    'separator',
+    { label: 'Rename / move…', hint: 'F2', run: () => props.onRename(d.path, 'folder') },
+    { label: 'Duplicate…', run: () => props.onDuplicate(d.path, 'folder') },
+    { label: 'Copy path', run: () => props.onCopyPath(d.path) },
+    ...(props.onReveal ? [{ label: 'Show in file manager', run: () => props.onReveal!(d.path, 'folder') }] : []),
+    'separator',
+    { label: d.count ? 'Delete folder…' : 'Delete folder', hint: 'Del', danger: true, run: () => props.onDelete(d.path, 'folder') },
+  ];
+
+  const rootMenu = (): MenuEntry[] => [
+    { label: 'New file…', run: () => props.onNewFile() },
+    { label: 'New folder…', run: () => props.onNewFolder() },
+    { label: 'Upload files…', run: () => pickFiles() },
+    'separator',
+    { label: 'Collapse all folders', run: () => update(new Set()) },
+    ...(props.onReveal ? [{ label: 'Show project folder', run: () => props.onReveal!('', 'folder') }] : []),
+  ];
+
+  const openMenu = (e: MouseEvent, items: MenuEntry[]) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({ x: e.clientX, y: e.clientY, items });
+  };
+
+  /** The menu for a row opened from the keyboard (menu key, Shift+F10) or the ⋯ button */
+  const menuAt = (el: Element, items: MenuEntry[]) => {
+    const r = el.getBoundingClientRect();
+    setMenu({ x: r.left + 24, y: r.bottom, items });
+  };
+
+  // --- Keyboard on a row ----------------------------------------------------------
+
+  const rowKeys = (e: KeyboardEvent<HTMLLIElement>, path: string, kind: Kind, items: () => MenuEntry[]) => {
+    if (e.key === 'F2') props.onRename(path, kind);
+    else if (e.key === 'Delete') props.onDelete(path, kind);
+    else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) menuAt(e.currentTarget, items());
+    else if (e.key === 'Enter') {
+      if (kind === 'folder') toggle(path);
+      else {
+        const f = byPath.get(path);
+        if (f) props.onOpen(f);
+      }
+    } else if (kind === 'folder' && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) toggle(path, e.key === 'ArrowRight');
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const rows = [...(e.currentTarget.parentElement?.querySelectorAll<HTMLLIElement>('li') ?? [])];
+      const i = rows.indexOf(e.currentTarget);
+      rows[e.key === 'ArrowDown' ? i + 1 : i - 1]?.focus();
+    } else return;
+    e.preventDefault();
+  };
+
+  // --- Drag and drop ----------------------------------------------------------------
+
+  /** Whether `path` (being dragged) may go into `folder` */
+  const canDrop = (path: string, folder: string) =>
+    folder !== path && !folder.startsWith(`${path}/`) && parentOf(path) !== folder;
+
+  const dragOver = (e: DragEvent, folder: string) => {
+    const types = e.dataTransfer.types;
+    if (!types.includes(DRAG_TYPE) && !types.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = types.includes(DRAG_TYPE) ? 'move' : 'copy';
+    if (dropFolder !== folder) setDropFolder(folder);
+  };
+
+  const drop = (e: DragEvent, folder: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDropFolder(null);
+    const path = e.dataTransfer.getData(DRAG_TYPE);
+    if (path) {
+      if (canDrop(path, folder)) props.onMove(path, folder);
+    } else if (e.dataTransfer.files.length) {
+      props.onUpload([...e.dataTransfer.files], folder || undefined);
+    }
+  };
+
+  const dragProps = (path: string) => ({
+    draggable: true,
+    onDragStart: (e: DragEvent) => {
+      e.dataTransfer.setData(DRAG_TYPE, path);
+      e.dataTransfer.setData('text/plain', path);
+      e.dataTransfer.effectAllowed = 'copyMove';
+    },
+    onDragEnd: () => setDropFolder(null),
+  });
+
+  // --- Rows -------------------------------------------------------------------------
 
   const indent = (depth: number) => ({ paddingLeft: 12 + depth * 14 });
 
@@ -134,27 +277,37 @@ export function FileTree(props: Props) {
         return [
           <li
             key={`dir:${sub.path}`}
-            className="folder"
+            className={`folder ${dropFolder === sub.path ? 'drop-target' : ''}`}
             style={indent(depth)}
-            onClick={() => toggle(sub.path)}
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.focus();
+              toggle(sub.path);
+            }}
+            onContextMenu={(e) => openMenu(e, folderMenu(sub))}
+            onKeyDown={(e) => rowKeys(e, sub.path, 'folder', () => folderMenu(sub))}
+            onDragOver={(e) => dragOver(e, sub.path)}
+            onDrop={(e) => drop(e, sub.path)}
+            {...dragProps(sub.path)}
             title={sub.path}
           >
-            <span className="chevron">{open ? '▾' : '▸'}</span>
-            <span className="icon">📁</span>
+            <span className="chevron"><Icon name={open ? 'chevron' : 'chevronRight'} size={12} /></span>
+            <span className="icon folder-icon"><Icon name="folder" size={15} /></span>
             <span className="name">{sub.name}</span>
             <span className="count">{sub.count || ''}</span>
             <span className="row-actions" onClick={(e) => e.stopPropagation()}>
-              <button className="icon-btn" title={`New file in ${sub.path}`} onClick={() => onNewFile(sub.path)}>
-                ＋
+              <button className="icon-btn" title={`New file in ${sub.path}`} onClick={() => props.onNewFile(sub.path)}>
+                <Icon name="plus" size={14} />
               </button>
-              <button className="icon-btn" title={`New folder in ${sub.path}`} onClick={() => onNewFolder(sub.path)}>
-                📁
+              <button className="icon-btn" title="Rename / move (F2)" onClick={() => props.onRename(sub.path, 'folder')}>
+                <Icon name="pencil" size={14} />
               </button>
-              {sub.count === 0 && sub.folders.length === 0 && (
-                <button className="icon-btn" title="Delete this empty folder" onClick={() => onDeleteFolder(sub.path)}>
-                  🗑
-                </button>
-              )}
+              <button className="icon-btn" title="Delete (Del)" onClick={() => props.onDelete(sub.path, 'folder')}>
+                <Icon name="trash" size={14} />
+              </button>
+              <button className="icon-btn" title="More (right-click)" onClick={(e) => menuAt(e.currentTarget, folderMenu(sub))}>
+                <Icon name="more" size={14} />
+              </button>
             </span>
           </li>,
           ...(open ? renderFolder(sub, depth + 1) : []),
@@ -165,11 +318,21 @@ export function FileTree(props: Props) {
           key={f.path}
           className={`${f.path === openPath ? 'active' : ''} ${f.type === 'binary' ? 'binary' : ''}`}
           style={indent(depth)}
-          onClick={() => onOpen(f)}
+          tabIndex={-1}
+          onClick={(e) => {
+            e.currentTarget.focus();
+            props.onOpen(f);
+          }}
+          onContextMenu={(e) => openMenu(e, fileMenu(f))}
+          onKeyDown={(e) => rowKeys(e, f.path, 'file', () => fileMenu(f))}
+          // Dropping on a file puts it in that file's folder
+          onDragOver={(e) => dragOver(e, d.path)}
+          onDrop={(e) => drop(e, d.path)}
+          {...dragProps(f.path)}
           title={f.path}
         >
           <span className="chevron" />
-          <span className="icon">{icon(f.path)}</span>
+          <span className={`icon ${iconKind(f.path)}`}><Icon name={iconName(f.path)} size={15} /></span>
           <span className="name">{baseName(f.path)}</span>
           {f.path === main && <span className="tag">main</span>}
           {dirty.has(f.path) && <span className="dirty">●</span>}
@@ -178,15 +341,18 @@ export function FileTree(props: Props) {
           ))}
           <span className="row-actions" onClick={(e) => e.stopPropagation()}>
             {f.path.endsWith('.tex') && f.path !== main && (
-              <button className="icon-btn" title="Set as main file" onClick={() => onSetMain(f)}>
-                ★
+              <button className="icon-btn" title="Set as main file" onClick={() => props.onSetMain(f)}>
+                <Icon name="star" size={14} />
               </button>
             )}
-            <button className="icon-btn" title="Rename / move" onClick={() => onRename(f)}>
-              ✎
+            <button className="icon-btn" title="Rename / move (F2)" onClick={() => props.onRename(f.path, 'file')}>
+              <Icon name="pencil" size={14} />
             </button>
-            <button className="icon-btn" title="Delete" onClick={() => onDelete(f)}>
-              🗑
+            <button className="icon-btn" title="Delete (Del)" onClick={() => props.onDelete(f.path, 'file')}>
+              <Icon name="trash" size={14} />
+            </button>
+            <button className="icon-btn" title="More (right-click)" onClick={(e) => menuAt(e.currentTarget, fileMenu(f))}>
+              <Icon name="more" size={14} />
             </button>
           </span>
         </li>
@@ -195,32 +361,28 @@ export function FileTree(props: Props) {
 
   return (
     <div
-      className={`file-tree-wrap ${dragOver ? 'drag-over' : ''}`}
-      onDragOver={(e) => {
-        if (!e.dataTransfer.types.includes('Files')) return;
-        e.preventDefault();
-        setDragOver(true);
-      }}
+      className={`file-tree-wrap ${dropFolder === '' ? 'drag-over' : ''}`}
+      onDragOver={(e) => dragOver(e, '')}
       onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropFolder(null);
       }}
-      onDrop={(e) => {
-        e.preventDefault();
-        setDragOver(false);
-        if (e.dataTransfer.files.length) onUpload([...e.dataTransfer.files]);
-      }}
+      onDrop={(e) => drop(e, '')}
+      onContextMenu={(e) => openMenu(e, rootMenu())}
     >
       <div className="sidebar-title">
         <span>Files</span>
         <span className="spacer" />
-        <button className="icon-btn" title="New file" onClick={() => onNewFile()}>
-          ＋
+        <button className="icon-btn" title="New file" onClick={() => props.onNewFile()}>
+          <Icon name="plus" size={14} />
         </button>
-        <button className="icon-btn" title="New folder" onClick={() => onNewFolder()}>
-          📁
+        <button className="icon-btn" title="New folder" onClick={() => props.onNewFolder()}>
+          <Icon name="folderplus" size={16} />
         </button>
-        <button className="icon-btn" title="Upload files (figures, .bib…)" onClick={() => picker.current?.click()}>
-          ⇪
+        <button className="icon-btn" title="Upload files (figures, .bib…)" onClick={() => pickFiles()}>
+          <Icon name="upload" size={16} />
+        </button>
+        <button className="icon-btn" title="Collapse all folders" onClick={() => update(new Set())}>
+          <Icon name="collapse" size={16} />
         </button>
         <input
           ref={picker}
@@ -228,13 +390,16 @@ export function FileTree(props: Props) {
           multiple
           hidden
           onChange={(e) => {
-            if (e.target.files?.length) onUpload([...e.target.files]);
+            if (e.target.files?.length) props.onUpload([...e.target.files], uploadTarget.current || undefined);
             e.target.value = '';
           }}
         />
       </div>
       <ul className="file-tree">{renderFolder(tree, 0)}</ul>
-      <div className="drop-hint">Drag and drop files here</div>
+      <div className="drop-hint">
+        Drag files here to upload, or onto a folder. Drag rows to move them. Right-click for more.
+      </div>
+      {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
     </div>
   );
 }

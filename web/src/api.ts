@@ -173,11 +173,18 @@ export interface AiModel {
   freeTier: boolean;
 }
 
+/** Each AI option that can go to its own API model or agent */
+export type AiSlot = 'polish' | 'grammar' | 'shorten' | 'translate' | 'custom' | 'fix' | 'review';
+
+/** An API model (billed to the API key) or a coding agent on this computer (its own sign-in) */
+export type AiRoute = { via: 'api'; model: string } | { via: 'agent'; agent: string; model?: string; effort?: string };
+
 export interface AiStatus {
   providers: Record<AiProvider, AiSource>;
   models: Record<AiTask, string>;
   catalog: AiModel[];
   defaultModel: string;
+  routes: Record<AiSlot, AiRoute>;
 }
 
 export interface FixEdit {
@@ -280,8 +287,12 @@ export const api = {
     req<{ ok: true }>(`${p(project)}/file?path=${encodeURIComponent(path)}`, json('PUT', { content, create: true })),
   createFolder: (project: string, path: string) =>
     req<{ ok: true }>(`${p(project)}/folder?path=${encodeURIComponent(path)}`, { method: 'POST' }),
+  /** An empty folder is removed; one with files goes to the project's .syntex/trash. */
   removeFolder: (project: string, path: string) =>
-    req<{ ok: true }>(`${p(project)}/folder?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
+    req<{ ok: true; trashedAs?: string }>(`${p(project)}/folder?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
+  /** Copies a file or a whole folder. */
+  copy: (project: string, from: string, to: string) => req<{ ok: true }>(`${p(project)}/copy`, json('POST', { from, to })),
+  downloadUrl: (project: string, path: string) => `${p(project)}/file?path=${encodeURIComponent(path)}&download=1`,
   rename: (project: string, from: string, to: string) => req<{ ok: true }>(`${p(project)}/rename`, json('POST', { from, to })),
   remove: (project: string, path: string) =>
     req<{ ok: true; trashedAs: string }>(`${p(project)}/file?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
@@ -314,6 +325,8 @@ export const api = {
   aiStatus: () => req<AiStatus>('/api/ai/status'),
   aiSetModels: (models: Partial<Record<AiTask, string>>) =>
     req<{ models: Record<AiTask, string> }>('/api/ai/models', json('PUT', models)),
+  aiSetRoute: (slot: AiSlot, route: AiRoute) =>
+    req<{ routes: Record<AiSlot, AiRoute> }>('/api/ai/routes', json('PUT', { slot, route })),
   aiSetKey: (provider: AiProvider, key: string | null) =>
     req<{ providers: Record<AiProvider, AiSource> }>('/api/ai/key', json('PUT', { provider, key })),
   aiFix: (body: { path: string; content: string; diagnostics: Diagnostic[]; log?: string }) =>
@@ -330,7 +343,8 @@ export const api = {
     req<{ project: string }>(`${p(project)}/convert`, json('POST', { main, journal, options, overwrite })),
   agents: () => req<{ agents: AgentInfo[] }>('/api/agents').then((r) => r.agents),
   agentModels: (id: string) => req<{ models: AgentModel[] }>(`/api/agents/${encodeURIComponent(id)}/models`).then((r) => r.models),
-  files: (project: string) => req<{ files: FileEntry[]; folders?: string[]; main: string | null }>(`${p(project)}/files`),
+  files: (project: string) =>
+    req<{ files: FileEntry[]; folders?: string[]; main: string | null; dir?: string }>(`${p(project)}/files`),
   read: (project: string, path: string) =>
     req<{ content: string }>(`${p(project)}/file?path=${encodeURIComponent(path)}`).then((r) => r.content),
   /** With ifMatch (SHA-1 of the text expected on disk), fails with ChangedOnDisk if the file changed. */
@@ -378,6 +392,8 @@ export const api = {
   shareToDrive: (project: string) => req<{ folderUrl: string }>(`${p(project)}/gdrive/share`, json('POST', {})),
   unlinkDrive: (project: string) => req<{ ok: true }>(`${p(project)}/gdrive`, { method: 'DELETE' }),
   joinFromDrive: (folder: string, target?: string) => req<{ name: string }>('/api/gdrive/join', json('POST', { folder, target })),
+  /** Copies the compiled PDF into the project folder; returns its name there */
+  savePdf: (project: string, main: string) => req<{ path: string; full: string }>(`${p(project)}/pdf/save`, json('POST', { main })),
   pdfUrl: (project: string, main: string, version: number) =>
     `${p(project)}/pdf?main=${encodeURIComponent(main)}&v=${version}`,
 };

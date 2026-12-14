@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useImperativeHandle, useRef, useState, ty
 import { GlobalWorkerOptions, getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { keys } from '../lib/platform';
+import { Icon } from './Icon';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -24,11 +25,13 @@ interface Props {
   url: string | null;
   /** On double-click: page number and PDF point (PDF → source). */
   onInverse?: (page: number, x: number, y: number) => void;
+  /** "Save PDF": into the project folder */
+  onSave?: () => void;
 }
 
 const HIGHLIGHT_MS = 2500;
 
-export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse }: Props) {
+export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const pagesHost = useRef<HTMLDivElement>(null);
   const docRef = useRef<PDFDocumentProxy | null>(null);
@@ -175,16 +178,29 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse }: Props)
   return (
     <div className="pdf-viewer">
       <div className="pdf-toolbar">
-        <button onClick={() => setZoom((z) => Math.max(0.3, +(z - 0.1).toFixed(2)))} title="Zoom out">−</button>
+        <button className="pane-btn icon-only" onClick={() => setZoom((z) => Math.max(0.3, +(z - 0.1).toFixed(2)))} title="Zoom out">
+          <Icon name="minus" size={15} />
+        </button>
         <span className="zoom-label">{Math.round(zoom * 100)}%</span>
-        <button onClick={() => setZoom((z) => Math.min(3, +(z + 0.1).toFixed(2)))} title="Zoom in">+</button>
-        <button onClick={() => setZoom(1)} title="Fit to width">Fit</button>
+        <button className="pane-btn icon-only" onClick={() => setZoom((z) => Math.min(3, +(z + 0.1).toFixed(2)))} title="Zoom in">
+          <Icon name="plus" size={15} />
+        </button>
+        <button className="pane-btn" onClick={() => setZoom(1)} title="Fit to width">
+          <Icon name="fit" size={14} /> Fit
+        </button>
         <span className="spacer" />
         {pageCount > 0 && <span className="muted">{pageCount} {pageCount === 1 ? "page" : "pages"}</span>}
         {url && (
-          <a href={url} target="_blank" rel="noreferrer" className="muted">
-            Open PDF
-          </a>
+          <>
+            {onSave && (
+              <button className="pane-btn accent" onClick={onSave} title="Save the PDF in the project folder (named after the project; replaces the previous one)">
+                <Icon name="download" size={14} /> Save PDF
+              </button>
+            )}
+            <a href={url} target="_blank" rel="noreferrer" className="pane-btn" title="Open the PDF in a new window">
+              <Icon name="external" size={14} /> Open
+            </a>
+          </>
         )}
       </div>
       <div className="pdf-scroll" ref={scroller}>

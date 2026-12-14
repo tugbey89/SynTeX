@@ -1,10 +1,10 @@
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { createReadStream, existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
-import { DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, normalizeApiKey, setApiKey, setModels, type Provider } from './ai/client.ts';
+import { AI_SLOTS, DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, getRoutes, normalizeApiKey, setApiKey, setModels, setRoute, type Provider } from './ai/client.ts';
 import { checkApiKey } from './ai/llm.ts';
 import { fixCompileError, reviewForJournal, rewrite, type FixInput, type RewriteEvent, type RewriteInput } from './ai/features.ts';
 import { compile, findTectonic, tectonicVersion } from './compiler.ts';
@@ -241,7 +241,8 @@ registerGoogle(app, (dir) => mainFile(dir));
 app.get<P>('/api/projects/:project/files', async (req) => {
   const dir = projectDir(req.params.project);
   const files = await listFiles(dir);
-  return { files, folders: await listFolders(dir), main: await mainFile(dir, files) };
+  // dir: where the project is on disk ("Show in file manager")
+  return { files, folders: await listFolders(dir), main: await mainFile(dir, files), dir };
 });
 
 app.put<P & { Body: ProjectConfig }>('/api/projects/:project/config', async (req) => {
@@ -258,11 +259,17 @@ app.put<P & { Body: ProjectConfig }>('/api/projects/:project/config', async (req
 
 // --- Files ---------------------------------------------------------------
 
-app.get<PF>('/api/projects/:project/file', async (req, reply) => {
+app.get<PF & { Querystring: { download?: string } }>('/api/projects/:project/file', async (req, reply) => {
   const dir = projectDir(req.params.project);
   const full = safeJoin(dir, requirePath(req.query.path));
   if (!existsSync(full)) throw new HttpError(404, 'File not found');
   const ext = extname(full).toLowerCase();
+  if (req.query.download) {
+    reply
+      .type(MIME[ext] ?? (TEXT_EXT.has(ext) ? 'text/plain; charset=utf-8' : 'application/octet-stream'))
+      .header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(basename(full))}`);
+    return reply.send(createReadStream(full));
+  }
   if (TEXT_EXT.has(ext)) return { content: await readFile(full, 'utf8') };
   reply.type(MIME[ext] ?? 'application/octet-stream').header('Cache-Control', 'no-cache');
   return reply.send(createReadStream(full));
@@ -333,20 +340,45 @@ app.post<PF & { Body: Buffer }>('/api/projects/:project/upload', async (req) => 
   return { ok: true, size: req.body.length };
 });
 
+/** Source and target of a rename or copy (a file or a folder), checked. */
+async function fromTo(dir: string, body: { from?: string; to?: string } | undefined) {
+  const fromRel = requirePath(body?.from).replace(/\/+$/, '');
+  const toRel = requirePath(body?.to).replace(/\/+$/, '');
+  const from = safeJoin(dir, fromRel);
+  const to = safeJoin(dir, toRel);
+  if (from === dir || to === dir) throw new HttpError(400, 'path is required');
+  if (!existsSync(from)) throw new HttpError(404, 'File or folder not found');
+  checkNewPath(toRel);
+  if (toRel.split('/').some((part) => part.startsWith('.'))) throw new HttpError(400, "Names can't start with a dot");
+  const isDir = (await stat(from)).isDirectory();
+  if (isDir && to.startsWith(from + sep)) throw new HttpError(400, "A folder can't go inside itself");
+  return { fromRel, toRel, from, to, isDir };
+}
+
 app.post<P & { Body: { from?: string; to?: string } }>('/api/projects/:project/rename', async (req) => {
   const dir = projectDir(req.params.project);
-  const from = safeJoin(dir, requirePath(req.body?.from));
-  const toRel = requirePath(req.body?.to);
-  const to = safeJoin(dir, toRel);
-  if (!existsSync(from)) throw new HttpError(404, 'File not found');
-  checkNewPath(toRel);
+  const { fromRel, toRel, from, to, isDir } = await fromTo(dir, req.body);
   // On Windows "Fig.PNG" → "fig.png" is the same file, so it exists already; allow that rename.
-  if (existsSync(to) && !samePath(from, to)) throw new HttpError(409, 'A file with that name already exists at the target');
+  if (existsSync(to) && !samePath(from, to)) throw new HttpError(409, 'A file or folder with that name already exists at the target');
+  // A folder's files keep their history and the main-file setting when it moves.
+  const moved = isDir ? (await listFiles(from)).map((f) => `${fromRel}/${f.path}`) : [fromRel];
+  const target = (p: string) => toRel + p.slice(fromRel.length);
+  // The main file may be chosen by name ("main.tex") rather than set; it stays the main file when moved.
+  const main = await mainFile(dir);
   await mkdir(dirname(to), { recursive: true });
   await rename(from, to);
-  await history(() => moveHistory(dir, requirePath(req.body.from), toRel));
-  const cfg = await readConfig(dir);
-  if (cfg.main === req.body.from) await writeConfig(dir, { ...cfg, main: req.body.to!.trim() });
+  for (const p of moved) await history(() => moveHistory(dir, p, target(p)));
+  if (main && moved.includes(main)) await writeConfig(dir, { ...(await readConfig(dir)), main: target(main) });
+  return { ok: true };
+});
+
+/** Copies a file or a whole folder ("Duplicate"). */
+app.post<P & { Body: { from?: string; to?: string } }>('/api/projects/:project/copy', async (req) => {
+  const dir = projectDir(req.params.project);
+  const { from, to } = await fromTo(dir, req.body);
+  if (existsSync(to)) throw new HttpError(409, 'A file or folder with that name already exists');
+  await mkdir(dirname(to), { recursive: true });
+  await cp(from, to, { recursive: true, errorOnExist: true, force: false });
   return { ok: true };
 });
 
@@ -362,16 +394,30 @@ app.post<PF>('/api/projects/:project/folder', async (req) => {
   return { ok: true };
 });
 
-/** Only empty folders are removed; files inside one are deleted (to the trash) one by one first. */
+/** An empty folder is removed; one with files goes to .syntex/trash whole, like a deleted file. */
 app.delete<PF>('/api/projects/:project/folder', async (req) => {
   const dir = projectDir(req.params.project);
-  const full = safeJoin(dir, requirePath(req.query.path));
+  const rel = requirePath(req.query.path).replace(/\/+$/, '');
+  const full = safeJoin(dir, rel);
   if (full === dir) throw new HttpError(400, 'path is required');
   if (!existsSync(full)) throw new HttpError(404, 'Folder not found');
-  if ((await readdir(full)).length) throw new HttpError(409, "The folder isn't empty (it may hold hidden files)");
-  await rmdir(full);
-  return { ok: true };
+  if (!(await stat(full)).isDirectory()) throw new HttpError(400, 'Not a folder');
+  if (!(await readdir(full)).length) {
+    await rmdir(full);
+    return { ok: true };
+  }
+  return { ok: true, trashedAs: await toTrash(dir, rel, full) };
 });
+
+/** Moves a file or folder to the project's .syntex/trash; returns where it went (project-relative). */
+async function toTrash(dir: string, rel: string, full: string): Promise<string> {
+  const trash = join(dir, '.syntex', 'trash');
+  await mkdir(trash, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const target = join(trash, `${stamp}_${rel.replace(/[\\/]/g, '__')}`);
+  await rename(full, target);
+  return relative(dir, target).split(sep).join('/');
+}
 
 /** Deleted files aren't removed permanently; they're moved to .syntex/trash. */
 app.delete<PF>('/api/projects/:project/file', async (req) => {
@@ -379,12 +425,7 @@ app.delete<PF>('/api/projects/:project/file', async (req) => {
   const rel = requirePath(req.query.path);
   const full = safeJoin(dir, rel);
   if (!existsSync(full)) throw new HttpError(404, 'File not found');
-  const trash = join(dir, '.syntex', 'trash');
-  await mkdir(trash, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const target = join(trash, `${stamp}_${rel.replace(/[\\/]/g, '__')}`);
-  await rename(full, target);
-  return { ok: true, trashedAs: relative(dir, target).split(sep).join('/') };
+  return { ok: true, trashedAs: await toTrash(dir, rel, full) };
 });
 
 // --- Journal conversion ---------------------------------------------------
@@ -421,7 +462,15 @@ app.get('/api/ai/status', async () => ({
   models: await getModels(),
   catalog: MODELS.map(({ id, provider, name, price, note, freeTier }) => ({ id, provider, name, price, note, freeTier })),
   defaultModel: DEFAULT_MODEL,
+  routes: await getRoutes(),
+  slots: AI_SLOTS,
 }));
+
+/** API model or coding agent for one AI option */
+app.put<{ Body: { slot?: string; route?: unknown } }>('/api/ai/routes', async (req) => {
+  await setRoute(req.body?.slot ?? '', req.body?.route);
+  return { routes: await getRoutes() };
+});
 
 app.put<{ Body: Record<string, string> }>('/api/ai/models', async (req) => {
   await setModels(req.body ?? {});
@@ -490,13 +539,31 @@ app.post<P & { Body: { main?: string } }>('/api/projects/:project/compile', asyn
   return { ...(await compile(dir, main)), ...(syncWarning ? { syncWarning } : {}) };
 });
 
-app.get<P & { Querystring: { main?: string } }>('/api/projects/:project/pdf', async (req, reply) => {
+app.get<P & { Querystring: { main?: string; download?: string } }>('/api/projects/:project/pdf', async (req, reply) => {
   const dir = projectDir(req.params.project);
   const pdfName = basename(req.query.main ?? 'main.tex').replace(/\.tex$/, '.pdf');
   const full = safeJoin(join(dir, BUILD_SUBDIR), pdfName);
   if (!existsSync(full)) throw new HttpError(404, 'No PDF yet; compile first');
   reply.header('Content-Type', 'application/pdf').header('Cache-Control', 'no-store');
+  if (req.query.download) {
+    // "main.pdf" says little once saved elsewhere; name it after the project instead.
+    const name = pdfName === 'main.pdf' ? `${req.params.project}.pdf` : pdfName;
+    reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(name)}`);
+  }
   return reply.send(createReadStream(full));
+});
+
+/** "Save PDF": the compiled PDF into the project folder, named after the project; replaces the previous one. */
+app.post<P & { Body: { main?: string } }>('/api/projects/:project/pdf/save', async (req) => {
+  const dir = projectDir(req.params.project);
+  const pdfName = basename(req.body?.main ?? 'main.tex').replace(/\.tex$/, '.pdf');
+  const built = safeJoin(join(dir, BUILD_SUBDIR), pdfName);
+  if (!existsSync(built)) throw new HttpError(404, 'No PDF yet; compile first');
+  // "main.pdf" says little once it's shared; name it after the project instead
+  const name = pdfName === 'main.pdf' ? `${req.params.project}.pdf` : pdfName;
+  checkNewPath(name);
+  await copyFile(built, safeJoin(dir, name));
+  return { path: name, full: join(dir, name) };
 });
 
 // --- SyncTeX: PDF ↔ source ------------------------------------------------------

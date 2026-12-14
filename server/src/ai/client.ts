@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { agentChoice } from '../agents.ts';
 import { CONFIG_DIR, HttpError } from '../paths.ts';
 
 export type Provider = 'anthropic' | 'openai' | 'gemini';
@@ -135,6 +136,20 @@ export const AI_TASKS: AiTask[] = ['fix', 'rewrite', 'review'];
 
 export const DEFAULT_MODEL: ModelId = 'claude-opus-5-5';
 
+/**
+ * Each AI option the user can route on its own: the writing assistant's actions, fixing compile
+ * problems and the journal review.
+ */
+export type AiSlot = 'polish' | 'grammar' | 'shorten' | 'translate' | 'custom' | 'fix' | 'review';
+export const AI_SLOTS: AiSlot[] = ['polish', 'grammar', 'shorten', 'translate', 'custom', 'fix', 'review'];
+export const slotTask = (slot: AiSlot): AiTask => (slot === 'fix' || slot === 'review' ? slot : 'rewrite');
+
+/**
+ * Where an option's requests go: an API model (billed to the API key), or a coding agent run on
+ * this computer in print mode (Claude Code, Antigravity …, under the agent's own sign-in).
+ */
+export type AiRoute = { via: 'api'; model: ModelId } | { via: 'agent'; agent: string; model?: string; effort?: string };
+
 /** How deeply the model thinks for each task (output_config.effort / reasoning.effort). */
 const TASK_EFFORT: Record<AiTask, 'medium' | 'high'> = { fix: 'medium', rewrite: 'medium', review: 'high' };
 
@@ -151,6 +166,8 @@ interface Settings {
   geminiApiKey?: string;
   /** Model chosen per task; missing tasks use DEFAULT_MODEL */
   models?: Partial<Record<AiTask, string>>;
+  /** API or agent per option; missing options use the API with their task's model */
+  routes?: Partial<Record<AiSlot, AiRoute>>;
 }
 
 const KEY_FIELD = {
@@ -258,12 +275,40 @@ export async function setModels(models: Partial<Record<AiTask, string>>) {
   await writeSettings(s);
 }
 
+/** The route of each option: its saved choice, or the API with its task's model. */
+export async function getRoutes(): Promise<Record<AiSlot, AiRoute>> {
+  const [saved, models] = [(await readSettings()).routes ?? {}, await getModels()];
+  return Object.fromEntries(
+    AI_SLOTS.map((slot) => [slot, validRoute(saved[slot]) ?? { via: 'api', model: models[slotTask(slot)] }]),
+  ) as Record<AiSlot, AiRoute>;
+}
+
+/** The route if it names a known model, or a known agent with an acceptable model and effort; else null. */
+export function validRoute(r: unknown): AiRoute | null {
+  const o = r as Partial<{ via: string; model: unknown; agent: unknown; effort: unknown }> | null;
+  if (o?.via === 'api') return isModelId(o.model) ? { via: 'api', model: o.model } : null;
+  if (o?.via !== 'agent') return null;
+  const choice = agentChoice(o.agent, o.model, o.effort);
+  if (!choice || (o.model !== undefined && o.model !== '' && !choice.model)) return null;
+  return { via: 'agent', agent: choice.agent.id, ...(choice.model && { model: choice.model }), ...(choice.effort && { effort: choice.effort }) };
+}
+
+export async function setRoute(slot: string, route: unknown) {
+  if (!AI_SLOTS.includes(slot as AiSlot)) throw new HttpError(400, `Unknown AI option: ${slot}`);
+  const valid = validRoute(route);
+  if (!valid) throw new HttpError(400, 'Unknown model, agent or effort level');
+  const s = await readSettings();
+  s.routes = { ...s.routes, [slot]: valid };
+  await writeSettings(s);
+}
+
 /**
  * Request parameters for a task: model, provider, effort and, where the model supports it,
  * the server-side fallback that reruns a refused request on a suitable model (Claude only).
+ * `chosen`: the option's own model, instead of the task's.
  */
-export async function requestParams(task: AiTask) {
-  const model = (await getModels())[task];
+export async function requestParams(task: AiTask, chosen?: ModelId) {
+  const model = chosen ?? (await getModels())[task];
   const info = modelInfo(model);
   // Fable 5.2 is tuned to start at high effort
   const effort = model === 'claude-fable-5-2' ? 'high' : TASK_EFFORT[task];

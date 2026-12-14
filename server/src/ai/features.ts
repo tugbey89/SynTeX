@@ -131,7 +131,7 @@ export async function* rewrite(input: RewriteInput): AsyncGenerator<RewriteEvent
   const stream = streamText('rewrite', {
     system: REWRITE_SYSTEM,
     user: `${ctx('before', input.before)}<passage>\n${input.text}\n</passage>\n\n${ctx('after', input.after?.slice(0, 3000))}<task>\n${task}\n</task>`,
-  });
+  }, input.action);
 
   let text = '';
   for await (const delta of stream) {

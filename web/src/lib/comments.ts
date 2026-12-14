@@ -12,18 +12,18 @@ export const latexHighlight: Extension = Prec.high(
   syntaxHighlighting(
     HighlightStyle.define([
       // \section, \usepackage, \textbf …
-      { tag: tags.tagName, color: '#0550ae' },
+      { tag: tags.tagName, color: 'var(--syn-command)' },
       // {article}, {figure}, labels, citation keys
-      { tag: tags.atom, color: '#116329' },
+      { tag: tags.atom, color: 'var(--syn-env)' },
       // $ … $, \[ \], & and other math/alignment markers
-      { tag: tags.keyword, color: '#cf222e' },
+      { tag: tags.keyword, color: 'var(--syn-keyword)' },
       // letters inside math
-      { tag: tags.special(tags.variableName), color: '#8250df' },
-      { tag: tags.number, color: '#953800' },
-      { tag: [tags.string, tags.standard(tags.variableName)], color: '#0a3069' },
-      { tag: tags.bracket, color: '#57606a' },
-      { tag: tags.invalid, color: '#cf222e', textDecoration: 'underline wavy' },
-      { tag: tags.comment, color: '#6e7781', fontStyle: 'italic' },
+      { tag: tags.special(tags.variableName), color: 'var(--syn-special)' },
+      { tag: tags.number, color: 'var(--syn-number)' },
+      { tag: [tags.string, tags.standard(tags.variableName)], color: 'var(--syn-arg)' },
+      { tag: tags.bracket, color: 'var(--syn-bracket)' },
+      { tag: tags.invalid, color: 'var(--fail)', textDecoration: 'underline wavy' },
+      { tag: tags.comment, color: 'var(--syn-comment)', fontStyle: 'italic' },
     ]),
   ),
 );

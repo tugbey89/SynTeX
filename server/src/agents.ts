@@ -43,6 +43,10 @@ interface AgentDef {
   effortArgs: string[];
   /** Arguments before the prompt so the agent stays interactive after answering it */
   promptArgs: string[];
+  /** Print mode (answer once and exit, for the AI options): a subcommand right after the command … */
+  printCommand?: string[];
+  /** … and arguments right before the prompt */
+  printArgs: string[];
 }
 
 export const AGENTS: AgentDef[] = [
@@ -62,6 +66,7 @@ export const AGENTS: AgentDef[] = [
     modelArgs: ['--model', '{model}'],
     effortArgs: ['--effort', '{effort}'],
     promptArgs: [],
+    printArgs: ['--output-format', 'text', '--no-session-persistence', '-p'],
   },
   {
     id: 'agy',
@@ -76,6 +81,7 @@ export const AGENTS: AgentDef[] = [
     modelArgs: ['--model', '{model}'],
     effortArgs: ['--effort', '{effort}'],
     promptArgs: ['-i'],
+    printArgs: ['--output-format', 'text', '--disable-slash-commands', '-p'],
   },
   {
     id: 'gemini',
@@ -88,6 +94,7 @@ export const AGENTS: AgentDef[] = [
     modelArgs: ['-m', '{model}'],
     effortArgs: [],
     promptArgs: ['-i'],
+    printArgs: ['-p'],
   },
   {
     id: 'codex',
@@ -100,6 +107,8 @@ export const AGENTS: AgentDef[] = [
     modelArgs: ['-m', '{model}'],
     effortArgs: ['-c', 'model_reasoning_effort={effort}'],
     promptArgs: [],
+    printCommand: ['exec', '--skip-git-repo-check'],
+    printArgs: [],
   },
 ];
 
@@ -178,6 +187,26 @@ export function agentShellArgs(choice: AgentChoice, shell: { file: string; args:
   if (win) return [...shell.args, '-NoExit', '-Command', `& ${parts.join(' ')}${withPrompt ? ' $env:SYNTEX_AGENT_PROMPT' : ''}`];
   const self = `'${shell.file.replace(/'/g, `'\\''`)}'`;
   return ['-l', '-c', `${parts.join(' ')}${withPrompt ? ' "$SYNTEX_AGENT_PROMPT"' : ''}; exec ${self} -l`];
+}
+
+/**
+ * Shell arguments that run the agent once in print mode with the prompt in $SYNTEX_AGENT_PROMPT:
+ * it answers on standard output and exits (the AI options' "via an agent").
+ */
+export function agentPrintArgs(choice: AgentChoice, shell: { file: string; args: string[] }, os = platform()): string[] {
+  const win = os === 'win32';
+  const v = (name: string) => (win ? `$env:SYNTEX_AGENT_${name}` : `$SYNTEX_AGENT_${name}`);
+  const arg = (a: string) => (a.includes('{') ? `"${a.replace('{model}', v('MODEL')).replace('{effort}', v('EFFORT'))}"` : a);
+  const { agent } = choice;
+  const parts = [
+    agent.command,
+    ...(agent.printCommand ?? []),
+    ...(choice.model ? agent.modelArgs : []),
+    ...(choice.effort ? agent.effortArgs : []),
+    ...agent.printArgs,
+  ].map(arg);
+  if (win) return [...shell.args, '-NonInteractive', '-Command', `& ${parts.join(' ')} $env:SYNTEX_AGENT_PROMPT`];
+  return ['-l', '-c', `${parts.join(' ')} "$SYNTEX_AGENT_PROMPT"`];
 }
 
 let installed: { at: number; ids: Set<AgentId> } | null = null;

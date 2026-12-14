@@ -6,7 +6,8 @@
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import { z } from 'zod';
 import { HttpError } from '../paths.ts';
-import { PROVIDER_NAMES, checkStop, getApiKey, getClient, requestParams, type AiTask, type Provider } from './client.ts';
+import { agentMessage, agentName, jsonFromText, runAgent } from './agentRun.ts';
+import { PROVIDER_NAMES, checkStop, getApiKey, getClient, getModels, getRoutes, requestParams, type AiRoute, type AiSlot, type AiTask, type Provider } from './client.ts';
 
 const MAX_TOKENS = 64000;
 
@@ -45,9 +46,33 @@ export async function checkApiKey(provider: Exclude<Provider, 'anthropic'>, key:
   throw new HttpError(400, `${PROVIDER_NAMES[provider]} didn't accept this key${detail ? `: ${detail}` : ` (HTTP ${res.status})`}.`);
 }
 
-/** Asks the task's model for a JSON answer matching the schema. */
-export async function generateJson<S extends z.ZodType>(task: AiTask, prompt: Prompt, schema: S): Promise<z.infer<S>> {
-  const params = await requestParams(task);
+/**
+ * Where a request goes: the option's route; without an option, fix and review are their own
+ * options, and anything else uses its task's API model.
+ */
+async function routeFor(task: AiTask, slot?: AiSlot): Promise<AiRoute> {
+  const s = slot ?? (task === 'fix' || task === 'review' ? task : null);
+  return s ? (await getRoutes())[s] : { via: 'api', model: (await getModels())[task] };
+}
+
+/** Asks the option's model (or agent) for a JSON answer matching the schema. */
+export async function generateJson<S extends z.ZodType>(task: AiTask, prompt: Prompt, schema: S, slot?: AiSlot): Promise<z.infer<S>> {
+  const route = await routeFor(task, slot);
+  if (route.via === 'agent') {
+    const answer = `one JSON object (no code fence) that matches this JSON Schema:\n${JSON.stringify(jsonSchema(schema, 'openai'))}\n`;
+    let text = '';
+    for await (const d of runAgent(route, agentMessage(prompt, answer))) text += d;
+    let data: unknown;
+    try {
+      data = jsonFromText(text);
+    } catch {
+      throw new HttpError(502, `${agentName(route)} didn't answer with JSON. Try again, or choose another model for this in AI settings.`);
+    }
+    const parsed = schema.safeParse(data);
+    if (!parsed.success) throw new HttpError(502, `${agentName(route)} answered in the wrong shape. Try again, or choose another model.`);
+    return parsed.data;
+  }
+  const params = await requestParams(task, route.model);
   if (params.provider === 'anthropic') {
     const client = await getClient();
     const stream = client.beta.messages.stream({
@@ -77,9 +102,14 @@ export async function generateJson<S extends z.ZodType>(task: AiTask, prompt: Pr
   return parsed.data;
 }
 
-/** Streams the task's model's plain-text answer as deltas. */
-export async function* streamText(task: AiTask, prompt: Prompt): AsyncGenerator<string> {
-  const params = await requestParams(task);
+/** Streams the option's model's (or agent's) plain-text answer as deltas. */
+export async function* streamText(task: AiTask, prompt: Prompt, slot?: AiSlot): AsyncGenerator<string> {
+  const route = await routeFor(task, slot);
+  if (route.via === 'agent') {
+    yield* runAgent(route, agentMessage(prompt, 'the revised passage'));
+    return;
+  }
+  const params = await requestParams(task, route.model);
   if (params.provider !== 'anthropic') {
     yield* streamFromHttp(params.provider, params.model, params.effort, prompt);
     return;

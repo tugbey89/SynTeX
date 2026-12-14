@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { diffWords } from '../../../shared/diff.ts';
-import { api, type AiProvider, type AiSource, type AiStatus, type AiTask, type Diagnostic, type FixEdit, type RewriteAction } from '../api';
+import { api, type AgentInfo, type AgentModel, type AiProvider, type AiRoute, type AiSlot, type AiSource, type AiStatus, type Diagnostic, type FixEdit, type RewriteAction } from '../api';
 import { Dialog, useAsyncAction } from './Dialog';
 import type { TextSelection } from './Editor';
 import { keys } from '../lib/platform';
@@ -149,16 +149,19 @@ function ProviderKey({
 
 export function AiSettingsDialog({ onChanged, onClose }: { onChanged: (s: Sources) => void; onClose: () => void }) {
   const [status, setStatus] = useState<AiStatus | null>(null);
-  const models = useAsyncAction();
+  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const routes = useAsyncAction();
 
   useEffect(() => {
     api.aiStatus().then(setStatus);
+    api.agents().then(setAgents).catch(() => {});
   }, []);
 
-  const chooseModel = (task: AiTask, id: string) =>
-    models.run(async () => {
-      const r = await api.aiSetModels({ [task]: id });
-      setStatus((s) => (s ? { ...s, models: r.models as AiStatus['models'] } : s));
+  const setRoute = (slot: AiSlot, route: AiRoute) =>
+    routes.run(async () => {
+      setStatus((s) => (s ? { ...s, routes: { ...s.routes, [slot]: route } } : s));
+      const r = await api.aiSetRoute(slot, route);
+      setStatus((s) => (s ? { ...s, routes: r.routes } : s));
     });
 
   const saved = (providers: Sources) => {
@@ -180,59 +183,189 @@ export function AiSettingsDialog({ onChanged, onClose }: { onChanged: (s: Source
 
       {status && (
         <>
-          <h4 className="settings-h">Models</h4>
-          <p className="hint">Choose a model for each task. Prices are per million tokens (input / output).</p>
-          <div className="model-grid">
-            {TASKS.map((t) => {
-              const current = status.catalog.find((m) => m.id === status.models[t.id]);
-              const connected = current ? !!status.providers[current.provider] : true;
-              return (
-                <label key={t.id} className="field">
-                  <span>
-                    {t.label} <span className="muted">— {t.hint}</span>
-                  </span>
-                  <select value={status.models[t.id]} disabled={models.busy} onChange={(e) => chooseModel(t.id, e.target.value)}>
-                    {PROVIDERS.map((p) => (
-                      <optgroup key={p.id} label={`${p.name}${status.providers[p.id] ? '' : ' (not connected)'}`}>
-                        {status.catalog
-                          .filter((m) => m.provider === p.id)
-                          .map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.name} ({m.price}){m.freeTier ? ' · free tier' : ''}
-                              {m.id === status.defaultModel ? ' · default' : ''}
-                            </option>
-                          ))}
-                      </optgroup>
-                    ))}
-                  </select>
-                  {current && <span className="model-note">{current.note}</span>}
-                  {current?.freeTier && (
-                    <span className="model-note free-tier-note">
-                      Free tier: free without billing, within daily limits, but Google uses what you send (your paper's
-                      text) to improve its products. With billing on, the price above applies and your text isn't used.
-                    </span>
-                  )}
-                  {!connected && current && (
-                    <span className="form-error">
-                      {PROVIDERS.find((p) => p.id === current.provider)?.name} isn't connected; add its API key above.
-                    </span>
-                  )}
-                </label>
-              );
-            })}
+          <h4 className="settings-h">What each AI option uses</h4>
+          <p className="hint">
+            For each option, an <b>API model</b> (billed per use to the API key above; prices per million tokens, input /
+            output) or an <b>agent on this computer</b> (Claude Code, Antigravity …), which runs with that agent's own sign-in
+            and subscription, needs no API key, and is usually slower.
+          </p>
+          <div className="route-grid">
+            {SLOTS.map((t, i) => (
+              <Fragment key={t.id}>
+                {(i === 0 || SLOTS[i - 1].group !== t.group) && <div className="route-group">{t.group}</div>}
+                <RouteRow slot={t} route={status.routes[t.id]} status={status} agents={agents} onChange={(r) => setRoute(t.id, r)} />
+              </Fragment>
+            ))}
           </div>
-          {models.error && <p className="form-error">{models.error}</p>}
+          {routes.error && <p className="form-error">{routes.error}</p>}
         </>
       )}
     </Dialog>
   );
 }
 
-const TASKS: { id: AiTask; label: string; hint: string }[] = [
-  { id: 'fix', label: 'Fixing errors and warnings', hint: 'reads the file and the compiler log' },
-  { id: 'rewrite', label: 'Writing assistant', hint: 'polish, grammar, shorten, translate' },
-  { id: 'review', label: 'Journal review', hint: 'reads the whole paper' },
+const SLOTS: { id: AiSlot; label: string; group: string }[] = [
+  { id: 'polish', label: 'Academic tone', group: 'Writing assistant (right-click or Ctrl+Shift+A)' },
+  { id: 'grammar', label: 'Fix grammar', group: 'Writing assistant (right-click or Ctrl+Shift+A)' },
+  { id: 'shorten', label: 'Shorten', group: 'Writing assistant (right-click or Ctrl+Shift+A)' },
+  { id: 'translate', label: 'Translate to English', group: 'Writing assistant (right-click or Ctrl+Shift+A)' },
+  { id: 'custom', label: 'Your own instruction', group: 'Writing assistant (right-click or Ctrl+Shift+A)' },
+  { id: 'fix', label: 'Fix compile errors and warnings', group: 'Other' },
+  { id: 'review', label: 'Journal review (reads the whole paper)', group: 'Other' },
 ];
+
+/** Models an agent lists itself (Antigravity), fetched once per session */
+const agentModelLists: Record<string, Promise<AgentModel[]>> = {};
+function useAgentModels(agent: AgentInfo | undefined): AgentModel[] {
+  const [list, setList] = useState<AgentModel[]>(agent?.models ?? []);
+  useEffect(() => {
+    if (!agent) return;
+    setList(agent.models);
+    if (!agent.listsModels || !agent.installed) return;
+    agentModelLists[agent.id] ??= api.agentModels(agent.id).catch(() => {
+      delete agentModelLists[agent.id];
+      return agent.models;
+    });
+    let live = true;
+    void agentModelLists[agent.id].then((m) => live && setList(m));
+    return () => {
+      live = false;
+    };
+  }, [agent]);
+  return list;
+}
+
+/** "Claude Haiku 5.5 (API)" / "Antigravity · gemini-4-hydrogen · medium" */
+export function routeLabel(route: AiRoute | undefined, status: AiStatus | null, agents?: AgentInfo[] | null): string {
+  if (!route) return '';
+  if (route.via === 'api') return `${status?.catalog.find((m) => m.id === route.model)?.name ?? route.model} (API)`;
+  const name = agents?.find((a) => a.id === route.agent)?.name ?? route.agent;
+  return [name, route.model, route.effort].filter(Boolean).join(' · ');
+}
+
+function RouteRow({ slot, route, status, agents, onChange }: {
+  slot: (typeof SLOTS)[number];
+  route: AiRoute;
+  status: AiStatus;
+  agents: AgentInfo[];
+  onChange: (r: AiRoute) => void;
+}) {
+  const agent = route.via === 'agent' ? agents.find((a) => a.id === route.agent) : undefined;
+  const models = useAgentModels(agent);
+  const saved = route.via === 'agent' ? (route.model ?? '') : '';
+  const [model, setModel] = useState(saved);
+  // Typing a model name the agent doesn't list (instead of choosing from the list)
+  const [typing, setTyping] = useState(false);
+  useEffect(() => setModel(saved), [saved]);
+  const current = route.via === 'api' ? status.catalog.find((m) => m.id === route.model) : undefined;
+  const known = models.find((m) => m.id === saved);
+  // Levels the chosen model takes (agents that list them per model), else the agent's own
+  const efforts = known?.efforts ?? agent?.efforts ?? [];
+  const value = route.via === 'api' ? `api:${route.model}` : `agent:${route.agent}`;
+
+  const choose = (v: string) => {
+    const [via, id] = [v.slice(0, v.indexOf(':')), v.slice(v.indexOf(':') + 1)];
+    onChange(via === 'api' ? { via: 'api', model: id } : { via: 'agent', agent: id });
+  };
+  const saveModel = (next: string) => {
+    if (route.via !== 'agent' || next === (route.model ?? '')) return;
+    const takes = models.find((m) => m.id === next)?.efforts;
+    // A level the new model doesn't take would make the agent ignore the model
+    const effort = route.effort && (!takes || takes.includes(route.effort)) ? route.effort : undefined;
+    onChange({ via: 'agent', agent: route.agent, ...(next && { model: next }), ...(effort && { effort }) });
+  };
+
+  return (
+    <div className="route-row">
+      <span className="route-label">{slot.label}</span>
+      <div className="route-controls">
+        <select value={value} onChange={(e) => choose(e.target.value)}>
+          {PROVIDERS.map((p) => (
+            <optgroup key={p.id} label={`${p.name} API${status.providers[p.id] ? '' : ' (no key yet)'}`}>
+              {status.catalog
+                .filter((m) => m.provider === p.id)
+                .map((m) => (
+                  <option key={m.id} value={`api:${m.id}`}>
+                    {m.name} ({m.price}){m.freeTier ? ' · free tier' : ''}
+                  </option>
+                ))}
+            </optgroup>
+          ))}
+          <optgroup label="Agent on this computer (its own sign-in)">
+            {agents.map((a) => (
+              <option key={a.id} value={`agent:${a.id}`} disabled={!a.installed}>
+                {a.name}
+                {!a.installed && ' (not installed)'}
+              </option>
+            ))}
+          </optgroup>
+        </select>
+        {agent && (
+          <>
+            {typing ? (
+              <input
+                className="route-model"
+                autoFocus
+                value={model}
+                placeholder="Model name, then Enter"
+                spellCheck={false}
+                onChange={(e) => setModel(e.target.value)}
+                onBlur={() => {
+                  saveModel(model.trim());
+                  setTyping(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                  if (e.key === 'Escape') {
+                    setModel(saved);
+                    setTyping(false);
+                  }
+                }}
+              />
+            ) : (
+              // A list, not a text field with suggestions: those show only the names that match what's in the field
+              <select
+                className="route-model"
+                value={saved}
+                onChange={(e) => (e.target.value === '\u0000other' ? setTyping(true) : saveModel(e.target.value))}
+              >
+                <option value="">{agent.name}'s default model</option>
+                {saved && !models.some((m) => m.id === saved) && <option value={saved}>{saved}</option>}
+                {models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id}
+                  </option>
+                ))}
+                <option value={'\u0000other'}>Another model (type its name)…</option>
+              </select>
+            )}
+            {efforts.length > 0 && (
+              <select
+                className="route-effort"
+                title="Effort (reasoning depth)"
+                value={route.via === 'agent' ? (route.effort ?? '') : ''}
+                onChange={(e) =>
+                  route.via === 'agent' &&
+                  onChange({ via: 'agent', agent: route.agent, ...(route.model && { model: route.model }), ...(e.target.value && { effort: e.target.value }) })
+                }
+              >
+                <option value="">default effort</option>
+                {efforts.map((l) => (
+                  <option key={l} value={l}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+            )}
+          </>
+        )}
+      </div>
+      {current && !status.providers[current.provider] && (
+        <span className="form-error">{PROVIDERS.find((p) => p.id === current.provider)?.name} has no API key yet; add it above.</span>
+      )}
+    </div>
+  );
+}
 
 // --- Compile error fix --------------------------------------------------------------
 
@@ -349,12 +482,16 @@ const ACTIONS: { id: RewriteAction; label: string; title: string }[] = [
 
 interface AssistProps {
   selection: TextSelection;
+  /** Start this action right away (from the editor's right-click menu) */
+  initialAction?: RewriteAction;
+  /** Put the cursor in the "describe what you want" box */
+  focusInstruction?: boolean;
   onReplace: (sel: TextSelection, text: string) => boolean;
   onOpenSettings: () => void;
   onClose: () => void;
 }
 
-export function AssistDialog({ selection, onReplace, onOpenSettings, onClose }: AssistProps) {
+export function AssistDialog({ selection, initialAction, focusInstruction, onReplace, onOpenSettings, onClose }: AssistProps) {
   const [action, setAction] = useState<RewriteAction | null>(null);
   const [instruction, setInstruction] = useState('');
   const [streamed, setStreamed] = useState('');
@@ -362,8 +499,16 @@ export function AssistDialog({ selection, onReplace, onOpenSettings, onClose }: 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const abort = useRef<AbortController | null>(null);
+  // What each action uses (API model or agent), to say so while it works
+  const [routing, setRouting] = useState<{ status: AiStatus; agents: AgentInfo[] } | null>(null);
 
   useEffect(() => () => abort.current?.abort(), []);
+  useEffect(() => {
+    Promise.all([api.aiStatus(), api.agents().catch(() => [] as AgentInfo[])])
+      .then(([status, agents]) => setRouting({ status, agents }))
+      .catch(() => {});
+  }, []);
+  const via = action && routing ? routeLabel(routing.status.routes[action], routing.status, routing.agents) : '';
 
   const start = async (a: RewriteAction) => {
     if (a === 'custom' && !instruction.trim()) return;
@@ -391,6 +536,11 @@ export function AssistDialog({ selection, onReplace, onOpenSettings, onClose }: 
       if (abort.current === ctrl) setBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (initialAction) void start(initialAction);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const replace = () => {
     if (!final) return;
@@ -425,6 +575,7 @@ export function AssistDialog({ selection, onReplace, onOpenSettings, onClose }: 
       </div>
       <div className="assist-custom">
         <input
+          autoFocus={focusInstruction}
           placeholder="Or describe what you want, e.g. “make the second sentence more cautious”"
           value={instruction}
           onChange={(e) => setInstruction(e.target.value)}
@@ -435,11 +586,19 @@ export function AssistDialog({ selection, onReplace, onOpenSettings, onClose }: 
         </button>
       </div>
 
+      {via && (
+        <p className="assist-via">
+          {ACTIONS.find((a) => a.id === action)?.label ?? 'Your instruction'} uses <b>{via}</b>{' '}
+          <button className="link" onClick={onOpenSettings}>
+            change
+          </button>
+        </p>
+      )}
       {error && <AiError message={error} onOpenSettings={onOpenSettings} />}
 
       {!action && <pre className="diff original">{selection.text}</pre>}
       {action && !final && (
-        <pre className="diff streaming">{streamed || <span className="muted">AI is thinking…</span>}</pre>
+        <pre className="diff streaming">{streamed || <span className="muted">{via ? `${via} is working…` : 'AI is thinking…'}</span>}</pre>
       )}
       {final && (
         <>

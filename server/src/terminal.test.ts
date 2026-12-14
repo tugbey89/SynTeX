@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentChoice, agentEnv, agentShellArgs, groupByLevel, parseModelList } from './agents.ts';
-import { agentPrompt, defaultShell, isSameOrigin } from './terminal.ts';
+import { agentChoice, agentEnv, agentPrintArgs, agentShellArgs, groupByLevel, parseModelList } from './agents.ts';
+import { agentPrompt, defaultShell, isSameOrigin, selectionPrompt } from './terminal.ts';
 
 test('The terminal only accepts its own page as origin', () => {
   assert.ok(isSameOrigin('http://127.0.0.1:3001', '127.0.0.1:3001'));
@@ -95,4 +95,37 @@ test('Agent prompt', () => {
   assert.match(agentPrompt('main.tex', [], null), /Tectonic.*was not found/);
   const many = Array.from({ length: 70 }, (_, i) => ({ severity: 'warning' as const, file: null, line: null, message: `w${i}` }));
   assert.match(agentPrompt('main.tex', many, null), /- warning: \(no file\): w59\n- …and 10 more/);
+});
+
+test('Selection prompt', () => {
+  const task = { file: 'sections/intro.tex', fromLine: 4, toLine: 6, text: 'Carbon nitrides are\nused.', instruction: '  make it more formal ', main: 'main.tex' };
+  const p = selectionPrompt(task, '/opt/bin/tectonic');
+  assert.match(p, /File: sections\/intro\.tex \(lines 4–6\)/);
+  assert.match(p, /<<<\nCarbon nitrides are\nused\.\n>>>/);
+  assert.match(p, /Request: make it more formal\n/);
+  assert.match(p, /--keep-logs main\.tex/);
+  assert.match(selectionPrompt({ ...task, toLine: 4 }, null), /\(line 4\)/);
+  assert.match(selectionPrompt({ ...task, main: undefined }, '/opt/bin/tectonic'), /Compiling to check is optional/);
+  assert.match(selectionPrompt({ ...task, text: 'x'.repeat(20010) }, null), /x\n\[…cut: the selection is longer\]/);
+});
+
+test('Agents in print mode (AI options run through an agent)', () => {
+  const bash = { file: '/bin/bash', args: ['-l'] };
+  assert.deepEqual(agentPrintArgs(agentChoice('claude', 'haiku', 'low')!, bash, 'linux'), [
+    '-l',
+    '-c',
+    'claude --model "$SYNTEX_AGENT_MODEL" --effort "$SYNTEX_AGENT_EFFORT" --output-format text --no-session-persistence -p "$SYNTEX_AGENT_PROMPT"',
+  ]);
+  assert.equal(
+    agentPrintArgs(agentChoice('agy', 'gemini-4-hydrogen', 'medium')!, bash, 'linux')[2],
+    'agy --model "$SYNTEX_AGENT_MODEL" --effort "$SYNTEX_AGENT_EFFORT" --output-format text --disable-slash-commands -p "$SYNTEX_AGENT_PROMPT"',
+  );
+  assert.equal(agentPrintArgs(agentChoice('codex', 'gpt-5.2-codex', undefined)!, bash, 'linux')[2], 'codex exec --skip-git-repo-check -m "$SYNTEX_AGENT_MODEL" "$SYNTEX_AGENT_PROMPT"');
+  assert.equal(agentPrintArgs(agentChoice('gemini', undefined, undefined)!, bash, 'linux')[2], 'gemini -p "$SYNTEX_AGENT_PROMPT"');
+  assert.deepEqual(agentPrintArgs(agentChoice('claude', undefined, undefined)!, { file: 'powershell.exe', args: ['-NoLogo'] }, 'win32'), [
+    '-NoLogo',
+    '-NonInteractive',
+    '-Command',
+    '& claude --output-format text --no-session-persistence -p $env:SYNTEX_AGENT_PROMPT',
+  ]);
 });

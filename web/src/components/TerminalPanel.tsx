@@ -5,6 +5,7 @@ import '@xterm/xterm/css/xterm.css';
 import type { AgentInfo, Diagnostic } from '../api';
 import { AgentButton, type AgentSettings } from './AgentMenu';
 import { IS_MAC } from '../lib/platform';
+import { THEME_EVENT, terminalTheme } from '../lib/theme';
 
 /** Starts a coding agent in a new shell with the compile problems as its first message. */
 export interface AgentRequest {
@@ -18,6 +19,8 @@ export interface AgentRequest {
   /** With the compile problems as the first message; without, the agent starts on its own */
   main?: string;
   diagnostics?: Diagnostic[];
+  /** Text selected in the editor and what to do with it (instead of compile problems) */
+  task?: { file: string; fromLine: number; toLine: number; text: string; instruction: string; main?: string };
 }
 
 interface Props {
@@ -41,29 +44,6 @@ interface Props {
 const MIN_HEIGHT = 80;
 const DEFAULT_HEIGHT = 240;
 
-const THEME = {
-  background: '#ffffff',
-  foreground: '#1f2328',
-  cursor: '#1f2328',
-  cursorAccent: '#ffffff',
-  selectionBackground: '#b6d3ff',
-  black: '#24292f',
-  red: '#cf222e',
-  green: '#116329',
-  yellow: '#7d4e00',
-  blue: '#0550ae',
-  magenta: '#8250df',
-  cyan: '#1b7c83',
-  white: '#6e7781',
-  brightBlack: '#57606a',
-  brightRed: '#a40e26',
-  brightGreen: '#1a7f37',
-  brightYellow: '#633c01',
-  brightBlue: '#218bff',
-  brightMagenta: '#a475f9',
-  brightCyan: '#3192aa',
-  brightWhite: '#8c959f',
-};
 
 /** Toggles the terminal: Ctrl+` (as in most editors). */
 export const isTerminalShortcut = (e: KeyboardEvent) => e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === '`' || e.code === 'Backquote');
@@ -92,11 +72,13 @@ export function TerminalPanel({ project, folder, visible, agent, agents, agentSe
       fontSize: 13,
       cursorBlink: true,
       scrollback: 5000,
-      theme: THEME,
+      theme: terminalTheme(),
     });
     const f = new FitAddon();
     t.loadAddon(f);
     t.open(host.current!);
+    const retheme = () => (t.options.theme = terminalTheme());
+    window.addEventListener(THEME_EVENT, retheme);
     t.attachCustomKeyEventHandler((e) => {
       if (e.type !== 'keydown') return true;
       // Leave these to the app: toggle terminal, save and compile (also keeps ^S from freezing output)
@@ -142,6 +124,7 @@ export function TerminalPanel({ project, folder, visible, agent, agents, agentSe
     ro.observe(host.current!);
     return () => {
       ro.disconnect();
+      window.removeEventListener(THEME_EVENT, retheme);
       t.dispose();
       term.current = null;
     };
@@ -178,6 +161,7 @@ export function TerminalPanel({ project, folder, visible, agent, agents, agentSe
               effort: withAgent.effort || undefined,
               main: withAgent.main,
               diagnostics: withAgent.diagnostics,
+              task: withAgent.task,
             },
           }),
         }),

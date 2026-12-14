@@ -3,6 +3,7 @@ import 'katex/contrib/mhchem';
 import 'katex/dist/katex.min.css';
 import { StateField, type EditorState, type Extension } from '@codemirror/state';
 import { EditorView, showTooltip, type Tooltip, type TooltipView, type ViewUpdate } from '@codemirror/view';
+import { keys } from './platform';
 
 /**
  * Live preview of the formula under the cursor: while the cursor is inside $…$, $$…$$, \(…\), \[…\]
@@ -125,6 +126,41 @@ function paragraphAt(state: EditorState, pos: number): { from: number; text: str
   return { from, text: doc.sliceString(from, doc.line(last).to) };
 }
 
+/** A complete formula in the source: where it is, its delimiters and what's between them. */
+export interface MathSource {
+  from: number;
+  to: number;
+  /** The whole formula as written, delimiters included */
+  source: string;
+  /** Opening and closing delimiters as written: $, $$, \(, \[, or \begin{env} … \end{env} */
+  open: string;
+  close: string;
+  body: string;
+  /** The environment's name (equation, align* …), for formulas written as one */
+  env?: string;
+}
+
+/** The closed formula around the cursor, as written (for editing it); null outside math. */
+export function mathSourceAt(state: EditorState): MathSource | null {
+  const pos = state.selection.main.head;
+  const { from, text } = paragraphAt(state, pos);
+  const range = findMath(text, pos, from);
+  if (!range || range.to > from + text.length) return null; // not closed yet
+  const source = state.sliceDoc(range.from, range.to);
+  const env = /^\\begin\{([^}]+)\}/.exec(source);
+  if (env) {
+    const open = env[0];
+    const close = `\\end{${env[1]}}`;
+    if (!source.endsWith(close)) return null;
+    return { from: range.from, to: range.to, source, open, close, body: source.slice(open.length, -close.length), env: env[1] };
+  }
+  const open = ['$$', '\\[', '\\(', '$'].find((d) => source.startsWith(d));
+  if (!open) return null;
+  const close = open === '\\[' ? '\\]' : open === '\\(' ? '\\)' : open;
+  if (!source.endsWith(close) || source.length < open.length + close.length) return null;
+  return { from: range.from, to: range.to, source, open, close, body: source.slice(open.length, source.length - close.length) };
+}
+
 function mathAtCursor(state: EditorState): MathRange | null {
   const sel = state.selection.main;
   const pos = sel.head;
@@ -180,7 +216,8 @@ export function preambleMacros(preamble: string): Record<string, string> {
 }
 
 let macroCache = { preamble: '', macros: BUILTIN_MACROS };
-function macrosFor(state: EditorState): Record<string, string> {
+/** The preview's macros: the document's own (\newcommand …) and stand-ins for siunitx. */
+export function macrosFor(state: EditorState): Record<string, string> {
   const doc = state.doc.toString();
   const end = doc.indexOf('\\begin{document}');
   const preamble = end < 0 ? '' : doc.slice(0, end);
@@ -200,7 +237,10 @@ class PreviewView implements TooltipView {
     this.dom.className = 'cm-math-preview';
     this.body.className = 'cm-math-preview-body';
     this.error.className = 'cm-math-preview-error';
-    this.dom.append(this.body, this.error);
+    const hint = document.createElement('div');
+    hint.className = 'cm-math-preview-hint';
+    hint.textContent = keys('Ctrl+Shift+M: edit in the formula editor');
+    this.dom.append(this.body, this.error, hint);
     this.render(view.state);
   }
 
@@ -258,18 +298,20 @@ const previewTheme = EditorView.baseTheme({
     padding: '6px 12px',
     maxWidth: 'min(640px, 90%)',
     overflowX: 'auto',
-    background: '#fff',
-    border: '1px solid #d0d7de',
+    background: 'var(--raised)',
+    color: 'var(--text)',
+    border: '1px solid var(--border)',
     borderRadius: '6px',
-    boxShadow: '0 4px 14px rgba(0, 0, 0, 0.12)',
+    boxShadow: 'var(--shadow-lg)',
   },
   '.cm-math-preview-body': { fontSize: '1.15em', minHeight: '1.4em' },
   '.cm-math-preview-body .katex-display': { margin: '2px 0' },
   // \tag{…} written by hand
   '.cm-math-preview-body .tag': { display: 'none' },
   '.cm-math-preview-body.stale': { opacity: 0.35 },
-  '.cm-math-preview-error': { font: '12px system-ui, sans-serif', color: '#cf222e', maxWidth: '520px' },
+  '.cm-math-preview-error': { font: '12px system-ui, sans-serif', color: 'var(--fail)', maxWidth: '520px' },
   '.cm-math-preview-error:empty': { display: 'none' },
+  '.cm-math-preview-hint': { font: '11px system-ui, sans-serif', color: 'var(--muted)', marginTop: '2px', textAlign: 'right' },
 });
 
 export const mathPreview: Extension = [previewField, previewTheme];

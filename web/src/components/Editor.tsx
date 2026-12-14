@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, type Ref } from 'react';
 import { basicSetup } from 'codemirror';
-import { Compartment, EditorState, StateEffect, StateField, Transaction, type ChangeSpec } from '@codemirror/state';
+import { type ChangeSpec, Compartment, EditorState, Prec, StateEffect, StateField, Transaction } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from '@codemirror/view';
 import { textEdits } from '../../../shared/merge.ts';
 import { indentWithTab } from '@codemirror/commands';
@@ -10,7 +10,7 @@ import { lintGutter, setDiagnostics, type Diagnostic as CmDiagnostic } from '@co
 import type { Diagnostic } from '../api';
 import { latexHighlight, hideComments } from '../lib/comments';
 import { latexCompletionSource, type CompletionData } from '../lib/completions';
-import { mathPreview } from '../lib/mathPreview';
+import { macrosFor, mathPreview, mathSourceAt, type MathSource } from '../lib/mathPreview';
 
 export interface EditorHandle {
   /** Replaces a document's text from outside (undo history is kept). */
@@ -21,14 +21,19 @@ export interface EditorHandle {
    * doesn't call onChange.
    */
   applyRemote(docId: string, text: string): void;
-  /** Inserts text at the cursor in the open document. */
-  insert(text: string): void;
+  /** Inserts text at the cursor in the open document; `block`: on lines of its own. */
+  insert(text: string, block?: boolean): void;
+  /** The formula around the cursor, as written; null when the cursor isn't in one. */
+  getMath(): (MathSource & { docId: string }) | null;
+  /** Macros for previewing formulas of the open document (its \newcommand …) */
+  previewMacros(): Record<string, string>;
   /** Forgets a document's stored state (for deleted/renamed files). */
   forget(docId: string): void;
   /** The selection in the open document; if empty, the paragraph at the cursor. */
   getSelection(): TextSelection | null;
   /** Replaces a range; if the text there isn't what's expected, searches for it. Returns whether it succeeded. */
-  replaceRange(docId: string, from: number, to: number, expected: string, text: string): boolean;
+  /** `block`: the new text goes on lines of its own (a display formula taken out of a sentence) */
+  replaceRange(docId: string, from: number, to: number, expected: string, text: string, block?: boolean): boolean;
   /**
    * Applies line edits in one transaction (undone in one step).
    * Returns false if the document was never opened in the editor.
@@ -36,12 +41,19 @@ export interface EditorHandle {
   applyLineEdits(docId: string, edits: LineEdit[]): boolean;
   /** The cursor's line in the open document (1-based). */
   getCursorLine(): { docId: string; line: number } | null;
+  /** Cut, copy, paste or select all in the open document (the right-click menu); false if it couldn't. */
+  edit(command: 'cut' | 'copy' | 'paste' | 'selectAll'): Promise<boolean>;
 }
 
 export interface TextSelection {
   docId: string;
   from: number;
   to: number;
+  /** Lines of from and to (1-based) */
+  fromLine: number;
+  toLine: number;
+  /** Nothing was selected, so this is the paragraph at the cursor */
+  paragraph: boolean;
   text: string;
   before: string;
   after: string;
@@ -76,6 +88,8 @@ interface Props {
   getCompletionData: () => CompletionData;
   /** Ctrl+Shift+A: writing assistant */
   onAssist?: () => void;
+  /** Ctrl+Shift+M: the formula editor */
+  onFormula?: () => void;
   /** Alt+Enter: show the cursor position in the PDF */
   onSyncToPdf?: () => void;
   /** Collapse comment lines and end-of-line comments (the text itself is unchanged) */
@@ -86,6 +100,8 @@ interface Props {
   peers?: PeerMark[];
   /** The cursor moved to another line (1-based) */
   onCursorLine?: (line: number) => void;
+  /** Right-click in the text, at these screen coordinates (the cursor has moved there if it was outside the selection) */
+  onContextMenu?: (x: number, y: number) => void;
 }
 
 export interface PeerMark {
@@ -162,13 +178,33 @@ const flashField = StateField.define<DecorationSet>({
 });
 
 const theme = EditorView.theme({
-  '&': { height: '100%', fontSize: '14px' },
   '.cm-scroller': { fontFamily: "'JetBrains Mono', 'Fira Code', ui-monospace, 'Cascadia Mono', Consolas, monospace", lineHeight: '1.6' },
   '.cm-content': { padding: '12px 0' },
-  '.cm-tooltip-autocomplete ul li[aria-selected]': { background: '#2f5fd0' },
+  // Colours from the interface theme (CSS variables), so the editor follows it
+  '&, .cm-content': { color: 'var(--text)', caretColor: 'var(--text)' },
+  '&': { height: '100%', fontSize: '14px', background: 'var(--panel)' },
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--text)' },
+  '.cm-gutters': { background: 'var(--panel)', color: 'var(--muted)', borderRight: '1px solid var(--line-soft)' },
+  '.cm-activeLine': { background: 'var(--active-line)' },
+  '.cm-activeLineGutter': { background: 'var(--active-line)', color: 'var(--text)' },
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
+    background: 'var(--selection) !important',
+  },
+  '.cm-selectionMatch': { background: 'color-mix(in srgb, var(--accent) 18%, transparent)' },
+  '&.cm-focused .cm-matchingBracket': { background: 'color-mix(in srgb, var(--ok) 25%, transparent)', outline: 'none' },
+  '.cm-foldPlaceholder': { background: 'var(--hover)', border: '1px solid var(--border)', color: 'var(--muted)' },
+  '.cm-tooltip': { background: 'var(--raised)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: '8px', boxShadow: 'var(--shadow-lg)' },
+  '.cm-tooltip-autocomplete ul li[aria-selected]': { background: 'var(--accent)', color: 'var(--on-accent)' },
+  '.cm-completionDetail': { color: 'var(--muted)' },
+  '.cm-panels': { background: 'var(--panel)', color: 'var(--text)' },
+  '.cm-panels.cm-panels-top': { borderBottom: '1px solid var(--border)' },
+  '.cm-panels.cm-panels-bottom': { borderTop: '1px solid var(--border)' },
+  '.cm-textfield': { background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: '6px' },
+  '.cm-button': { backgroundImage: 'none', background: 'var(--raised)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: '6px' },
+  '.cm-searchMatch': { background: 'color-mix(in srgb, var(--warn) 30%, transparent)', outline: 'none' },
 });
 
-export function Editor({ ref, docId, content, diagnostics, reveal, onChange, getCompletionData, onAssist, onSyncToPdf, hideComments: hide = false, onShowComments, peers, onCursorLine }: Props) {
+export function Editor({ ref, docId, content, diagnostics, reveal, onChange, getCompletionData, onAssist, onFormula, onSyncToPdf, hideComments: hide = false, onShowComments, peers, onCursorLine, onContextMenu }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   // Each document's own state (undo history, cursor) is kept when switching files.
@@ -180,6 +216,8 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
   dataRef.current = getCompletionData;
   const assistRef = useRef(onAssist);
   assistRef.current = onAssist;
+  const formulaRef = useRef(onFormula);
+  formulaRef.current = onFormula;
   const syncRef = useRef(onSyncToPdf);
   syncRef.current = onSyncToPdf;
   // The source function must be created once: CodeMirror matches results by the source's identity,
@@ -189,6 +227,8 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
   showRef.current = onShowComments;
   const cursorRef = useRef(onCursorLine);
   cursorRef.current = onCursorLine;
+  const menuRef = useRef(onContextMenu);
+  menuRef.current = onContextMenu;
   const lastLine = useRef(0);
   // One compartment and extension for all documents; switching files re-applies the current setting.
   const commentsSlot = useRef(new Compartment()).current;
@@ -221,10 +261,15 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
       const saved = states.current.get(id);
       if (saved) states.current.set(id, saved.update({ changes: remoteChanges(saved.doc.toString(), text), annotations: remoteTx }).state);
     },
-    insert(text) {
+    insert(text, block) {
       const v = view.current;
       if (!v || !current.current) return;
       let { from, to } = v.state.selection.main;
+      if (block) {
+        // A display formula goes on lines of its own
+        if (from > 0 && v.state.sliceDoc(from - 1, from) !== '\n') text = '\n' + text;
+        if (to < v.state.doc.length && v.state.sliceDoc(to, to + 1) !== '\n') text += '\n';
+      }
       // If the cursor is in the preamble (before \begin{document}), put the text at the end of the body, before the bibliography.
       const doc = v.state.doc.toString();
       const BEGIN = '\\begin{document}';
@@ -246,6 +291,16 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
       });
       v.focus();
     },
+    getMath() {
+      const v = view.current;
+      if (!v || !current.current) return null;
+      const m = mathSourceAt(v.state);
+      return m && { ...m, docId: current.current };
+    },
+    previewMacros() {
+      const v = view.current;
+      return v ? { ...macrosFor(v.state) } : {};
+    },
     forget(id) {
       states.current.delete(id);
       if (current.current === id) current.current = null;
@@ -255,7 +310,8 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
       if (!v || !current.current) return null;
       const doc = v.state.doc;
       let { from, to } = v.state.selection.main;
-      if (from === to) {
+      const paragraph = from === to;
+      if (paragraph) {
         // Select the paragraph bounded by blank lines
         let first = doc.lineAt(from).number;
         let last = first;
@@ -272,12 +328,15 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
         docId: current.current,
         from,
         to,
+        fromLine: doc.lineAt(from).number,
+        toLine: doc.lineAt(to).number,
+        paragraph,
         text: doc.sliceString(from, to),
         before: doc.sliceString(Math.max(0, from - 3000), from),
         after: doc.sliceString(to, Math.min(doc.length, to + 3000)),
       };
     },
-    replaceRange(id, from, to, expected, text) {
+    replaceRange(id, from, to, expected, text, block) {
       const v = view.current;
       if (!v || current.current !== id) return false;
       const doc = v.state.doc;
@@ -288,6 +347,19 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
         from = at;
         to = at + expected.length;
       }
+      if (block) {
+        // Spaces next to it become the line breaks
+        const before = /[ \t]*$/.exec(doc.sliceString(Math.max(0, from - 200), from))![0].length;
+        const after = /^[ \t]*/.exec(doc.sliceString(to, to + 200))![0].length;
+        if (from - before > 0 && doc.sliceString(from - before - 1, from - before) !== '\n') {
+          from -= before;
+          text = '\n' + text;
+        }
+        if (to + after < doc.length && doc.sliceString(to + after, to + after + 1) !== '\n') {
+          to += after;
+          text += '\n';
+        }
+      }
       v.dispatch({
         changes: { from, to, insert: text },
         selection: { anchor: from, head: from + text.length },
@@ -295,6 +367,29 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
       });
       v.focus();
       return true;
+    },
+    async edit(command) {
+      const v = view.current;
+      if (!v || !current.current) return false;
+      v.focus();
+      if (command === 'selectAll') {
+        v.dispatch({ selection: { anchor: 0, head: v.state.doc.length } });
+        return true;
+      }
+      try {
+        if (command === 'paste') {
+          const text = await navigator.clipboard.readText();
+          v.dispatch({ ...v.state.replaceSelection(text), userEvent: 'input.paste', scrollIntoView: true });
+          return true;
+        }
+        const { from, to } = v.state.selection.main;
+        if (from === to) return false;
+        await navigator.clipboard.writeText(v.state.sliceDoc(from, to));
+        if (command === 'cut') v.dispatch({ changes: { from, to }, userEvent: 'delete.cut', scrollIntoView: true });
+        return true;
+      } catch {
+        return false; // the clipboard was refused (the browser may ask for permission)
+      }
     },
     getCursorLine() {
       const v = view.current;
@@ -337,7 +432,8 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
           doc: content,
           extensions: [
             basicSetup,
-            keymap.of([
+            // Before basicSetup's keys (its Ctrl-M would take Ctrl+Shift+M)
+            Prec.high(keymap.of([
               indentWithTab,
               {
                 key: 'Alt-Enter',
@@ -353,7 +449,22 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
                   return true;
                 },
               },
-            ]),
+              {
+                key: 'Mod-Shift-m',
+                run: () => {
+                  formulaRef.current?.();
+                  return true;
+                },
+              },
+              {
+                // As in Word; also where the browser keeps Ctrl+Shift+M for itself
+                key: 'Alt-=',
+                run: () => {
+                  formulaRef.current?.();
+                  return true;
+                },
+              },
+            ])),
             texLanguage,
             latexHighlight,
             mathPreview,
@@ -364,6 +475,18 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
             flashField,
             peersField,
             theme,
+            EditorView.domEventHandlers({
+              contextmenu(e, view) {
+                if (!menuRef.current) return false;
+                e.preventDefault();
+                // Right-clicking outside the selection moves the cursor there, as in other editors.
+                const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+                const sel = view.state.selection.main;
+                if (pos !== null && (pos < sel.from || pos > sel.to)) view.dispatch({ selection: { anchor: pos } });
+                menuRef.current(e.clientX, e.clientY);
+                return true;
+              },
+            }),
             EditorView.updateListener.of((u) => {
               const remote = u.transactions.every((t) => t.annotation(Transaction.remote));
               if (u.docChanged && !remote) onChangeRef.current(u.state.doc.toString());
