@@ -3,8 +3,10 @@
 //   branch's upstream and compares. Updating is a fast-forward merge, `npm install` when a
 //   package file changed, and a rebuild of the interface and the desktop bundle; the desktop app
 //   then restarts itself.
-// - The installed app (AppImage, Windows installer): compares its version with the latest GitHub
-//   release and links to it; installing stays with the user.
+// - The installed app: compares its version with the latest release in the public SynTeX-releases
+//   repository. Where the desktop app registered an installer (Windows installer, AppImage: see
+//   desktop/src/updater.ts), SynTeX downloads the new version and installs it when it restarts;
+//   elsewhere (macOS, unsigned) it links to the download.
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -39,9 +41,26 @@ export interface UpdateStatus {
   checkedAt: number;
 }
 
-/** GitHub repository whose releases the installed app compares with. */
-const RELEASE_REPO = process.env.SYNTEX_UPDATE_REPO ?? 'tugbey89/SynTeX';
+/**
+ * Public GitHub repository whose releases the installed app compares with (the source repository
+ * is private). Keep in step with `publish` in desktop/electron-builder.yml.
+ */
+const RELEASE_REPO = process.env.SYNTEX_UPDATE_REPO ?? 'tugbey89/SynTeX-releases';
 const CACHE_MS = 10 * 60_000;
+
+/** Downloads and installs a release; provided by the desktop app where it can update itself. */
+export interface ReleaseInstaller {
+  /** Downloads the latest release; resolves with its version once it's ready to install. */
+  download(): Promise<string>;
+}
+
+let installer: ReleaseInstaller | null = null;
+
+/** Called by the desktop app (electron-updater) where the installed app can update itself. */
+export function setReleaseInstaller(i: ReleaseInstaller | null) {
+  installer = i;
+  cached = null;
+}
 
 let cached: UpdateStatus | null = null;
 let applying = false;
@@ -142,7 +161,8 @@ async function checkRelease(): Promise<UpdateStatus> {
     if (!res.ok) return { ...base, error: `GitHub answered ${res.status}.` };
     const r = (await res.json()) as { tag_name?: string; html_url?: string };
     const latest = r.tag_name ?? '';
-    return { ...base, latest, url: r.html_url, available: !!latest && newer(latest, current) };
+    const available = !!latest && newer(latest, current);
+    return { ...base, latest, url: r.html_url, available, canApply: available && !!installer };
   } catch {
     return { ...base, error: 'Couldn\'t reach GitHub to check for a new version.' };
   }
@@ -157,15 +177,25 @@ export async function checkForUpdates(force = false): Promise<UpdateStatus> {
 }
 
 /**
- * Installs the update in a git checkout: fast-forward, `npm install` if a package file changed,
- * rebuild. Returns the new commit id; the caller restarts SynTeX.
+ * Installs the update. In a git checkout: fast-forward, `npm install` if a package file changed,
+ * rebuild; returns the new commit ids. In the installed app: downloads the new version, which is
+ * installed when SynTeX restarts. Either way the caller restarts SynTeX.
  */
 export async function applyUpdate(): Promise<{ from: string; to: string }> {
   if (applying) throw new HttpError(409, 'An update is already being installed.');
   applying = true;
   try {
     const s = await checkForUpdates(true);
-    if (s.kind !== 'git') throw new HttpError(400, 'Only a copy run from the repository can update itself.');
+    if (s.kind === 'release') {
+      if (!s.available) throw new HttpError(400, s.error ?? 'SynTeX is already up to date.');
+      if (!installer) throw new HttpError(400, 'This copy of SynTeX can\'t install updates itself; download the new version instead.');
+      try {
+        return { from: s.current, to: await installer.download() };
+      } catch (e) {
+        throw new HttpError(502, `Downloading the new version failed: ${(e as Error).message}`);
+      }
+    }
+    if (s.kind !== 'git') throw new HttpError(400, 'This copy of SynTeX can\'t update itself.');
     if (!s.available) throw new HttpError(400, 'SynTeX is already up to date.');
     if (!s.canApply) throw new HttpError(409, s.blockedBy ?? 'This update can\'t be installed here.');
     const from = await git(['rev-parse', 'HEAD']);

@@ -13,7 +13,10 @@ interface Props {
   onClose: () => void;
 }
 
-/** "Check for Updates…": what's new, and installing it (git checkout) or a download link (installed app). */
+/**
+ * "Check for Updates…": what's new, and installing it (git checkout; the installed app on Windows
+ * and as an AppImage) or a download link (macOS).
+ */
 export function UpdateDialog({ status: initial, recheck, beforeUpdate, onStatus, onClose }: Props) {
   const [status, setStatus] = useState<UpdateStatus | null>(recheck ? null : (initial ?? null));
   const [done, setDone] = useState<{ from: string; to: string } | null>(null);
@@ -43,6 +46,8 @@ export function UpdateDialog({ status: initial, recheck, beforeUpdate, onStatus,
     });
 
   const s = status;
+  // The installed app downloads the release itself where it can (Windows installer, AppImage).
+  const selfUpdate = !!s?.available && (s.kind === 'git' || (s.kind === 'release' && s.canApply)) && !done;
   return (
     <Dialog
       title="Check for updates"
@@ -55,12 +60,18 @@ export function UpdateDialog({ status: initial, recheck, beforeUpdate, onStatus,
             </button>
           )}
           <span className="grow" />
-          {s?.available && s.kind === 'git' && !done && (
+          {s && selfUpdate && (
             <button className="primary" disabled={!s.canApply || install.busy || check.busy} onClick={update}>
-              {install.busy ? 'Updating…' : desktop?.restart ? 'Update and restart' : 'Update'}
+              {install.busy
+                ? s.kind === 'release'
+                  ? 'Downloading…'
+                  : 'Updating…'
+                : desktop?.restart
+                  ? 'Update and restart'
+                  : 'Update'}
             </button>
           )}
-          {s?.available && s.kind === 'release' && s.url && (
+          {s?.available && s.kind === 'release' && !s.canApply && s.url && (
             <button className="primary" onClick={() => window.open(s.url, '_blank', 'noopener')}>
               Download {s.latest}
             </button>
@@ -114,13 +125,28 @@ export function UpdateDialog({ status: initial, recheck, beforeUpdate, onStatus,
             )}
           </>
         )}
-        {s?.available && s.kind === 'release' && (
-          <p>
-            SynTeX <b>{s.latest}</b> is available (you have {s.current}). Download and install it; your projects and
-            settings stay.
-          </p>
+        {s?.available && s.kind === 'release' && !done && (
+          <>
+            <p>
+              SynTeX <b>{s.latest}</b> is available (you have {s.current}).
+              {s.canApply ? '' : ' Download and install it; your projects and settings stay.'}
+            </p>
+            {s.canApply && (
+              <p className="hint">
+                Your open files are saved first. SynTeX then downloads the new version (about 140 MB), installs it and
+                restarts. Your projects and settings aren't touched.{' '}
+                {s.url && (
+                  <a href={s.url} target="_blank" rel="noopener">
+                    What's new
+                  </a>
+                )}
+              </p>
+            )}
+          </>
         )}
-        {install.busy && <p className="hint">Updating… don't close SynTeX.</p>}
+        {install.busy && (
+          <p className="hint">{s?.kind === 'release' ? 'Downloading the new version…' : 'Updating…'} don't close SynTeX.</p>
+        )}
         {done && !desktop?.restart && (
           <p>
             Updated from <code>{done.from}</code> to <code>{done.to}</code>. Reload this page; if you started SynTeX's server

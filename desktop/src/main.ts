@@ -6,6 +6,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } 
 import { homedir } from 'node:os';
 import { delimiter, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { canSelfUpdate, downloadUpdate, installAndRestart, updateReady } from './updater.js';
 
 const HERE = import.meta.dirname; // desktop/dist (development) or app.asar/dist (packaged)
 const REPO_ROOT = join(HERE, '..', '..'); // only meaningful when not packaged
@@ -133,8 +134,11 @@ async function startBackend(): Promise<string> {
   const server = (await import(pathToFileURL(join(HERE, 'server.mjs')).href)) as {
     startServer(o: { port?: number; host?: string }): Promise<string>;
     flushDrive(timeoutMs?: number): Promise<void>;
+    setReleaseInstaller(i: { download(): Promise<string> } | null): void;
   };
   backend = server;
+  // "Update and restart" in the installed app downloads the release with electron-updater.
+  if (canSelfUpdate()) server.setReleaseInstaller({ download: downloadUpdate });
   try {
     return await server.startServer({ port: PREFERRED_PORT });
   } catch (err) {
@@ -339,7 +343,6 @@ ipcMain.handle('syntex:show-folder', (e, path: unknown) => {
   return true;
 });
 
-// Restarts after an update was installed; only the SynTeX interface may ask.
 // Opens one of SynTeX's own pages in the system browser (choosing from Google Drive needs the
 // browser's Google sign-in).
 ipcMain.handle('syntex:open-in-browser', (e, url: unknown) => {
@@ -348,8 +351,18 @@ ipcMain.handle('syntex:open-in-browser', (e, url: unknown) => {
   return true;
 });
 
-ipcMain.handle('syntex:restart', (e) => {
+// Restarts after an update; only the SynTeX interface may ask. A downloaded release is installed
+// on the way: what's typed and what Google Drive doesn't have yet go out first, because the
+// installer closes SynTeX without waiting for before-quit.
+ipcMain.handle('syntex:restart', async (e) => {
   if (!isLocal(e.senderFrame?.url ?? '')) return;
+  if (updateReady()) {
+    await saveOpenEdits();
+    if (backend) await withTimeout(backend.flushDrive(10_000), 12_000).catch(() => {});
+    readyToQuit = true;
+    installAndRestart();
+    return;
+  }
   app.relaunch();
   app.quit();
 });

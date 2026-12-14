@@ -659,3 +659,5 @@ export async function stopServer() {
 export const flushDrive = (timeoutMs?: number) => flushAllEngines(timeoutMs);
 
 export { PROJECTS_DIR };
+/** The desktop app registers electron-updater here where the installed app can update itself. */
+export { setReleaseInstaller } from './update.ts';

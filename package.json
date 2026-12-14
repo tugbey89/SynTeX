@@ -18,6 +18,7 @@
     "dist:linux": "npm run build -w web && npm run dist -w desktop -- --linux",
     "dist:win": "npm run build -w web && npm run dist -w desktop -- --win",
     "dist:mac": "npm run build -w web && npm run dist -w desktop -- --mac",
+    "release": "node desktop/scripts/release.mjs",
     "postinstall": "node desktop/scripts/node-pty-permissions.mjs",
     "desktop:install-launcher": "sh desktop/scripts/install-linux-launcher.sh"
   },

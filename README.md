@@ -309,7 +309,10 @@ Builds the interface and opens SynTeX in its own window. The server runs inside 
   (this build, the dock launcher), it compares the branch with its remote branch (`git fetch`); **Update and restart**
   saves open files, fast-forwards the branch, runs `npm install` if a package file changed, rebuilds and restarts. It
   won't update over uncommitted changes to SynTeX's own files or over local commits; use git then. The installed app
-  (AppImage, Windows) compares its version with the latest GitHub release and links to it.
+  compares its version with the latest release in the public
+  [SynTeX-releases](https://github.com/tugbey89/SynTeX-releases/releases) repository. On Windows and as an AppImage,
+  **Update and restart** saves open files, downloads the new version (electron-updater), installs it and restarts; on
+  macOS (not signed, so it can't replace itself) it links to the download.
 - When started from the app menu, the app doesn't see shell environment variables (such as `ANTHROPIC_API_KEY` in
   `.bashrc`): use `ant auth login` or the app's **AI** button for AI.
 
@@ -376,6 +379,22 @@ Intel). Open it and drag SynTeX to Applications. The app has no Apple Developer 
 isn't notarized, so the first time macOS refuses to open it: right-click SynTeX in Applications → **Open** → **Open**,
 or **System Settings → Privacy & Security → Open Anyway**. If macOS says the app "is damaged" (a copy downloaded from
 the internet), run `xattr -cr /Applications/SynTeX.app` once.
+
+**Publishing a release:** installers are published to the public
+[tugbey89/SynTeX-releases](https://github.com/tugbey89/SynTeX-releases) repository (this one stays private); installed
+copies look for new versions there. With the GitHub CLI signed in (`gh auth login`) and a clean working tree:
+
+```bash
+npm run release -- 0.2.0
+```
+
+sets the version, commits `Release 0.2.0`, tags `v0.2.0`, builds the installer for this platform and creates the
+release with the installer, its `.blockmap` and the update feed (`latest.yml` on Windows, `latest-linux.yml` on Linux).
+Run `npm run release` (no version) on the other platform to add its installer to the same release. `--dry-run` builds
+and lists the files without publishing, `--skip-build` publishes what `desktop/release` holds, `--notes "…"` replaces
+the notes (by default the commit subjects since the last `v*` tag). Push the commit and tag afterwards
+(`git push --follow-tags`). Google client settings are embedded only if the `SYNTEX_GOOGLE_*` variables are set when
+building (see above).
 
 **CI:** `.github/workflows/ci.yml` runs type checks, tests and an end-to-end smoke test (`server/scripts/smoke.ts`:
 compile, SyncTeX, paths) on Linux and Windows, and builds the Windows installer as a downloadable artifact. Started by
