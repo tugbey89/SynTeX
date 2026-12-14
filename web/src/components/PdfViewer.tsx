@@ -31,6 +31,25 @@ interface Props {
 
 const HIGHLIGHT_MS = 2500;
 
+/**
+ * Shifts each page canvas by the sub-pixel remainder of its position. The panes are sized in
+ * percent and the pages are centered, so a canvas often lands half a pixel off; the browser then
+ * resamples it and smears thin strokes (such as the bar of an "e") across two pixels.
+ */
+function snapToPixels(root: HTMLElement) {
+  const dpr = window.devicePixelRatio || 1;
+  const canvases = [...root.querySelectorAll<HTMLCanvasElement>('canvas.pdf-page')];
+  // Read all positions before writing any, so the layout is computed once.
+  for (const c of canvases) c.style.transform = '';
+  const rects = canvases.map((c) => c.getBoundingClientRect());
+  canvases.forEach((c, i) => {
+    const r = rects[i];
+    const dx = (Math.round(r.left * dpr) - r.left * dpr) / dpr;
+    const dy = (Math.round(r.top * dpr) - r.top * dpr) / dpr;
+    if (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001) c.style.transform = `translate(${dx}px, ${dy}px)`;
+  });
+}
+
 export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const pagesHost = useRef<HTMLDivElement>(null);
@@ -61,19 +80,22 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave }
       if (gen !== generation.current) return;
       const base = page.getViewport({ scale: 1 });
       const viewport = page.getViewport({ scale: (available / base.width) * zoom });
+      // The canvas's CSS size is exactly its pixel size / dpr, so one canvas pixel is one screen pixel.
+      const pw = Math.floor(viewport.width * dpr);
+      const ph = Math.floor(viewport.height * dpr);
       const wrap = document.createElement('div');
       wrap.className = 'pdf-page-wrap';
       wrap.dataset.page = String(i);
       wrap.dataset.scale = String(viewport.scale);
-      wrap.style.width = `${Math.floor(viewport.width)}px`;
-      wrap.style.height = `${Math.floor(viewport.height)}px`;
+      wrap.style.width = `${pw / dpr}px`;
+      wrap.style.height = `${ph / dpr}px`;
       wrap.title = 'Double-click to jump to the source line';
       const canvas = document.createElement('canvas');
       canvas.className = 'pdf-page';
-      canvas.width = Math.floor(viewport.width * dpr);
-      canvas.height = Math.floor(viewport.height * dpr);
-      canvas.style.width = `${Math.floor(viewport.width)}px`;
-      canvas.style.height = `${Math.floor(viewport.height)}px`;
+      canvas.width = pw;
+      canvas.height = ph;
+      canvas.style.width = `${pw / dpr}px`;
+      canvas.style.height = `${ph / dpr}px`;
       wrap.appendChild(canvas);
       layer.appendChild(wrap);
       await page.render({
@@ -92,12 +114,15 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave }
     const ratio = sc.scrollHeight > 0 ? sc.scrollTop / sc.scrollHeight : 0;
     host.replaceChildren(layer);
     sc.scrollTop = ratio * sc.scrollHeight;
+    snapToPixels(layer);
   }, [zoom]);
 
   useEffect(() => {
     if (!url) return;
     let cancelled = false;
-    const task = getDocument({ url });
+    // Draw glyphs as outlines rather than through the browser's font engine: its hinting of the
+    // embedded fonts drops thin strokes at screen sizes (the bar of an "e" vanished, so it read as "c").
+    const task = getDocument({ url, disableFontFace: true });
     task.promise
       .then((doc) => {
         if (cancelled) return task.destroy();
@@ -166,6 +191,8 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave }
     let t: number | undefined;
     let lastWidth = sc.clientWidth;
     const ro = new ResizeObserver(() => {
+      // Moving the split shifts the pages by fractions of a pixel even when no re-render is due.
+      if (pagesHost.current) snapToPixels(pagesHost.current);
       if (Math.abs(sc.clientWidth - lastWidth) < 4) return;
       lastWidth = sc.clientWidth;
       clearTimeout(t);
