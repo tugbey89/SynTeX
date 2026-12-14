@@ -38,7 +38,10 @@ to different journal formats in one click.
   folder**, **Open shared** (Google Drive), and per project **Rename**, **Duplicate** (a fresh copy in the projects
   folder, without build output, history or the Drive link), **Show folder** (desktop app) and **Move to trash** (to the
   projects folder's `.trash`, from where it can be moved back) or, for an outside folder, **Remove from list**. Opening
-  times are kept in `~/.config/syntex/recent-projects.json`. The selector in the top bar switches quickly, most recent first.
+  times are kept in `~/.config/syntex/recent-projects.json`. The project menu in the top bar switches quickly, most
+  recent first; each project is marked 💻 (only on this computer) or ☁ (synced with Google Drive), and so is the open
+  one. **✕** takes a project off the menu and **Clear menu** takes off all but the open one; nothing is deleted, the
+  Projects screen still lists them, and opening one puts it back (kept in `~/.config/syntex/project-menu.json`).
 - **Open folder** (<kbd>Ctrl+O</kbd>): open any folder on your computer as a project without moving it. The folder stays
   where it is and shows up in the list with 📂; removing it from the list doesn't touch its files, and renaming it only
   changes its name in SynTeX. Build output goes to the folder's `.syntex/` subfolder. The list of added folders is kept
@@ -164,33 +167,33 @@ to different journal formats in one click.
 
 **Working together through Google Drive (step 6)**
 - **☁ Drive** (top bar) → **Share with Google Drive** copies the open project to a `SynTeX – <project>` folder in your
-  Drive: every text file (`.tex`, `.bib`, `.sty`, `.cls`, `.bst`, `.txt`, `.md`) becomes a Google Doc holding the plain
-  text, one paragraph per line; figures and other files stay ordinary Drive files; subfolders stay subfolders. You then
-  share the folder with co-authors in Drive itself (Share → their e-mail, as Editor); SynTeX never invites anyone or
-  changes sharing settings.
-- Co-authors choose **Open a shared project → Choose from Google Drive…** and pick that folder. SynTeX downloads it
-  (into a new project, or an empty folder chosen on the desktop) and keeps it in sync. Everyone uses SynTeX on their own
-  computer and compiles there. In the desktop app Google's chooser opens in the system browser, where you're signed in
-  to Google, and the choice comes back to SynTeX.
-- Google lets SynTeX open only the files a co-author chose, and choosing a folder doesn't include what's in it. So after
-  the folder, SynTeX asks to choose its files: select everything (Ctrl+A) and press Select, and again inside each
-  subfolder it asks about. Cancelled? **☁ Drive** keeps offering **Choose the files in Google Drive**.
-- While a shared project is open, SynTeX saves as you type (after a 1.5-second pause) and sends the change to the Doc as
-  a small edit; others' changes arrive within a few seconds and are applied in the editor without moving your cursor
-  (Ctrl+Z undoes only your own typing). **Save and compile** first sends your pending changes and fetches everyone's
-  latest text. The button shows the state: *Synced · 3 s ago*, *Sending…*, *Offline*.
-- Edits to the same file merge: Google merges edits made against the same revision, and if that isn't possible
-  (e.g. after a long time offline) SynTeX merges them three-way. Where two people changed the very same words, your
+  Drive, every file as it is: `.tex` and `.bib` files stay plain text files, figures stay images, subfolders stay
+  subfolders. You then share the folder with co-authors in Drive itself (Share → their e-mail, as Editor); SynTeX never
+  invites anyone or changes sharing settings.
+- In a co-author's SynTeX the project then shows up under **☁ Drive → Open from Google Drive** (with who shared it):
+  **Download and open**. **Choose a folder in Google Drive…** browses *My Drive* and *Shared with me* folder by folder,
+  so any Drive folder can be opened as a project, also one SynTeX didn't make (up to 2000 files); pasting the folder's
+  Drive link works too. SynTeX downloads it (into a new project, or an empty
+  folder chosen on the desktop) and keeps it in sync. Everyone uses SynTeX on their own computer and compiles there, so
+  each computer always has the project's files; the Drive folder is where they meet.
+- While a shared project is open, SynTeX saves as you type (after a 1.5-second pause) and sends the change to Drive;
+  others' changes arrive within a few seconds and are applied in the editor without moving your cursor (Ctrl+Z undoes
+  only your own typing). Files added in the file panel (also by dropping them there) go to the Drive folder, and files
+  someone puts in the Drive folder appear in the file panel. **Save and compile** first sends your pending changes and
+  fetches everyone's latest text. The button shows the state: *Synced · 3 s ago*, *Sending…*, *Offline*.
+- Edits to the same file merge, line by line and then word by word. Where two people changed the very same words, your
   text is kept and the other version is saved in the file's **History** as a *sync conflict*; no version is lost
-  silently. Renames, new files and deletions travel both ways; deleting moves files to Drive's trash and locally to
-  `.syntex/trash`, never deleting permanently. The project's `.syntex/` folder is never sent to Drive.
+  silently. That holds when two people send a change within the same moment too: each upload records which version it
+  was built on, and the SynTeX whose upload was replaced merges its change back in. Figures and other files changed on
+  both sides keep Drive's version; yours goes to `.syntex/trash`. Renames, new files and deletions travel both ways;
+  deleting moves files to Drive's trash and locally to `.syntex/trash`, never deleting permanently. The project's
+  `.syntex/` folder is never sent to Drive.
 - **Who's where:** co-authors appear as coloured initials in the top bar (click to jump to their line), as a dot next to
   the file they're in, and as a coloured mark with their name on their line in the editor. Records older than a minute
-  are hidden. This isn't live typing or live cursors: Google's API doesn't offer that outside its own editor.
-- Editing a Doc in the browser works too, but turn off Docs' automatic substitutions first (*Tools → Preferences*:
-  smart quotes, automatic dashes and other substitutions): they turn `"`, `--` and `...` into characters LaTeX doesn't
-  expect. SynTeX warns (with line numbers) when such characters arrive from Drive, but doesn't change them, as they may
-  be intended in Turkish or other text.
+  are hidden. This isn't live typing or live cursors.
+- Earlier versions of SynTeX kept text files as Google Docs. The first time this version syncs such a project, each Doc
+  becomes a plain file of the same name (with any unsent local changes merged in) and the Doc goes to Drive's trash.
+  Everyone working on the project needs this version: an older SynTeX can't see the new files.
 - **Stop syncing…** in the same dialog unlinks the project; the files stay on your computer and in Drive.
 
 **Keeping all your projects in Drive (to work on other computers)**
@@ -204,37 +207,34 @@ to different journal formats in one click.
   through (e.g. offline) is sent at the next start, as are changes made by other programs to projects that aren't open.
 - On another computer: set up the same Google client (copy `google-client.json`, see below), connect the same Google
   account, and open **☁ Drive**. **In your Drive, not on this computer** lists your projects there: **Download and open**
-  one, or **Download all**. Because SynTeX created these files with the same client, no file choosing is needed.
+  one, or **Download all**.
 - A project you stop syncing (**Stop syncing…**) isn't uploaded again by itself. If a project here has the same name as
-  an unlinked one in Drive (the same paper copied another way), it isn't uploaded twice: the dialog offers **Upload as
+  an unlinked one in your Drive (the same paper copied another way), it isn't uploaded twice: the dialog offers **Upload as
   a separate copy** or **Don't back up**. To keep Drive's version instead, move the local copy to the trash and
   download it. The setting is kept in `~/.config/syntex/gdrive-backup.json`.
 
 > **Setting up Google (once, by whoever builds or runs SynTeX):**
 > 1. In the [Google Cloud console](https://console.cloud.google.com), create a project and enable the **Google Drive
->    API**, **Google Docs API** and **Google Picker API**.
+>    API** (no other API is needed).
 > 2. Configure the OAuth consent screen (External, or Internal for a Google Workspace organization) with the scopes
->    `openid`, `email`, `profile` and `.../auth/drive.file`. `drive.file` lets SynTeX see only the files it created or
->    that the user picked, and isn't a "restricted" scope, so no verification is needed. While the app is in
->    *Testing*, add your co-authors as test users; note that in *Testing* Google expires the sign-in after 7 days
->    (SynTeX then asks to connect again). Once it works, **Publish app** (Audience → *In production*) to lift that
->    and the test-user list; with only these scopes and no logo, Google doesn't require verification.
-> 3. Create an **OAuth client ID** of type **Desktop app**, and an **API key** (restrict it to the Picker API).
-> 4. In SynTeX, open **☁ Drive** and enter the client ID, client secret and API key. They're saved in
+>    `openid`, `email`, `profile` and `.../auth/drive`. SynTeX needs the whole Drive to see every file in a shared
+>    project folder, including the ones co-authors add. Google calls this scope *restricted*: while the app is in
+>    *Testing*, add your co-authors as test users, and Google expires the sign-in after 7 days (SynTeX then asks to
+>    connect again). **Publish app** (Audience → *In production*) lifts both without verification; until the app is
+>    verified, Google shows *"Google hasn't verified this app"* at sign-in (*Advanced → Go to SynTeX*) and allows at
+>    most 100 users, enough for a research group. Internal apps of a Workspace organization have neither limit.
+> 3. Create an **OAuth client ID** of type **Desktop app**.
+> 4. In SynTeX, open **☁ Drive** and enter the client ID and client secret. They're saved in
 >    `~/.config/syntex/google-client.json` (`%APPDATA%\SynTeX\google-client.json` on Windows), readable only by you;
->    each computer needs them once. Alternatively set `SYNTEX_GOOGLE_CLIENT_ID`, `SYNTEX_GOOGLE_CLIENT_SECRET` and
->    `SYNTEX_GOOGLE_API_KEY` (they take precedence; set when building `npm run desktop` / `dist:*`, they're embedded in
->    the desktop bundle, never in the repository). Google treats a desktop app's client secret as not secret, but keep
->    it out of version control anyway.
+>    each computer needs them once. Alternatively set `SYNTEX_GOOGLE_CLIENT_ID` and `SYNTEX_GOOGLE_CLIENT_SECRET`
+>    (they take precedence; set when building `npm run desktop` / `dist:*`, they're embedded in the desktop bundle, so
+>    co-authors using that build enter nothing). Google treats a desktop app's client secret as not secret, but keep it
+>    out of version control anyway.
 > 5. **☁ Drive → Connect Google account** opens Google's sign-in in your browser and comes back to SynTeX on
 >    `http://127.0.0.1:<port>/api/google/callback`. The connection (refresh token) is stored in
 >    `~/.config/syntex/google.json` (`%APPDATA%\SynTeX\google.json` on Windows), readable only by you; the interface
->    never receives it. **Disconnect** revokes it with Google and deletes it.
->
-> If co-authors can't open files in a folder they picked (Google's `drive.file` rules), SynTeX lists those files in the
-> Drive dialog with **Choose them in Google Drive**; as a last resort `SYNTEX_GOOGLE_SCOPE=drive` asks for the whole
-> Drive, a restricted scope (at most 100 test users, and sign-in again every 7 days unless the app is *Internal* to a
-> Workspace organization).
+>    never receives it. **Disconnect** revokes it with Google and deletes it. A connection made by an earlier SynTeX
+>    (which asked only for its own files) has to be made again; SynTeX says so.
 
 ## Installation
 

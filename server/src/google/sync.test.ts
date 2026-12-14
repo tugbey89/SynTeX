@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -33,7 +34,8 @@ const engine = (dir: string) => {
   }
   return e;
 };
-const docText = (name: string) => fake.byName(name)!.text;
+const onDrive = (name: string) => fake.text(name);
+const md5 = (s: string) => createHash('md5').update(s).digest('hex');
 
 before(async () => {
   const { startFakeGoogle } = await import('./fake-google.ts');
@@ -59,20 +61,20 @@ after(async () => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-test('sharing uploads text files as Docs, others as files, folders as folders', async () => {
+test('sharing uploads every file as a plain file, folders as folders', async () => {
   const r = await sync.shareProject('paper', A, 'main.tex');
   assert.match(r.folderUrl, /^https:\/\/drive\.google\.com\/drive\/folders\//);
   const root = fake.byName('SynTeX – paper')!;
   assert.equal(root.mimeType, 'application/vnd.google-apps.folder');
-  assert.equal(docText('main.tex'), get(A, 'main.tex'));
-  assert.equal(docText('intro.tex'), 'Birinci satır.\nİkinci satır.\nÜçüncü satır.\n');
-  assert.equal(docText('notes.txt'), 'windows\nline ends\n');
+  assert.equal(onDrive('main.tex'), get(A, 'main.tex'));
+  assert.equal(fake.byName('main.tex')!.mimeType, 'text/plain');
+  assert.equal(onDrive('intro.tex'), 'Birinci satır.\nİkinci satır.\nÜçüncü satır.\n');
+  assert.equal(onDrive('notes.txt'), 'windows\nline ends\n');
   assert.equal(fake.byName('intro.tex')!.parents[0], fake.byName('sections')!.id);
   assert.deepEqual([...fake.byName('fig.png')!.data!], [0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
-  assert.ok(fake.byName('.syntex-presence'));
-  const manifest = JSON.parse(fake.byName('.syntex-project.json')!.data!.toString());
+  assert.ok(![...fake.files.values()].some((f) => f.mimeType === 'application/vnd.google-apps.document'), 'no Google Docs');
+  const manifest = JSON.parse(fake.text('.syntex-project.json')!);
   assert.equal(manifest.main, 'main.tex');
-  assert.equal(manifest.files['sections/intro.tex'], fake.byName('intro.tex')!.id);
   assert.ok(![...fake.files.values()].some((f) => f.name === 'keep' || f.name === '.syntex'), '.syntex/ stays local');
   await assert.rejects(sync.shareProject('paper', A, 'main.tex'), /already shared/);
 });
@@ -90,16 +92,14 @@ test('joining downloads the project into a new project and sets the main file', 
   assert.equal(sync.parseFolderId(`https://drive.google.com/drive/folders/${fake.byName('SynTeX – paper')!.id}?usp=sharing`), fake.byName('SynTeX – paper')!.id);
 });
 
-test('a local edit reaches the Doc as a small edit, then the other copy', async () => {
-  const before = fake.requests.length;
+test('a local edit reaches Drive, then the other copy', async () => {
   put(A, 'sections/intro.tex', 'Birinci satır.\nİkinci satır, değişti.\nÜçüncü satır.\n');
   await engine(A).flush();
-  assert.equal(docText('intro.tex'), 'Birinci satır.\nİkinci satır, değişti.\nÜçüncü satır.\n');
-  assert.ok(fake.requests.slice(before).some((r) => r.endsWith(':batchUpdate')));
+  assert.equal(onDrive('intro.tex'), 'Birinci satır.\nİkinci satır, değişti.\nÜçüncü satır.\n');
   await engine(B).flush();
   assert.equal(get(B, 'sections/intro.tex'), 'Birinci satır.\nİkinci satır, değişti.\nÜçüncü satır.\n');
   // CRLF line ends stay as they were in A's copy
-  fake.editDoc(fake.byName('notes.txt')!.id, 'windows\nline ends\nadded on Drive\n');
+  fake.upload(fake.byName('notes.txt')!.id, 'windows\nline ends\nadded on Drive\n');
   await engine(A).flush();
   assert.equal(get(A, 'notes.txt'), 'windows\r\nline ends\r\nadded on Drive\r\n');
 });
@@ -111,34 +111,40 @@ test('edits made at the same time in both copies are merged', async () => {
   await engine(B).flush();
   await engine(A).flush();
   const both = 'Birinci satır (A).\nİkinci satır, değişti.\nÜçüncü satır (B).\n';
-  assert.equal(docText('intro.tex'), both);
+  assert.equal(onDrive('intro.tex'), both);
   assert.equal(get(A, 'sections/intro.tex'), both);
   assert.equal(get(B, 'sections/intro.tex'), both);
 });
 
-test('typographic characters typed in Google Docs are reported, not changed', async () => {
-  const id = fake.byName('main.tex')!.id;
-  fake.editDoc(id, docText('main.tex')!.replace('Giriş metni.', 'Giriş \u201cmetni\u201d\u2026'));
-  await engine(A).flush();
-  assert.match(get(A, 'main.tex'), /Giriş \u201cmetni\u201d\u2026/);
-  const n = engine(A).getStatus().notices!.find((x) => x.path === 'main.tex');
-  assert.match(n!.text, /typographic quotes.*line 3/);
-});
-
-test('when Google refuses an old revision, the merge is done here and no version is lost', async () => {
+test('where both changed the same words, the local text is kept and the other saved in History', async () => {
   const id = fake.byName('refs.bib')!.id;
-  fake.maxRevisionAge = 0;
   put(A, 'refs.bib', '@article{a, title={Local title}}\n');
-  fake.editDoc(id, '@article{a, title={Remote title}}\n@book{b}\n');
+  fake.upload(id, '@article{a, title={Remote title}}\n@book{b}\n');
   await engine(A).flush();
-  fake.maxRevisionAge = 50;
   // Local text kept where both changed; the other side's addition merged in
   assert.equal(get(A, 'refs.bib'), '@article{a, title={Local title}}\n@book{b}\n');
-  assert.equal(docText('refs.bib'), get(A, 'refs.bib'));
+  assert.equal(onDrive('refs.bib'), get(A, 'refs.bib'));
   const versions = readdirSync(join(A, '.syntex', 'history', 'refs.bib'));
   const conflict = versions.find((v) => v.endsWith('-conflict'))!;
   assert.match(readFileSync(join(A, '.syntex', 'history', 'refs.bib', conflict), 'utf8'), /Remote title/);
   assert.ok(engine(A).getStatus().notices!.some((n) => /sync conflict/.test(n.text)));
+  await engine(B).flush();
+});
+
+test('an upload replaced a moment later by one that didn\'t see it is merged back in', async () => {
+  const id = fake.byName('main.tex')!.id;
+  const before = get(A, 'main.tex');
+  put(A, 'main.tex', before.replace('Giriş metni.', 'Giriş metni, A.'));
+  await engine(A).flush();
+  // A co-author's SynTeX had the text from before A's upload, and uploads over it.
+  const theirs = before.replace('\\end{document}', '% B\n\\end{document}');
+  fake.upload(id, theirs, { [sync.BASE_PROP]: md5(before) });
+  await engine(A).flush();
+  const both = before.replace('Giriş metni.', 'Giriş metni, A.').replace('\\end{document}', '% B\n\\end{document}');
+  assert.equal(get(A, 'main.tex'), both);
+  assert.equal(onDrive('main.tex'), both);
+  await engine(B).flush();
+  assert.equal(get(B, 'main.tex'), both);
 });
 
 test('renames, new files, deletions and figures travel both ways', async () => {
@@ -149,7 +155,7 @@ test('renames, new files, deletions and figures travel both ways', async () => {
   await engine(A).flush();
   await engine(B).flush();
   await engine(A).flush();
-  // Rename kept the same Doc
+  // Rename kept the same Drive file
   assert.equal(fake.files.get(docId)!.name, 'introduction.tex');
   assert.ok(!existsSync(join(B, 'sections/intro.tex')));
   assert.equal(get(B, 'sections/introduction.tex'), get(A, 'sections/introduction.tex'));
@@ -162,15 +168,11 @@ test('renames, new files, deletions and figures travel both ways', async () => {
   await engine(A).flush();
   assert.ok(!existsSync(join(A, 'refs.bib')));
   assert.ok(readdirSync(join(A, '.syntex', 'trash')).some((n) => n.endsWith('refs.bib')), 'local copy kept in .syntex/trash');
-  const manifest = JSON.parse(fake.byName('.syntex-project.json')!.data!.toString());
-  assert.ok(manifest.files['sections/method.tex']);
-  assert.ok(!manifest.files['refs.bib']);
 });
 
 test('presence: kept in the project folder, so co-authors on other accounts see each other', async () => {
   const root = fake.byName('SynTeX – paper')!;
-  // Another account's records: written to the folder by its SynTeX. A record file it made
-  // (older versions) is invisible here with drive.file access, so the folder is what counts.
+  // Another account's records: written to the folder by its SynTeX.
   const [k2, v2] = sync.encodePresence('u2', 'Mehmet', 'main.tex', 3, Date.now());
   const [k3, v3] = sync.encodePresence('u3', 'Zeynep', 'refs.bib', 1, Date.now() - 5 * 60_000);
   const [k4, v4] = sync.encodePresence('u4', 'Eski', 'refs.bib', 1, Date.now() - 2 * 24 * 3600_000);
@@ -198,37 +200,81 @@ test('presence records fit Google\'s property size, and a path that doesn\'t is 
   assert.deepEqual([sync.decodePresence(k2, v2)!.file, sync.decodePresence(k2, v2)!.line], ['sections/a|b.tex', null]);
 });
 
-test('a co-author who can\'t see the files is told where to choose them, and gets them once chosen', async () => {
-  // drive.file: picking the folder gives access to the folder, not to what's inside it.
-  const root = fake.byName('SynTeX – paper')!;
-  const byPath = (name: string) => fake.byName(name)!.id;
-  for (const f of fake.files.values()) if (f.id !== root.id) fake.hidden.add(f.id);
+test('a project shared by an earlier SynTeX, with Google Docs, is converted to plain files once', async () => {
+  // As earlier versions left it: text files as Docs, a manifest with a file list.
+  const old = (await import('./drive.ts')).createFolder;
+  const folder = await old('SynTeX – old paper');
+  const sec = await old('sections', folder.id);
+  const main = fake.addDoc('main.tex', folder.id, '\\documentclass{article}\nEski metin.\n');
+  const intro = fake.addDoc('intro.tex', sec.id, 'Giriş.\n');
+  fake.addDoc('Meeting notes', folder.id, 'not a project file');
+  await (await import('./drive.ts')).uploadFile('.syntex-project.json', folder.id, Buffer.from(JSON.stringify({ format: 1, main: 'main.tex', files: {} })));
+
+  // One co-author has it from before, with a change not sent yet.
+  const C = join(tmp, 'projects', 'old-c');
+  put(C, 'main.tex', '\\documentclass{article}\nEski metin, C.\n');
+  put(C, 'sections/intro.tex', 'Giriş.\n');
+  put(C, '.syntex/gdrive.json', JSON.stringify({
+    format: 1,
+    folderId: folder.id,
+    folders: { '': folder.id, sections: sec.id },
+    files: {
+      'main.tex': { id: main.id, kind: 'doc', parent: folder.id, base: '\\documentclass{article}\nEski metin.\n', rev: 'r1' },
+      'sections/intro.tex': { id: intro.id, kind: 'doc', parent: sec.id, base: 'Giriş.\n', rev: 'r1' },
+    },
+  }));
+  // Another has it too, also with a change of their own.
+  const D = join(tmp, 'projects', 'old-d');
+  put(D, 'main.tex', '\\documentclass{article}\nEski metin.\n');
+  put(D, 'sections/intro.tex', 'Giriş, D.\n');
+  put(D, '.syntex/gdrive.json', get(C, '.syntex/gdrive.json'));
+
+  await engine(C).flush();
+  const plain = [...fake.files.values()].find((f) => f.name === 'main.tex' && f.parents[0] === folder.id && !f.trashed)!;
+  assert.ok(main.trashed && intro.trashed, 'the Docs went to the trash');
+  assert.ok(!fake.byName('Meeting notes')!.trashed, 'other Docs are left alone');
+  assert.equal(plain.mimeType, 'text/plain');
+  assert.equal(get(C, 'main.tex'), '\\documentclass{article}\nEski metin, C.\n', 'no byte order mark, no CR, local change kept');
+  assert.equal(plain.data!.toString(), get(C, 'main.tex'));
+  assert.ok(engine(C).getStatus().notices!.some((n) => /2 Google Docs/.test(n.text)));
+
+  // D's SynTeX follows the plain files and sends its own change.
+  await engine(D).flush();
+  await engine(C).flush();
+  assert.equal(get(D, 'main.tex'), '\\documentclass{article}\nEski metin, C.\n');
+  assert.equal(get(C, 'sections/intro.tex'), 'Giriş, D.\n');
+  assert.equal(sync.readState(D)!.files['main.tex'].kind, 'text');
+
+  // Joining it now gets plain files and the main file.
+  const E = join(tmp, 'projects', await sync.joinProject(folder.id));
+  assert.equal(get(E, 'sections/intro.tex'), 'Giriş, D.\n');
+  assert.equal(JSON.parse(get(E, '.syntex/config.json')).main, 'main.tex');
+});
+
+test('an account connected for its own files only is asked to connect again', async () => {
+  const file = process.env.SYNTEX_GOOGLE_TOKEN_FILE!;
+  const saved = readFileSync(file, 'utf8');
+  const { resetAuthCache } = await import('./auth.ts');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(saved), scope: 'openid https://www.googleapis.com/auth/drive.file' }));
+  resetAuthCache();
   try {
-    const C = join(tmp, 'projects', await sync.joinProject(root.id));
-    await engine(C).flush();
-    let st = engine(C).getStatus();
-    assert.equal(st.cantSeeFiles, true);
-    assert.equal(st.needsAccessIn, root.id, 'choose in the project folder');
-    assert.ok(!existsSync(join(C, 'main.tex')));
-
-    // Everything in the project folder chosen, subfolders included (but not what's in them)
-    for (const n of ['.syntex-project.json', 'main.tex', 'notes.txt', 'sections', 'figures']) fake.hidden.delete(byPath(n));
-    await engine(C).flush();
-    st = engine(C).getStatus();
-    assert.equal(st.cantSeeFiles, false);
-    assert.equal(get(C, 'main.tex'), get(A, 'main.tex'));
-    assert.equal(JSON.parse(get(C, '.syntex/config.json')).main, 'main.tex', 'main file set once visible');
-    assert.deepEqual(st.needsAccess, ['figures/fig.png', 'sections/introduction.tex', 'sections/method.tex']);
-    assert.equal(st.needsAccessIn, byPath('figures'), 'then choose inside the first subfolder');
-
-    fake.hidden.clear();
-    await engine(C).flush();
-    st = engine(C).getStatus();
-    assert.deepEqual(st.needsAccess, []);
-    assert.equal(st.needsAccessIn, null);
-    assert.equal(get(C, 'sections/method.tex'), 'Yöntem.\n');
+    await assert.rejects(engine(A).flush(), /whole Google Drive/);
+    assert.equal(engine(A).getStatus().state, 'disconnected');
   } finally {
-    fake.hidden.clear();
+    writeFileSync(file, saved);
+    resetAuthCache();
+  }
+});
+
+test('a Drive folder too large to sync isn\'t downloaded, and leaves nothing behind', async () => {
+  const drive = await import('./drive.ts');
+  const big = await drive.createFolder('Arşiv');
+  for (let i = 0; i <= 2000; i++) fake.files.set(`big${i}`, { id: `big${i}`, name: `f${i}.png`, mimeType: 'image/png', parents: [big.id], trashed: false, version: 1, data: Buffer.from('x') });
+  try {
+    await assert.rejects(sync.joinProject(big.id), /too large/);
+    assert.ok(!existsSync(join(tmp, 'projects', 'Arşiv')));
+  } finally {
+    for (let i = 0; i <= 2000; i++) fake.files.delete(`big${i}`);
   }
 });
 

@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { listProjects, type ProjectInfo } from '../links.ts';
-import { CONFIG_DIR, samePath } from '../paths.ts';
+import { CONFIG_DIR, HttpError, samePath } from '../paths.ts';
 import { account } from './auth.ts';
 import * as drive from './drive.ts';
 import { MANIFEST_NAME, readState, shareProject, syncInBackground } from './sync.ts';
@@ -53,6 +53,8 @@ export interface DriveProject {
   folderId: string;
   name: string;
   modifiedTime?: string;
+  /** Who shared it, for a project in someone else's Drive */
+  sharedBy?: string;
 }
 
 function readPrefs(): Prefs {
@@ -136,23 +138,56 @@ export async function unskipFolder(path: string) {
   await writePrefs(prefs);
 }
 
-/** SynTeX projects in Drive (the ones SynTeX can open), with a flag for those already here. */
-export async function driveProjects(): Promise<(DriveProject & { local: string | null })[]> {
+/** Drive folder id → the name of the project here that's linked to it */
+async function localByFolder(): Promise<Map<string, string>> {
   const local = new Map<string, string>();
   for (const p of await listProjects()) {
     const s = readState(p.path);
     if (s) local.set(s.folderId, p.name);
   }
+  return local;
+}
+
+const ownerName = (f: drive.DriveFile) =>
+  f.ownedByMe === false ? f.owners?.[0]?.displayName || f.owners?.[0]?.emailAddress || 'someone' : undefined;
+
+export interface DriveFolder {
+  id: string;
+  name: string;
+  /** Who shared it, for someone else's folder */
+  sharedBy?: string;
+  /** A SynTeX project folder (it has SynTeX's manifest) */
+  project: boolean;
+  /** The project here that's linked to it */
+  local: string | null;
+}
+
+/** Drive folders to open as a project: "root" (My Drive), "shared" (shared with me) or inside a folder id. */
+export async function browseFolders(where: string): Promise<DriveFolder[]> {
+  if (where !== 'root' && where !== 'shared' && !/^[\w-]{10,200}$/.test(where)) throw new HttpError(400, 'Not a Google Drive folder');
+  const folders = await drive.listFolders(where);
+  const projects = await drive.foldersHolding(folders.map((f) => f.id), MANIFEST_NAME);
+  const local = await localByFolder();
+  return folders.map((f) => {
+    const owner = ownerName(f);
+    return { id: f.id, name: f.name, ...(owner ? { sharedBy: owner } : {}), project: projects.has(f.id), local: local.get(f.id) ?? null };
+  });
+}
+
+/** SynTeX projects in this account's Drive or shared with it, with the local name of those already here. */
+export async function driveProjects(): Promise<(DriveProject & { local: string | null })[]> {
+  const local = await localByFolder();
   const manifests = await drive.findByName(MANIFEST_NAME);
   const folderIds = [...new Set(manifests.map((m) => m.parents?.[0]).filter((id): id is string => !!id))];
   const out: (DriveProject & { local: string | null })[] = [];
   for (const id of folderIds) {
     try {
-      const f = await drive.getFile(id);
+      const f = await drive.getFile(id, 'id,name,mimeType,trashed,modifiedTime,ownedByMe,owners(displayName,emailAddress)');
       if (f.trashed || f.mimeType !== 'application/vnd.google-apps.folder') continue;
-      out.push({ folderId: id, name: driveName(f.name), modifiedTime: f.modifiedTime, local: local.get(id) ?? null });
+      const owner = ownerName(f);
+      out.push({ folderId: id, name: driveName(f.name), modifiedTime: f.modifiedTime, ...(owner ? { sharedBy: owner } : {}), local: local.get(id) ?? null });
     } catch {
-      /* a folder SynTeX can't open: not listed */
+      /* a folder this account can't open: not listed */
     }
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
@@ -167,7 +202,8 @@ export function runBackup(retry: boolean): Promise<void> {
   if (running) return running;
   running = (async () => {
     try {
-      if (!(await account().catch(() => null))) return;
+      const acct = await account().catch(() => null);
+      if (!acct || acct.driveAccess === false) return;
       const prefs = readPrefs();
       if (retry) problems = new Map();
       const projects = (await listProjects()).filter((p) => !p.missing);
@@ -191,7 +227,8 @@ async function shareMissing(prefs: Prefs, projects: ProjectInfo[]) {
   const toShare = projects.filter((p) => !readState(p.path) && !isSkipped(prefs, p.path) && !problems.has(p.path));
   if (!toShare.length) return;
   // The same paper copied here some other way: uploading would make a second Drive folder.
-  const inDrive = new Set((await driveProjects()).filter((d) => !d.local).map((d) => d.name.toLocaleLowerCase()));
+  // (Projects others shared with this account don't count: this backup is a separate copy.)
+  const inDrive = new Set((await driveProjects()).filter((d) => !d.local && !d.sharedBy).map((d) => d.name.toLocaleLowerCase()));
   for (const p of toShare) {
     if (inDrive.has(p.name.toLocaleLowerCase())) {
       problems.set(p.path, {

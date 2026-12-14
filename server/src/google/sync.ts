@@ -1,18 +1,21 @@
-// Google Drive sync of a project: each text file is a Google Doc (plain text, one paragraph per
-// line), other files are ordinary Drive files, subfolders are Drive folders.
+// Google Drive sync of a project: every file is an ordinary Drive file (text files stay plain
+// text, so Drive holds the real .tex), subfolders are Drive folders.
 //
 // One engine runs per project while the project is open in SynTeX (the interface asks for the
 // sync status every few seconds; an engine nobody asks about stops). All its work runs one step
 // at a time:
-//   - local: a text file that changed on disk and then stayed unchanged for SETTLE_MS is sent to
-//     its Doc as small edits against the last synced text ("base"), with
-//     writeControl.targetRevisionId = the base's revision, so Google merges them with what others
-//     wrote since. The Doc is read back and, if it now differs (others' changes), written to disk.
-//   - remote: every POLL_MS the project's Drive folders are listed (one request); Docs whose Drive
-//     version changed are read and written to disk, or merged with unsent local changes.
-//   - only if Google refuses the write (base revision too old) is the merge done here, three-way;
-//     where both sides changed the same text, the local text is kept and the other version is
-//     saved in the file's history as a "conflict" version. No version is ever silently lost.
+//   - local: a file that changed on disk and then stayed unchanged for SETTLE_MS is sent to Drive.
+//     A text file is first compared with Drive's copy: if others changed it since the last synced
+//     text ("base"), their changes and the local ones are merged three-way and the result is sent
+//     and written to disk. Where both changed the same words, the local text is kept and the other
+//     version is saved in the file's History as a "conflict" version. No version is silently lost.
+//   - remote: every POLL_MS the project's Drive folders are listed (one request per folder level);
+//     files whose content changed are downloaded and merged the same way.
+//   - Two uploads a moment apart can't both see each other. So every text upload records which
+//     content it was built on (an app property); a client whose upload was replaced by one built on
+//     the content before it merges its own change back in.
+//   - Earlier versions of SynTeX kept text files as Google Docs. A Doc found in a project is
+//     converted once: its text goes to a plain file of the same name, and the Doc to Drive's trash.
 //
 // State lives in <project>/.syntex/gdrive.json. .syntex/ itself is never sent to Drive.
 import { createHash } from 'node:crypto';
@@ -23,22 +26,23 @@ import { merge3 } from '../../../shared/merge.ts';
 import { keepOriginal, recordVersion } from '../history.ts';
 import { linkFolder } from '../links.ts';
 import { HttpError, PROJECTS_DIR, checkNewPath, isValidProjectName, safeJoin } from '../paths.ts';
-import { NotConnected, account } from './auth.ts';
+import { NEEDS_WHOLE_DRIVE, NotConnected, account } from './auth.ts';
 import { DOC_MIME, FOLDER_MIME } from './config.ts';
-import { editRequests, initialRequests, newSmartCharacters, readDoc, type DocText, type Segment } from './doctext.ts';
 import * as drive from './drive.ts';
 import { GoogleApiError, OfflineError, type DriveFile } from './drive.ts';
 
-/** Text files kept as Google Docs. */
-export const DOC_EXT = /\.(tex|bib|sty|cls|bst|txt|md)$/i;
-/** Larger text files are synced as ordinary files (a Doc holds about a million characters). */
-const MAX_DOC_SIZE = 900_000;
+/** Text files: merged line by line when two people change them. */
+export const TEXT_EXT = /\.(tex|bib|sty|cls|bst|txt|md)$/i;
+/** Larger text files are synced whole, like figures. */
+const MAX_TEXT_SIZE = 5_000_000;
+const TEXT_MIME = 'text/plain';
+/** App property on a text file: the MD5 of the content the upload was built on. */
+export const BASE_PROP = 'syntexBase';
 const MAX_FILE_SIZE = 100 * 1024 * 1024;
 const MAX_FILES = 2000;
 const SKIP_DIRS = new Set(['node_modules', '__pycache__']);
 
 export const MANIFEST_NAME = '.syntex-project.json';
-export const PRESENCE_NAME = '.syntex-presence';
 
 export const TICK_MS = 1000;
 /** A local change is sent once the file has been unchanged this long. */
@@ -57,27 +61,27 @@ const IDLE_STOP_MS = 90_000;
 
 interface FileState {
   id: string;
-  kind: 'doc' | 'bin';
+  /** doc: a Google Doc from an earlier version of SynTeX, converted on the next pass */
+  kind: 'text' | 'bin' | 'doc';
   /** Drive folder holding the file */
   parent: string;
-  /** Drive version last seen; undefined means "read the file on the next check". */
+  /** Drive version last seen */
   version?: string;
-  /** doc: last synced text (with \n line ends), its revision and index map */
-  base?: string;
-  rev?: string;
-  segments?: Segment[];
-  endIndex?: number;
-  /** doc: the local file uses \r\n line ends */
-  crlf?: boolean;
-  /** bin: MD5 of the content last synced */
+  /** MD5 of the content on Drive when last synced; undefined: download it on the next check */
   md5?: string;
+  /** text: last synced text (with \n line ends) */
+  base?: string;
+  /** text: the local file uses \r\n line ends */
+  crlf?: boolean;
+  /** text, after an upload: the content it was built on, kept until the next download */
+  prevBase?: string;
+  prevMd5?: string;
 }
 
 export interface SyncState {
   format: 1;
   folderId: string;
   manifestId?: string;
-  presenceId?: string;
   /** Project-relative folder path ("" = the project folder) → Drive folder id */
   folders: Record<string, string>;
   files: Record<string, FileState>;
@@ -171,19 +175,6 @@ function readText(full: string): { text: string; crlf: boolean } | null {
   }
 }
 
-/**
- * Writes text to a local file, but only if the file still holds `expected` (null: the file must
- * not exist). Reading, comparing and writing happen synchronously, so a save from the editor
- * (in this same process) can't slip in between. Returns whether the file was written.
- */
-function writeTextIfUnchanged(full: string, expected: string | null, text: string, crlf: boolean): boolean {
-  const now = existsSync(full) ? toLF(readFileSync(full, 'utf8')) : null;
-  if (now !== expected) return false;
-  if (now === text) return true;
-  writeFileSync(full, crlf ? text.replace(/\n/g, '\r\n') : text, 'utf8');
-  return true;
-}
-
 // --- Presence --------------------------------------------------------------------
 
 export interface Presence {
@@ -196,9 +187,8 @@ export interface Presence {
 }
 
 /**
- * Presence is kept in the project folder's public properties, one per person, because every
- * member's SynTeX can open that folder; with drive.file access a record file one member's SynTeX
- * creates can't be opened by the others'. Key: PRESENCE_KEY + Google account id. Value:
+ * Presence is kept in the project folder's public properties, one per person: one small request
+ * reads everyone's, and nothing is added to the folder. Key: PRESENCE_KEY + Google account id. Value:
  * "<seconds, base 36>|<line>|<name>|<file>", cut to Google's 124 bytes for key and value together.
  */
 export const PRESENCE_KEY = 'syntex-here-';
@@ -261,15 +251,6 @@ export interface SyncStatus {
   error?: string | null;
   notices?: Notice[];
   presence?: Presence[];
-  /** Files listed in the shared project that this account can't open yet (see "Grant access"). */
-  needsAccess?: string[];
-  /**
-   * This account can't see the project's files at all, not even its file list: Google only lets
-   * SynTeX open files the user picked, and picking a folder doesn't include what's inside.
-   */
-  cantSeeFiles?: boolean;
-  /** The Drive folder to choose the missing files in (the nearest one this account can see). */
-  needsAccessIn?: string | null;
   me?: string;
 }
 
@@ -288,7 +269,6 @@ export class SyncEngine {
   private changedAt = new Map<string, number>();
   private newSince = new Map<string, number>();
   private missingSince = new Map<string, number>();
-  /** Folder listing, kept to tell deletions from files we can't see */
   private status: Required<Omit<SyncStatus, 'linked' | 'folderUrl' | 'me'>> = {
     state: 'syncing',
     lastSync: null,
@@ -296,19 +276,16 @@ export class SyncEngine {
     error: null,
     notices: [],
     presence: [],
-    needsAccess: [],
-    cantSeeFiles: false,
-    needsAccessIn: null,
   };
   private noticed = new Set<string>();
   private me: { sub: string; name: string } | null = null;
   private myPresence: { file: string | null; line: number | null } = { file: null, line: null };
   private presenceWritten = { at: 0, key: '' };
-  private peers = new Map<string, { version?: string; data: Presence }>();
+  private peers = new Map<string, { data: Presence }>();
   private manifestVersion?: string;
-  private manifestFiles: Record<string, string> = {};
   private manifestMain: string | null = null;
-  private manifestDirty = false;
+  /** Left-over Docs (already converted) this engine tried to move to Drive's trash */
+  private leftoverTried = new Set<string>();
   private backoffUntil = 0;
   private savedState = '';
   private failures = 0;
@@ -394,6 +371,7 @@ export class SyncEngine {
     try {
       const acct = await account();
       if (!acct) throw new NotConnected();
+      if (acct.driveAccess === false) throw new NotConnected(NEEDS_WHOLE_DRIVE);
       this.me = { sub: acct.sub, name: acct.name || acct.email };
       const local = await scanLocal(this.dir);
       await this.localPass(local, force);
@@ -402,7 +380,6 @@ export class SyncEngine {
         this.lastPoll = Date.now();
       }
       await this.presencePass(force);
-      if (this.manifestDirty) await this.writeManifest();
       this.status.pending = this.countPending(local);
       this.status.state = 'synced';
       this.status.error = null;
@@ -437,7 +414,7 @@ export class SyncEngine {
     let n = this.newSince.size + this.missingSince.size;
     for (const [p, f] of Object.entries(this.state.files)) {
       const l = local.get(p);
-      if (!l || f.kind !== 'doc') continue;
+      if (!l || f.kind === 'bin') continue;
       const t = readText(l.full);
       if (t && t.text !== f.base) n++;
     }
@@ -473,7 +450,7 @@ export class SyncEngine {
         if (!ready(since2)) continue;
         const l = local.get(to)!;
         const same =
-          f.kind === 'doc' ? DOC_EXT.test(to) && readText(l.full)?.text === f.base : md5(await readFile(l.full)) === f.md5;
+          f.kind === 'bin' ? md5(await readFile(l.full)) === f.md5 : TEXT_EXT.test(to) && readText(l.full)?.text === f.base;
         if (!same) continue;
         await this.moveRemote(from, to);
         this.missingSince.delete(from);
@@ -492,8 +469,6 @@ export class SyncEngine {
         if (!(e instanceof GoogleApiError && (e.status === 404 || e.status === 403))) throw e;
       }
       delete this.state.files[p];
-      delete this.manifestFiles[p];
-      this.manifestDirty = true;
       this.missingSince.delete(p);
     }
 
@@ -522,11 +497,10 @@ export class SyncEngine {
       }
       if (!ready(this.changedAt.get(p))) continue;
       this.changedAt.delete(p);
-      if (f.kind === 'doc') {
+      if (f.kind === 'doc') continue; // converted in the remote pass, with this text
+      if (f.kind === 'text') {
         const t = readText(l.full);
-        if (!t) continue;
-        f.crlf = t.crlf;
-        if (t.text !== f.base) await this.pushDoc(p, f, t.text);
+        if (t && t.text !== f.base) await this.syncText(p, f);
       } else {
         const data = await readFile(l.full).catch(() => null);
         if (!data) continue;
@@ -553,23 +527,18 @@ export class SyncEngine {
   async createRemote(p: string, l: LocalFile) {
     const parent = await this.ensureFolder(parentPath(p));
     const name = baseName(p);
-    if (DOC_EXT.test(p) && l.size <= MAX_DOC_SIZE) {
+    if (TEXT_EXT.test(p) && l.size <= MAX_TEXT_SIZE) {
       const t = readText(l.full);
       if (!t) return;
-      const file = await drive.createDoc(name, parent);
-      await drive.batchUpdate(file.id, initialRequests(t.text));
-      const d = readDoc(await drive.getDoc(file.id));
-      this.state.files[p] = { id: file.id, kind: 'doc', parent, crlf: t.crlf, ...this.docFields(d) };
-      // Docs may have dropped characters it doesn't accept; keep the file as the Doc has it.
-      if (d.text !== t.text) writeTextIfUnchanged(l.full, t.text, d.text, t.crlf);
+      const data = Buffer.from(t.text, 'utf8');
+      const file = await drive.uploadFile(name, parent, data, TEXT_MIME);
+      this.state.files[p] = { id: file.id, kind: 'text', parent, crlf: t.crlf, base: t.text, md5: file.md5Checksum ?? md5(data), version: file.version };
     } else {
       const data = await readFile(l.full);
       const file = await drive.uploadFile(name, parent, data, mimeOf(p));
       this.state.files[p] = { id: file.id, kind: 'bin', parent, md5: file.md5Checksum ?? md5(data), version: file.version };
     }
     this.seen.set(p, { mtime: l.mtime, size: l.size });
-    this.manifestFiles[p] = this.state.files[p].id;
-    this.manifestDirty = true;
   }
 
   private async moveRemote(from: string, to: string) {
@@ -580,53 +549,64 @@ export class SyncEngine {
     delete this.state.files[from];
     this.state.files[to] = f;
     this.seen.delete(from);
-    delete this.manifestFiles[from];
-    this.manifestFiles[to] = f.id;
-    this.manifestDirty = true;
-  }
-
-  private docFields(d: DocText): Pick<FileState, 'base' | 'rev' | 'segments' | 'endIndex' | 'version'> {
-    return { base: d.text, rev: d.revisionId, segments: d.segments, endIndex: d.endIndex, version: undefined };
   }
 
   /**
-   * Sends local text to the Doc as edits against the base revision; Google merges them with
-   * others' changes. The merged text is written back to disk if the file hasn't changed meanwhile.
+   * Brings a text file and its Drive copy together: others' changes since the base are merged
+   * with the local ones (three-way); the result is uploaded if Drive doesn't have it and written to
+   * disk if the file doesn't. `remote`: the file as just listed, if it was.
    */
-  private async pushDoc(p: string, f: FileState, local: string) {
-    const base: DocText = { text: f.base ?? '', revisionId: f.rev ?? '', segments: f.segments ?? [], endIndex: f.endIndex ?? 1 };
-    try {
-      await drive.batchUpdate(f.id, editRequests(base, local), base.revisionId || undefined);
-    } catch (e) {
-      if (!(e instanceof GoogleApiError && e.status === 400)) throw e;
-      // The base revision is too old for Google to merge against: merge here, three-way.
-      const remote = readDoc(await drive.getDoc(f.id));
-      const m = merge3(base.text, local, remote.text);
-      if (m.conflicts) await this.keepConflict(p, remote.text, m.conflicts);
-      await drive.batchUpdate(f.id, editRequests(remote, m.text), remote.revisionId);
+  private async syncText(p: string, f: FileState, remote?: DriveFile) {
+    const local = readText(safeJoin(this.dir, p));
+    if (!local) return; // deleted here: handled as a local deletion
+    f.crlf = local.crlf;
+    const base = f.base ?? '';
+    const meta = remote ?? (await drive.getFile(f.id));
+    let onDrive = base;
+    let theirs = base;
+    if (meta.md5Checksum === undefined || meta.md5Checksum !== f.md5) {
+      onDrive = toLF((await drive.download(f.id)).toString('utf8'));
+      theirs = onDrive;
+      // Someone uploaded over this side's last upload without having seen it (both sent within a
+      // moment): theirs is built on the content before ours, so ours is merged back in.
+      const builtOn = meta.appProperties?.[BASE_PROP];
+      if (f.prevBase !== undefined && f.prevMd5 && builtOn === f.prevMd5 && f.md5 !== f.prevMd5) {
+        const m = merge3(f.prevBase, base, onDrive);
+        if (m.conflicts) await this.keepConflict(p, onDrive, m.conflicts);
+        theirs = m.text;
+      }
     }
-    const d = readDoc(await drive.getDoc(f.id));
-    Object.assign(f, this.docFields(d));
-    if (d.text !== local) await this.writeLocal(p, f, local, d.text);
+    const m = merge3(base, local.text, theirs);
+    if (m.conflicts) await this.keepConflict(p, theirs, m.conflicts);
+    if (m.text !== onDrive) {
+      const data = Buffer.from(m.text, 'utf8');
+      const r = await drive.updateFileContent(f.id, data, TEXT_MIME, { [BASE_PROP]: meta.md5Checksum ?? null });
+      Object.assign(f, { base: m.text, md5: r.md5Checksum ?? md5(data), version: r.version, prevBase: onDrive, prevMd5: meta.md5Checksum });
+    } else {
+      Object.assign(f, { base: onDrive, md5: meta.md5Checksum, version: meta.version, prevBase: undefined, prevMd5: undefined });
+    }
+    if (m.text !== local.text) await this.writeLocal(p, f, local.text, m.text);
   }
 
-  /** Writes text that came from Drive to disk, if the file still holds `expected`. */
-  private async writeLocal(p: string, f: FileState, expected: string | null, text: string): Promise<boolean> {
+  /**
+   * Writes text that came from Drive to disk. Reading, comparing and writing happen synchronously,
+   * so a save from the editor (in this same process) can't slip in between. If the file changed
+   * since `expected` was read (the user is typing), the new typing is merged in, and sent on the
+   * next pass.
+   */
+  private async writeLocal(p: string, f: FileState, expected: string, text: string) {
     const full = safeJoin(this.dir, p);
-    await mkdir(dirname(full), { recursive: true });
-    if (expected !== null) await keepOriginal(this.dir, p, full).catch(() => {});
-    const ok = writeTextIfUnchanged(full, expected, text, !!f.crlf);
-    if (ok) {
-      // Don't send this write back as a local change.
-      const s = statSync(full);
-      this.seen.set(p, { mtime: s.mtimeMs, size: s.size });
-      this.changedAt.delete(p);
-      await recordVersion(this.dir, p, text).catch(() => {});
-    } else {
-      // The file changed meanwhile (the user is typing): it's checked again as a local change.
-      this.changedAt.set(p, 0);
-    }
-    return ok;
+    await keepOriginal(this.dir, p, full).catch(() => {});
+    if (!existsSync(full)) return; // deleted meanwhile: handled as a local deletion
+    const now = toLF(readFileSync(full, 'utf8'));
+    const out = now === expected ? text : merge3(expected, now, text).text;
+    if (out !== now) writeFileSync(full, f.crlf ? out.replace(/\n/g, '\r\n') : out, 'utf8');
+    // Don't send this write back as a local change (unless it holds new typing).
+    const s = statSync(full);
+    this.seen.set(p, { mtime: s.mtimeMs, size: s.size });
+    if (out === text) this.changedAt.delete(p);
+    else this.changedAt.set(p, 0);
+    await recordVersion(this.dir, p, out).catch(() => {});
   }
 
   /** Keeps the other side of a conflict in the file's history and tells the user. */
@@ -644,11 +624,10 @@ export class SyncEngine {
   /** Lists the project on Drive and brings others' changes here (also downloads everything on joining). */
   async remotePass() {
     const s = this.state;
-    // List all known folders (and the presence folder); new subfolders are listed in the same pass.
+    // List all known folders; new subfolders are listed in the same pass.
     const listing = new Map<string, DriveFile>();
     const listed = new Set<string>();
     let toList = [...new Set(Object.values(s.folders))];
-    if (s.presenceId) toList.push(s.presenceId);
     for (let depth = 0; toList.length && depth < 20; depth++) {
       const children = await drive.listChildren(toList);
       toList.forEach((id) => listed.add(id));
@@ -658,6 +637,10 @@ export class SyncEngine {
         if (c.mimeType === FOLDER_MIME && !listed.has(c.id)) next.push(c.id);
       }
       toList = next;
+    }
+    const fileCount = [...listing.values()].filter((f) => f.mimeType !== FOLDER_MIME).length;
+    if (fileCount > MAX_FILES) {
+      throw new HttpError(400, `This Drive folder holds more than ${MAX_FILES} files with its subfolders; it's too large to sync as a project.`);
     }
 
     // Folder paths
@@ -681,18 +664,13 @@ export class SyncEngine {
     }
     s.folders = folders;
 
-    // Files and their paths; the manifest and presence records are handled separately.
-    let manifestSeen = false;
+    // Files and their paths; the manifest is handled separately, Docs are converted below.
     const remote = new Map<string, { path: string; file: DriveFile }>();
     const byPath = new Map<string, string>();
+    const docs: { path: string; file: DriveFile }[] = [];
     for (const f of listing.values()) {
       if (f.mimeType === FOLDER_MIME) continue;
-      if (f.parents?.includes(s.presenceId ?? '\0')) {
-        await this.readPeer(f);
-        continue;
-      }
       if (f.parents?.includes(s.folderId) && f.name === MANIFEST_NAME) {
-        manifestSeen = true;
         if (!s.manifestId) s.manifestId = f.id;
         if (f.id === s.manifestId && f.version !== this.manifestVersion) await this.readManifest(f);
         continue;
@@ -700,9 +678,12 @@ export class SyncEngine {
       if (!usableName(f.name)) continue;
       const parent = f.parents?.map((pid) => folderPath.get(pid)).find((x) => x !== undefined);
       if (parent === undefined) continue;
-      if (f.mimeType.startsWith('application/vnd.google-apps.') && f.mimeType !== DOC_MIME) continue; // Sheets, shortcuts…
-      if (f.mimeType === DOC_MIME && !DOC_EXT.test(f.name)) continue; // a Doc that isn't a project file
       const path = parent ? `${parent}/${f.name}` : f.name;
+      if (f.mimeType === DOC_MIME) {
+        if (TEXT_EXT.test(f.name)) docs.push({ path, file: f });
+        continue;
+      }
+      if (f.mimeType.startsWith('application/vnd.google-apps.')) continue; // Sheets, shortcuts…
       if (byPath.has(path)) {
         this.notice('warning', `Google Drive has two files named ${path}; only the first is synced. Rename or remove the other in Drive.`, path, `dup:${path}`);
         continue;
@@ -712,6 +693,15 @@ export class SyncEngine {
     }
 
     await this.readPresence();
+    await this.convertDocs(docs, remote, byPath);
+
+    // A Doc this side tracked that a co-author's SynTeX already converted: follow the plain file.
+    for (const [p, f] of Object.entries(s.files)) {
+      const id = byPath.get(p);
+      if (f.kind !== 'doc' || !id || id === f.id) continue;
+      const file = remote.get(id)!.file;
+      s.files[p] = { id, kind: 'text', parent: file.parents?.[0] ?? f.parent, base: f.base ?? '', crlf: f.crlf };
+    }
 
     const tracked = new Map(Object.entries(s.files).map(([p, f]) => [f.id, p]));
 
@@ -755,44 +745,76 @@ export class SyncEngine {
     for (const [id, { path, file }] of remote) {
       const f = s.files[path];
       if (f && f.id !== id) continue; // another file is synced at this path
-      if (!f) {
-        await this.adoptRemote(path, file);
-        continue;
-      }
-      if (f.kind === 'doc') {
-        if (file.version !== undefined && file.version === f.version) continue;
-        const d = readDoc(await drive.getDoc(id));
-        if (d.text !== f.base) await this.pullDoc(path, f, d);
-        else Object.assign(f, this.docFields(d));
-        f.version = file.version;
-      } else if (file.md5Checksum && file.md5Checksum !== f.md5) {
-        await this.pullBinary(path, f, file);
+      if (!f) await this.adoptRemote(path, file);
+      else if (file.md5Checksum && file.md5Checksum !== f.md5) {
+        if (f.kind === 'text') await this.syncText(path, f, file);
+        else await this.pullBinary(path, f, file);
       }
     }
 
-    // Files in the shared project this account can't open (drive.file access): ask for access.
-    const visible = new Set([...remote.keys(), ...Object.values(s.files).map((f) => f.id)]);
-    this.status.needsAccess = Object.entries(this.manifestFiles)
-      .filter(([, id]) => !visible.has(id))
-      .map(([p]) => p)
-      .sort();
-    this.status.cantSeeFiles = !manifestSeen;
-    this.status.needsAccessIn = this.status.cantSeeFiles ? s.folderId : this.folderToChooseIn(this.status.needsAccess[0]);
-    if (manifestSeen) await this.adoptMain();
-  }
-
-  /** The nearest folder of `path` this account can see, to choose the file (or its folder) in. */
-  private folderToChooseIn(path: string | undefined): string | null {
-    if (path === undefined) return null;
-    let dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-    while (dir && !(dir in this.state.folders)) dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '';
-    return this.state.folders[dir] ?? this.state.folderId;
+    await this.adoptMain();
   }
 
   /**
-   * Sets the main file from the shared project's file list, once this account can open it, if
-   * none is set here yet (joining couldn't when the files weren't visible then).
+   * Turns the project's Google Docs (made by earlier versions of SynTeX) into plain files of the
+   * same name; the Docs go to Drive's trash. Unsent local changes are merged into the text.
    */
+  private async convertDocs(
+    docs: { path: string; file: DriveFile }[],
+    remote: Map<string, { path: string; file: DriveFile }>,
+    byPath: Map<string, string>,
+  ) {
+    let converted = 0;
+    for (const { path, file } of docs) {
+      if (byPath.has(path)) {
+        // Converted already (by a co-author whose SynTeX couldn't move it to the trash): the owner's can.
+        if (!this.leftoverTried.has(file.id)) {
+          this.leftoverTried.add(file.id);
+          await drive.trashFile(file.id).catch(() => {});
+        }
+        continue;
+      }
+      const text = await drive.exportText(file.id);
+      const full = safeJoin(this.dir, path);
+      const local = readText(full);
+      const had = this.state.files[path]?.id === file.id ? this.state.files[path] : undefined;
+      if (had && !local) continue; // deleted here: the local pass sends the Doc to the trash
+      let out = text;
+      if (local && had?.base !== undefined) {
+        const m = merge3(had.base, local.text, text);
+        if (m.conflicts) await this.keepConflict(path, text, m.conflicts);
+        out = m.text;
+      } else if (local && local.text !== text) {
+        // On both sides but not synced yet: Drive's text wins, the local one is kept in History.
+        await this.keepConflict(path, local.text, 1);
+      }
+      const parent = file.parents?.[0] ?? this.state.folderId;
+      const data = Buffer.from(out, 'utf8');
+      const plain = await drive.uploadFile(file.name, parent, data, TEXT_MIME);
+      // Only the owner can trash a file in someone's Drive; a co-author's SynTeX leaves it to them.
+      await drive.trashFile(file.id).catch(() => {});
+      const f: FileState = { id: plain.id, kind: 'text', parent, crlf: !!local?.crlf, base: out, md5: plain.md5Checksum ?? md5(data), version: plain.version };
+      this.state.files[path] = f;
+      await mkdir(dirname(full), { recursive: true });
+      if (local) {
+        if (out !== local.text) await this.writeLocal(path, f, local.text, out);
+      } else writeFileSync(full, out, 'utf8');
+      const s = statSync(full);
+      this.seen.set(path, { mtime: s.mtimeMs, size: s.size });
+      this.newSince.delete(path);
+      byPath.set(path, plain.id);
+      remote.set(plain.id, { path, file: plain });
+      converted++;
+    }
+    if (converted) {
+      this.notice(
+        'info',
+        `${converted === 1 ? 'One Google Doc' : `${converted} Google Docs`} of this project became plain text files in Drive, as SynTeX now keeps them; the Docs are in Drive's trash. Co-authors need this version of SynTeX too.`,
+      );
+    }
+  }
+
+  /** Sets the main file from the shared project's manifest, if none is set here yet. */
   private async adoptMain() {
     const main = this.manifestMain;
     const config = join(this.dir, '.syntex', 'config.json');
@@ -804,54 +826,32 @@ export class SyncEngine {
   /** A file that's on Drive but not synced here yet. */
   private async adoptRemote(path: string, file: DriveFile) {
     const full = safeJoin(this.dir, path);
-    await mkdir(dirname(full), { recursive: true });
     const parent = file.parents?.[0] ?? this.state.folderId;
-    if (file.mimeType === DOC_MIME) {
-      const d = readDoc(await drive.getDoc(file.id));
+    if (Number(file.size ?? 0) > MAX_FILE_SIZE) {
+      this.notice('warning', `${path} on Google Drive is larger than 100 MB and isn't downloaded.`, path, `bigr:${path}`);
+      return;
+    }
+    await mkdir(dirname(full), { recursive: true });
+    const data = await drive.download(file.id);
+    const sum = file.md5Checksum ?? md5(data);
+    if (TEXT_EXT.test(path) && data.length <= MAX_TEXT_SIZE) {
+      const text = toLF(data.toString('utf8'));
       const local = existsSync(full) ? readText(full) : null;
-      if (local && local.text !== d.text) {
+      if (local && local.text !== text) {
         // Created on both sides: Drive's file wins, the local text is kept in History.
         await keepOriginal(this.dir, path, full).catch(() => {});
         await this.keepConflict(path, local.text, 1);
       }
-      if (local) writeFileSync(full, local.crlf ? d.text.replace(/\n/g, '\r\n') : d.text, 'utf8');
-      else writeTextIfUnchanged(full, null, d.text, false);
-      this.state.files[path] = { id: file.id, kind: 'doc', parent, crlf: !!local?.crlf, ...this.docFields(d), version: file.version };
+      writeFileSync(full, local?.crlf ? text.replace(/\n/g, '\r\n') : text, 'utf8');
+      this.state.files[path] = { id: file.id, kind: 'text', parent, crlf: !!local?.crlf, base: text, md5: sum, version: file.version };
     } else {
-      if (Number(file.size ?? 0) > MAX_FILE_SIZE) {
-        this.notice('warning', `${path} on Google Drive is larger than 100 MB and isn't downloaded.`, path, `bigr:${path}`);
-        return;
-      }
-      const data = await drive.download(file.id);
       if (existsSync(full) && md5(await readFile(full)) !== md5(data)) await this.toTrash(path);
       await writeFile(full, data);
-      this.state.files[path] = { id: file.id, kind: 'bin', parent, md5: file.md5Checksum ?? md5(data), version: file.version };
+      this.state.files[path] = { id: file.id, kind: 'bin', parent, md5: sum, version: file.version };
     }
     const s = statSync(full);
     this.seen.set(path, { mtime: s.mtimeMs, size: s.size });
     this.newSince.delete(path);
-    this.manifestFiles[path] = file.id;
-  }
-
-  /** Others changed a Doc: write it to disk, or let Google merge it with unsent local changes. */
-  private async pullDoc(p: string, f: FileState, remote: DocText) {
-    const full = safeJoin(this.dir, p);
-    const local = readText(full);
-    const smart = newSmartCharacters(f.base ?? '', remote.text);
-    if (smart.length) {
-      this.notice(
-        'warning',
-        `${p}: typographic quotes, dashes or "…" arrived from Google Docs on line${smart.length > 1 ? 's' : ''} ${smart.slice(0, 8).join(', ')}. If they came from Docs' automatic substitutions they may break LaTeX; check them (they weren't changed).`,
-        p,
-      );
-    }
-    if (!local) return; // deleted locally; handled as a local deletion
-    if (local.text === f.base) {
-      if (await this.writeLocal(p, f, local.text, remote.text)) Object.assign(f, this.docFields(remote));
-    } else {
-      // Unsent local changes: send them against the old base; Google merges both.
-      await this.pushDoc(p, f, local.text);
-    }
   }
 
   private async pullBinary(p: string, f: FileState, file: DriveFile) {
@@ -884,13 +884,12 @@ export class SyncEngine {
   private async removeLocal(p: string, why: string) {
     const f = this.state.files[p];
     const full = safeJoin(this.dir, p);
-    if (f?.kind === 'doc') {
+    if (f && f.kind !== 'bin') {
       const t = readText(full);
       if (t && t.text !== f.base) await recordVersion(this.dir, p, t.text, 'conflict').catch(() => {});
     }
     await this.toTrash(p);
     delete this.state.files[p];
-    delete this.manifestFiles[p];
     this.seen.delete(p);
     this.missingSince.delete(p);
     this.notice('info', `${p} ${why}; the local copy was moved to the project's .syntex/trash folder.`, p);
@@ -898,66 +897,19 @@ export class SyncEngine {
 
   // --- Manifest ------------------------------------------------------------------
 
+  /** The shared project's main file, from the manifest SynTeX keeps in its Drive folder. */
   private async readManifest(f: DriveFile) {
     try {
       const m = JSON.parse((await drive.download(f.id)).toString('utf8')) as Manifest;
-      this.manifestFiles = { ...(m.files ?? {}) };
       this.manifestMain = typeof m.main === 'string' ? m.main : null;
-      for (const [p, file] of Object.entries(this.state.files)) this.manifestFiles[p] = file.id;
-      if (m.presenceFolderId && !this.state.presenceId) this.state.presenceId = m.presenceFolderId;
       this.manifestVersion = f.version;
     } catch (e) {
       if (e instanceof OfflineError) throw e;
-      /* an unreadable manifest only costs the "can't open" list */
+      /* an unreadable manifest only costs the main file */
     }
-  }
-
-  /** Updates the manifest's file list with this side's changes (read, change, write). */
-  private async writeManifest() {
-    const s = this.state;
-    if (!s.manifestId) return;
-    let m: Manifest = { format: 1, files: {} };
-    try {
-      m = JSON.parse((await drive.download(s.manifestId)).toString('utf8')) as Manifest;
-    } catch (e) {
-      if (e instanceof OfflineError) throw e;
-    }
-    const files: Record<string, string> = {};
-    const ours = new Set(Object.values(s.files).map((f) => f.id));
-    // Keep entries others added that we can't see; drop ones for ids we track under another path.
-    for (const [p, id] of Object.entries(m.files ?? {})) if (!ours.has(id) && this.manifestFiles[p] === id) files[p] = id;
-    for (const [p, f] of Object.entries(s.files)) files[p] = f.id;
-    const next = { ...m, format: 1, files, presenceFolderId: s.presenceId };
-    const r = await drive.updateFileContent(s.manifestId, Buffer.from(JSON.stringify(next, null, 2)), 'application/json');
-    this.manifestVersion = r.version;
-    this.manifestFiles = files;
-    this.manifestDirty = false;
   }
 
   // --- Presence -----------------------------------------------------------------
-
-  private async readPeer(f: DriveFile) {
-    const id = f.name.replace(/\.json$/, '');
-    if (id === this.me?.sub || !f.name.endsWith('.json')) return;
-    const known = this.peers.get(id);
-    if (known && known.version === f.version) return;
-    try {
-      const d = JSON.parse((await drive.download(f.id)).toString('utf8')) as Partial<Presence>;
-      this.peers.set(id, {
-        version: f.version,
-        data: {
-          id,
-          name: String(d.name ?? '?').slice(0, 80),
-          color: typeof d.color === 'string' && /^#[0-9a-f]{6}$/i.test(d.color) ? d.color : colorFor(id),
-          file: typeof d.file === 'string' ? d.file : null,
-          line: Number.isInteger(d.line) ? (d.line as number) : null,
-          updatedAt: Number(d.updatedAt) || 0,
-        },
-      });
-    } catch (e) {
-      if (e instanceof OfflineError) throw e;
-    }
-  }
 
   /** Others' presence, from the project folder's properties. */
   private async readPresence() {
@@ -1003,12 +955,11 @@ export class SyncEngine {
   }
 }
 
+/** .syntex-project.json in the project's Drive folder: marks it as a SynTeX project. */
 interface Manifest {
-  format: 1;
+  format: number;
   app?: string;
   main?: string | null;
-  presenceFolderId?: string;
-  files?: Record<string, string>;
 }
 
 // --- Engines per project -----------------------------------------------------------
@@ -1097,23 +1048,17 @@ export async function shareProject(name: string, dir: string, main: string | nul
   if (readState(dir)) throw new HttpError(409, 'This project is already shared with Google Drive.');
   const acct = await account();
   if (!acct) throw new NotConnected();
+  if (acct.driveAccess === false) throw new NotConnected(NEEDS_WHOLE_DRIVE);
   const root = await drive.createFolder(`SynTeX – ${name}`);
   try {
-    const presence = await drive.createFolder(PRESENCE_NAME, root.id);
-    const state: SyncState = { format: 1, folderId: root.id, presenceId: presence.id, folders: { '': root.id }, files: {} };
+    const state: SyncState = { format: 1, folderId: root.id, folders: { '': root.id }, files: {} };
     const engine = new SyncEngine(dir, state);
     const local = await scanLocal(dir);
     for (const [p, l] of local) {
       if (l.size > MAX_FILE_SIZE) continue;
       await engine.createRemote(p, l);
     }
-    const manifest: Manifest = {
-      format: 1,
-      app: 'SynTeX',
-      main,
-      presenceFolderId: presence.id,
-      files: Object.fromEntries(Object.entries(state.files).map(([p, f]) => [p, f.id])),
-    };
+    const manifest: Manifest = { format: 2, app: 'SynTeX', main };
     const m = await drive.uploadFile(MANIFEST_NAME, root.id, Buffer.from(JSON.stringify(manifest, null, 2)), 'application/json');
     state.manifestId = m.id;
     await writeState(dir, state);
@@ -1132,13 +1077,14 @@ export async function shareProject(name: string, dir: string, main: string | nul
 export async function joinProject(folderId: string, target?: string): Promise<string> {
   const acct = await account();
   if (!acct) throw new NotConnected();
+  if (acct.driveAccess === false) throw new NotConnected(NEEDS_WHOLE_DRIVE);
   const id = parseFolderId(folderId);
   let root: DriveFile;
   try {
     root = await drive.getFile(id);
   } catch (e) {
     if (e instanceof GoogleApiError && (e.status === 404 || e.status === 403)) {
-      throw new HttpError(404, 'SynTeX can\'t open this folder. Choose it with "Choose from Google Drive" so Google lets SynTeX use it.');
+      throw new HttpError(404, 'Google Drive doesn\'t show this folder to your account. Check the link, and that it was shared with this Google account.');
     }
     throw e;
   }
@@ -1157,26 +1103,18 @@ export async function joinProject(folderId: string, target?: string): Promise<st
     if (!isValidProjectName(name)) throw new HttpError(400, `Couldn't make a project name from "${root.name}"`);
     dir = join(PROJECTS_DIR, name);
   }
+  const made = !existsSync(dir);
   await mkdir(dir, { recursive: true });
 
   const state: SyncState = { format: 1, folderId: id, folders: { '': id }, files: {} };
   const engine = new SyncEngine(dir, state);
-  // The first remote pass downloads everything.
-  await engine.remotePass();
-  // Main file from the manifest
-  let main: string | null = null;
-  if (state.manifestId) {
-    try {
-      const m = JSON.parse((await drive.download(state.manifestId)).toString('utf8')) as Manifest;
-      main = typeof m.main === 'string' && state.files[m.main] ? m.main : null;
-      if (m.presenceFolderId) state.presenceId = m.presenceFolderId;
-    } catch {
-      /* no main file then */
-    }
-  }
-  if (main) {
-    await mkdir(join(dir, '.syntex'), { recursive: true });
-    await writeFile(join(dir, '.syntex', 'config.json'), JSON.stringify({ main }, null, 2));
+  // The first remote pass downloads everything, and sets the main file from the manifest.
+  try {
+    await engine.remotePass();
+  } catch (e) {
+    // Nothing usable was made: don't leave a half-downloaded project behind.
+    if (made) await rm(dir, { recursive: true, force: true });
+    throw e;
   }
   await writeState(dir, state);
 

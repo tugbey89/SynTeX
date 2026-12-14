@@ -1,8 +1,7 @@
-// A small client for the Drive v3 and Docs v1 REST APIs: only what sync needs.
+// A small client for the Drive v3 REST API: only what sync needs.
 import { HttpError } from '../paths.ts';
 import { NO_DRIVE_ACCESS, accessToken } from './auth.ts';
-import { DOC_MIME, FOLDER_MIME, endpoints } from './config.ts';
-import type { DocsDocument, DocsRequest } from './doctext.ts';
+import { FOLDER_MIME, endpoints } from './config.ts';
 
 export interface DriveFile {
   id: string;
@@ -15,9 +14,13 @@ export interface DriveFile {
   md5Checksum?: string;
   size?: string;
   modifiedTime?: string;
+  /** Properties only SynTeX sees (every SynTeX uses the same Google client) */
+  appProperties?: Record<string, string>;
+  ownedByMe?: boolean;
+  owners?: { displayName?: string; emailAddress?: string }[];
 }
 
-export const FILE_FIELDS = 'id,name,mimeType,parents,trashed,version,md5Checksum,size,modifiedTime';
+export const FILE_FIELDS = 'id,name,mimeType,parents,trashed,version,md5Checksum,size,modifiedTime,appProperties';
 
 /** An error from Google's API, with its HTTP status. */
 export class GoogleApiError extends HttpError {
@@ -31,7 +34,7 @@ export class OfflineError extends Error {}
 
 type Init = { method?: string; body?: BodyInit; headers?: Record<string, string>; json?: unknown };
 
-async function call(url: string, init: Init = {}, raw = false): Promise<Response> {
+async function call(url: string, init: Init = {}): Promise<Response> {
   const token = await accessToken();
   const headers: Record<string, string> = { Authorization: `Bearer ${token}`, ...init.headers };
   let body = init.body;
@@ -53,7 +56,6 @@ async function call(url: string, init: Init = {}, raw = false): Promise<Response
     }
     throw new GoogleApiError(res.status, `Google: ${data.error?.message ?? `HTTP ${res.status}`}`, reason);
   }
-  if (raw) return res;
   return res;
 }
 
@@ -67,8 +69,8 @@ const quote = (s: string) => `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'
 
 // --- Drive ------------------------------------------------------------------
 
-export async function getFile(id: string): Promise<DriveFile> {
-  return callJson<DriveFile>(`${endpoints().drive}/files/${encodeURIComponent(id)}?${q({ fields: FILE_FIELDS, supportsAllDrives: 'true' })}`);
+export async function getFile(id: string, fields = FILE_FIELDS): Promise<DriveFile> {
+  return callJson<DriveFile>(`${endpoints().drive}/files/${encodeURIComponent(id)}?${q({ fields, supportsAllDrives: 'true' })}`);
 }
 
 /** All files and folders (not trashed) directly inside any of the given folders. */
@@ -96,24 +98,53 @@ export async function listChildren(folderIds: string[]): Promise<DriveFile[]> {
   return out;
 }
 
-/** Files (not trashed) with this exact name, wherever they are; with drive.file, only those SynTeX can open. */
-export async function findByName(name: string): Promise<DriveFile[]> {
+/** Files matching a Drive search query (https://developers.google.com/drive/api/guides/search-files), every page. */
+export async function search(query: string, fields = FILE_FIELDS, orderBy?: string): Promise<DriveFile[]> {
   const out: DriveFile[] = [];
   let pageToken: string | undefined;
   do {
     const r = await callJson<{ files: DriveFile[]; nextPageToken?: string }>(
       `${endpoints().drive}/files?${q({
-        q: `name = ${quote(name)} and trashed = false`,
-        fields: `nextPageToken,files(${FILE_FIELDS})`,
+        q: query,
+        fields: `nextPageToken,files(${fields})`,
         pageSize: '1000',
         supportsAllDrives: 'true',
         includeItemsFromAllDrives: 'true',
+        ...(orderBy ? { orderBy } : {}),
         ...(pageToken ? { pageToken } : {}),
       })}`,
     );
     out.push(...r.files);
     pageToken = r.nextPageToken;
   } while (pageToken);
+  return out;
+}
+
+/** Files (not trashed) with this exact name, in this account's Drive or shared with it. */
+export const findByName = (name: string) => search(`name = ${quote(name)} and trashed = false`);
+
+/**
+ * Folders to choose from: in My Drive's top level ("root"), shared with this account ("shared"),
+ * or inside a folder (its id); sorted by name.
+ */
+export function listFolders(where: string): Promise<DriveFile[]> {
+  const place = where === 'root' ? `'root' in parents` : where === 'shared' ? 'sharedWithMe' : `${quote(where)} in parents`;
+  return search(
+    `${place} and mimeType = '${FOLDER_MIME}' and trashed = false`,
+    'id,name,mimeType,modifiedTime,ownedByMe,owners(displayName,emailAddress)',
+    'name',
+  );
+}
+
+/** Which of these folders hold a file with this name (directly). */
+export async function foldersHolding(folderIds: string[], name: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (let i = 0; i < folderIds.length; i += 30) {
+    const parents = folderIds.slice(i, i + 30).map((id) => `${quote(id)} in parents`).join(' or ');
+    for (const f of await search(`(${parents}) and name = ${quote(name)} and trashed = false`, 'id,parents')) {
+      f.parents?.forEach((p) => out.add(p));
+    }
+  }
   return out;
 }
 
@@ -124,40 +155,51 @@ export async function createFolder(name: string, parent?: string): Promise<Drive
   });
 }
 
-/** Creates an empty Google Doc. */
-export async function createDoc(name: string, parent: string): Promise<DriveFile> {
-  return callJson<DriveFile>(`${endpoints().drive}/files?${q({ fields: FILE_FIELDS, supportsAllDrives: 'true' })}`, {
-    method: 'POST',
-    json: { name, mimeType: DOC_MIME, parents: [parent] },
-  });
-}
-
-/** Uploads a new ordinary (binary) file. */
-export async function uploadFile(name: string, parent: string, data: Buffer, mimeType = 'application/octet-stream'): Promise<DriveFile> {
+const multipart = (meta: unknown, data: Buffer, mimeType: string) => {
   const boundary = `syntex${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
-  const meta = JSON.stringify({ name, parents: [parent], mimeType });
   const body = Buffer.concat([
-    Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`),
+    Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`),
     data,
     Buffer.from(`\r\n--${boundary}--`),
   ]);
+  return { body, headers: { 'Content-Type': `multipart/related; boundary=${boundary}` } };
+};
+
+/** Uploads a new ordinary file. */
+export async function uploadFile(
+  name: string,
+  parent: string,
+  data: Buffer,
+  mimeType = 'application/octet-stream',
+  appProperties?: Record<string, string>,
+): Promise<DriveFile> {
   return callJson<DriveFile>(`${endpoints().upload}/files?${q({ uploadType: 'multipart', fields: FILE_FIELDS, supportsAllDrives: 'true' })}`, {
     method: 'POST',
-    headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
-    body,
+    ...multipart({ name, parents: [parent], mimeType, ...(appProperties ? { appProperties } : {}) }, data, mimeType),
   });
 }
 
-/** Replaces an ordinary file's content. */
-export async function updateFileContent(id: string, data: Buffer, mimeType = 'application/octet-stream'): Promise<DriveFile> {
-  return callJson<DriveFile>(
-    `${endpoints().upload}/files/${encodeURIComponent(id)}?${q({ uploadType: 'media', fields: FILE_FIELDS, supportsAllDrives: 'true' })}`,
-    { method: 'PATCH', headers: { 'Content-Type': mimeType }, body: new Uint8Array(data) },
-  );
+/** Replaces an ordinary file's content, and sets some of its app properties at the same time. */
+export async function updateFileContent(
+  id: string,
+  data: Buffer,
+  mimeType = 'application/octet-stream',
+  appProperties?: Record<string, string | null>,
+): Promise<DriveFile> {
+  const url = (type: string) =>
+    `${endpoints().upload}/files/${encodeURIComponent(id)}?${q({ uploadType: type, fields: FILE_FIELDS, supportsAllDrives: 'true' })}`;
+  if (appProperties) return callJson<DriveFile>(url('multipart'), { method: 'PATCH', ...multipart({ appProperties }, data, mimeType) });
+  return callJson<DriveFile>(url('media'), { method: 'PATCH', headers: { 'Content-Type': mimeType }, body: new Uint8Array(data) });
+}
+
+/** A Google Doc's text (as plain text, for converting Docs earlier versions of SynTeX made). */
+export async function exportText(id: string): Promise<string> {
+  const res = await call(`${endpoints().drive}/files/${encodeURIComponent(id)}/export?${q({ mimeType: 'text/plain' })}`);
+  return (await res.text()).replace(/^\ufeff/, '').replace(/\r\n/g, '\n');
 }
 
 export async function download(id: string): Promise<Buffer> {
-  const res = await call(`${endpoints().drive}/files/${encodeURIComponent(id)}?${q({ alt: 'media', supportsAllDrives: 'true' })}`, {}, true);
+  const res = await call(`${endpoints().drive}/files/${encodeURIComponent(id)}?${q({ alt: 'media', supportsAllDrives: 'true' })}`, {});
   return Buffer.from(await res.arrayBuffer());
 }
 
@@ -195,30 +237,6 @@ export async function setProperties(id: string, properties: Record<string, strin
 /** Moves a file to Drive's trash. SynTeX never deletes anything permanently on Drive. */
 export async function trashFile(id: string): Promise<void> {
   await call(`${endpoints().drive}/files/${encodeURIComponent(id)}?${q({ supportsAllDrives: 'true' })}`, { method: 'PATCH', json: { trashed: true } });
-}
-
-// --- Docs -------------------------------------------------------------------
-
-/** The parts of a Doc that readDoc uses: paragraphs' text runs, also inside tables. */
-const PARAGRAPH = 'paragraph(elements(startIndex,endIndex,textRun(content)))';
-export const DOC_FIELDS = `documentId,revisionId,body(content(startIndex,endIndex,${PARAGRAPH},table(tableRows(tableCells(content(startIndex,endIndex,${PARAGRAPH}))))))`;
-
-export async function getDoc(id: string): Promise<DocsDocument> {
-  return callJson<DocsDocument>(`${endpoints().docs}/documents/${encodeURIComponent(id)}?${q({ fields: DOC_FIELDS })}`);
-}
-
-/**
- * Applies requests to a Doc. With `targetRevisionId`, the indices refer to that revision and
- * Google merges the change with what others wrote since; it fails with 400 when that revision
- * is too old.
- */
-export async function batchUpdate(id: string, requests: DocsRequest[], targetRevisionId?: string): Promise<string | undefined> {
-  if (!requests.length) return targetRevisionId;
-  const r = await callJson<{ writeControl?: { requiredRevisionId?: string } }>(`${endpoints().docs}/documents/${encodeURIComponent(id)}:batchUpdate`, {
-    method: 'POST',
-    json: { requests, ...(targetRevisionId ? { writeControl: { targetRevisionId } } : {}) },
-  });
-  return r.writeControl?.requiredRevisionId;
 }
 
 export const folderUrl = (id: string) => `https://drive.google.com/drive/folders/${id}`;

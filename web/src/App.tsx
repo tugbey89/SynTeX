@@ -17,6 +17,7 @@ import {
   type SyncStatus,
   type UpdateStatus,
 } from './api';
+import { ProjectMenu } from './components/ProjectMenu';
 import { GoogleDialog } from './components/GoogleDialog';
 import { AiSettingsDialog, AssistDialog, FixDialog } from './components/AiDialogs';
 import { ConvertDialog } from './components/ConvertDialog';
@@ -30,7 +31,6 @@ import { ThemeButton } from './components/ThemeMenu';
 import { DoiDialog } from './components/DoiDialog';
 import { HistoryDialog } from './components/HistoryDialog';
 import { desktop } from './desktop';
-import { pickFromDrive, picksInBrowser } from './lib/picker';
 import { TerminalPanel, isTerminalShortcut, type AgentRequest } from './components/TerminalPanel';
 import { chosenEffort, currentAgent, loadAgentSettings, saveAgentSettings, type AgentSettings } from './components/AgentMenu';
 import { Editor, applyLineEditsToText, type EditorHandle, type TextSelection } from './components/Editor';
@@ -1028,8 +1028,6 @@ export function App() {
 
   /** Newest sync notice already shown */
   const lastNotice = useRef<number | null>(null);
-  /** Shared files this account can't open that the banner already named */
-  const announcedNeedsAccess = useRef(new Set<string>());
 
   const refreshSync = useCallback(async () => {
     if (!project) return;
@@ -1045,22 +1043,11 @@ export function App() {
       lastNotice.current = newest;
       setMessage(fresh.map((n) => n.text).join(' '));
     }
-    // A co-author added files this Google account can't open yet (drive.file access): say so once each.
-    const unseen = (s.needsAccess ?? []).filter((p) => !announcedNeedsAccess.current.has(p));
-    if (unseen.length) {
-      unseen.forEach((p) => announcedNeedsAccess.current.add(p));
-      const text =
-        `${unseen.length === 1 ? `${unseen[0]} is` : `${unseen.length} files are`} in the shared project, but Google only ` +
-        `lets SynTeX open ${unseen.length === 1 ? 'it' : 'them'} once you choose ${unseen.length === 1 ? 'it' : 'them'} in Google Drive.`;
-      setMessage(text);
-      setMessageAction({ for: text, label: 'Choose in Google Drive', run: () => chooseUnopenedRef.current() });
-    }
   }, [project]);
 
   useEffect(() => {
     setSync(null);
     lastNotice.current = null;
-    announcedNeedsAccess.current = new Set();
     if (!project) return;
     refreshSync();
     const id = window.setInterval(refreshSync, driveLinked ? 2000 : 15000);
@@ -1089,9 +1076,6 @@ export function App() {
     [editorPath, sendPresence],
   );
 
-  /** Shared files this Google account can't open yet (or all of them, before any were chosen) */
-  const unopened = sync?.cantSeeFiles ? 1 : (sync?.needsAccess?.length ?? 0);
-  const driveNeedsChoice = driveLinked && !!unopened && !['offline', 'disconnected', 'error'].includes(sync?.state ?? '');
   const peers = sync?.presence ?? [];
   /** Opens the file a co-author is in, at their line */
   const goToPeer = (p: Peer) => {
@@ -1125,45 +1109,6 @@ export function App() {
         }}
       />,
     );
-
-  /**
-   * Opens Google's chooser in the folder of the shared files this account can't open yet (drive.file
-   * access: a co-author's new files), and syncs as soon as they're chosen. Without a project folder
-   * to choose in, or if the chooser can't open, the Drive dialog says what's needed instead.
-   */
-  const choosing = useRef<AbortController | null>(null);
-  const chooseUnopened = async () => {
-    let folderId = sync?.needsAccessIn ?? sync?.folderUrl?.split('/').pop();
-    if (!project || !folderId) return openGoogle();
-    choosing.current?.abort();
-    const ctl = new AbortController();
-    choosing.current = ctl;
-    const hint = keys('In the browser tab SynTeX opened, select the new files (or everything, Ctrl+A) and press Select.');
-    try {
-      // A new folder needs choosing before the files in it, so this can take a round per folder.
-      for (let round = 0; round < 10 && !ctl.signal.aborted; round++) {
-        if (picksInBrowser) setMessage(round ? `Almost there: ${hint}` : hint);
-        const picked = await pickFromDrive('files', folderId, ctl.signal);
-        if (!picked.length) break;
-        const s = await api.syncNow(project);
-        await refreshSync();
-        if (!s.cantSeeFiles && !s.needsAccess?.length) break;
-        if (!s.needsAccessIn || s.needsAccessIn === folderId) break; // nothing new to open: the button stays
-        folderId = s.needsAccessIn;
-      }
-    } catch (e) {
-      setMessage(`Couldn't open Google's file chooser: ${(e as Error).message}`);
-      openGoogle();
-      return;
-    } finally {
-      if (choosing.current === ctl) choosing.current = null;
-    }
-    if (picksInBrowser) setMessage((m) => (m?.endsWith(hint) ? null : m));
-  };
-  const chooseUnopenedRef = useRef(chooseUnopened);
-  chooseUnopenedRef.current = chooseUnopened;
-  // Stop waiting for a choice in the browser when another project opens.
-  useEffect(() => () => choosing.current?.abort(), [project]);
 
   useEffect(() => {
     api.agents().then(setAgents).catch(() => setAgents([]));
@@ -1525,16 +1470,19 @@ export function App() {
             <img src="/favicon.svg" alt="" width={26} height={26} />
             <Wordmark height={20} />
           </span>
-          <div className="project-pick" title={current?.linked ? `Folder: ${current.path}` : 'Project'}>
-            <select value={project ?? ''} onChange={(e) => switchProject(e.target.value)} aria-label="Project">
-              {projectsByRecent.map((p) => (
-                <option key={p.name} value={p.name} title={p.path}>
-                  {p.linked ? `📂 ${p.name}${p.missing ? ' (not found)' : ''}` : p.name}
-                </option>
-              ))}
-            </select>
-            <Icon name="chevron" size={14} className="project-chevron" />
-          </div>
+          <ProjectMenu
+            projects={projectsByRecent}
+            current={project}
+            onSwitch={(name) => void switchProject(name)}
+            onHide={(names) => {
+              setProjects((list) => list.map((p) => (names.includes(p.name) ? { ...p, inMenu: false } : p)));
+              api
+                .hideFromMenu(names)
+                .then(async () => setProjects(await api.projects()))
+                .catch((e) => setMessage(`Couldn't change the project menu: ${(e as Error).message}`));
+            }}
+            onAllProjects={openProjects}
+          />
           <button className="tb-btn icon-only" onClick={openProjects} title="All projects: open, create, rename, duplicate, remove">
             <Icon name="grid" size={17} />
           </button>
@@ -1612,17 +1560,13 @@ export function App() {
         <div className="tb-section tb-end">
           {tectonic === null && <span className="tb-warn" title="Compiling won't work until Tectonic is installed">Tectonic missing</span>}
           <button
-            className={`tb-btn drive-status ${!driveLinked ? 'off' : driveNeedsChoice ? 'needs-access' : sync?.state ?? ''}`}
-            onClick={(e) => (driveNeedsChoice && !e.shiftKey ? void chooseUnopened() : openGoogle())}
+            className={`tb-btn drive-status ${!driveLinked ? 'off' : sync?.state ?? ''}`}
+            onClick={openGoogle}
             title={
               driveLinked
                 ? sync?.error
                   ? `Google Drive: ${sync.error}`
-                  : sync?.cantSeeFiles
-                    ? "SynTeX can't open this project's files in Drive yet: click to choose them (Drive settings: Shift+click)"
-                    : unopened
-                      ? `SynTeX can't open ${sync!.needsAccess!.join(', ')} yet: click to choose ${unopened === 1 ? 'it' : 'them'} in Google Drive (Drive settings: Shift+click)`
-                      : 'Synced with Google Drive: click for sharing and sync settings'
+                  : 'Synced with Google Drive: click for sharing and sync settings'
                 : 'Share this project with Google Drive, or open a shared one'
             }
           >
@@ -1636,13 +1580,9 @@ export function App() {
                     ? 'Not connected'
                     : sync?.state === 'error'
                       ? 'Sync error'
-                      : sync?.cantSeeFiles
-                        ? 'Choose files'
-                        : unopened
-                          ? `${unopened} file${unopened === 1 ? '' : 's'} to open`
-                          : dirty.size || sync?.pending
-                            ? 'Sending…'
-                            : `Synced${sync?.lastSync ? ` · ${ago(sync.lastSync)}` : ''}`}
+                      : dirty.size || sync?.pending
+                        ? 'Sending…'
+                        : `Synced${sync?.lastSync ? ` · ${ago(sync.lastSync)}` : ''}`}
             </span>
           </button>
           <ThemeButton />

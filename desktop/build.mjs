@@ -12,8 +12,6 @@ const banner = {
 const google = {
   clientId: process.env.SYNTEX_GOOGLE_CLIENT_ID ?? '',
   clientSecret: process.env.SYNTEX_GOOGLE_CLIENT_SECRET ?? '',
-  apiKey: process.env.SYNTEX_GOOGLE_API_KEY ?? '',
-  appId: process.env.SYNTEX_GOOGLE_APP_ID ?? '',
 };
 
 await build({

@@ -31,7 +31,11 @@ export interface GoogleAccount {
 const grantsDrive = (scope: string | undefined) => scope === undefined || scope.split(' ').includes(driveScope());
 
 export const NO_DRIVE_ACCESS =
-  'Google didn\'t give SynTeX access to Drive files. Connect again and, on Google\'s page, tick "See, edit, create and delete only the specific Google Drive files you use with this app".';
+  'Google didn\'t give SynTeX access to Drive files. Connect again and, on Google\'s page, tick "See, edit, create and delete all of your Google Drive files".';
+
+/** A connection made by an earlier SynTeX that asked only for the files it created or was shown. */
+export const NEEDS_WHOLE_DRIVE =
+  'SynTeX now needs access to your whole Google Drive, to see the files co-authors add to a shared project. Open ☁ Drive and connect again.';
 
 let cache: StoredToken | null | undefined;
 

@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, type BackupStatus, type DriveProject, type GoogleStatus, type SyncStatus } from '../api';
+import { api, type BackupStatus, type DriveFolder, type DriveProject, type GoogleStatus, type SyncStatus } from '../api';
 import { desktop } from '../desktop';
-import { pickFromDrive, picksInBrowser } from '../lib/picker';
 import { Dialog, useAsyncAction } from './Dialog';
-import { keys } from '../lib/platform';
 
 interface Props {
   project: string | null;
@@ -27,35 +25,26 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
   const [target, setTarget] = useState<string | null>(null);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const [editClient, setEditClient] = useState(false);
-  /** Desktop app: waiting for the choice in the system browser (what to tell the user meanwhile) */
-  const [picking, setPicking] = useState<string | null>(null);
-  const pickAbort = useRef<AbortController | null>(null);
+  /** SynTeX projects in Drive (this account's and shared with it); null while loading */
+  const [remote, setRemote] = useState<DriveProject[] | null>(null);
+  const [downloading, setDownloading] = useState<string | null>(null);
+  const [browsing, setBrowsing] = useState(false);
   const act = useAsyncAction();
 
-  // Stop waiting for the browser when the dialog closes.
-  useEffect(() => () => pickAbort.current?.abort(), []);
-
-  const pick = async (kind: 'folder' | 'files', parent?: string) => {
-    pickAbort.current?.abort();
-    const ctl = new AbortController();
-    pickAbort.current = ctl;
-    if (picksInBrowser) {
-      setPicking(
-        kind === 'folder'
-          ? 'Choose the shared folder in the browser tab SynTeX opened, then come back here.'
-          : keys('Google only lets SynTeX open files you choose. In the browser tab SynTeX opened, select everything (Ctrl+A) and press Select.'),
-      );
-    }
-    try {
-      return await pickFromDrive(kind, parent, ctl.signal);
-    } finally {
-      if (pickAbort.current === ctl) pickAbort.current = null;
-      setPicking(null);
-    }
-  };
+  const refreshRemote = () =>
+    api
+      .driveProjects()
+      .then(setRemote)
+      .catch(() => setRemote([]));
 
   useEffect(() => {
-    api.googleStatus().then(setG).catch((e) => act.setError((e as Error).message));
+    api
+      .googleStatus()
+      .then((s) => {
+        setG(s);
+        if (s.connected && s.driveAccess) void refreshRemote();
+      })
+      .catch((e) => act.setError((e as Error).message));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -67,6 +56,7 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
       if (s?.connected && s.driveAccess) {
         setG(s);
         setWaiting(false);
+        void refreshRemote();
       }
     }, 2000);
     return () => window.clearInterval(id);
@@ -95,40 +85,26 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
       onChanged();
     });
 
-  const doJoin = async (folder: string) => {
-    const { name } = await api.joinFromDrive(folder, target ?? undefined);
-    await chooseMissing(name);
-    onChanged(name);
-    onClose();
-  };
-
-  /**
-   * Choosing a folder in Google's Picker gives SynTeX the folder but not the files in it, so ask
-   * for them, one folder at a time (subfolders' files need choosing inside each subfolder).
-   */
-  const chooseMissing = async (name: string) => {
-    for (let round = 0; round < 10; round++) {
-      const s = await api.syncNow(name);
-      if (!s.cantSeeFiles && !s.needsAccess?.length) return;
-      const picked = await pick('files', s.needsAccessIn ?? undefined);
-      if (!picked.length) return; // cancelled: the project opens, and this dialog offers it again
-    }
-  };
-  const join = (folder: string) => act.run(() => doJoin(folder));
-
-  const pickAndJoin = () =>
+  /** Downloads a project from Drive (into the chosen empty folder, if any) and opens it. */
+  const join = (folder: string, name?: string) =>
     act.run(async () => {
-      const [folder] = await pick('folder');
-      if (folder) await doJoin(folder.id);
+      setDownloading(name ?? folder);
+      try {
+        const r = await api.joinFromDrive(folder, target ?? undefined);
+        onChanged(r.name);
+        onClose();
+      } finally {
+        setDownloading(null);
+      }
     });
 
-  const grantAccess = () =>
-    act.run(async () => {
-      if (!project || !sync?.folderUrl) return;
-      const folderId = sync.needsAccessIn ?? sync.folderUrl.split('/').pop()!;
-      const picked = await pick('files', folderId);
-      if (picked.length) setSync(await api.syncNow(project));
-    });
+  /** A folder chosen in the Drive browser: the project here if it's linked already, else downloaded. */
+  const openFolder = (f: { id: string; name: string; local?: string | null }) => {
+    if (f.local) {
+      onChanged(f.local);
+      onClose();
+    } else join(f.id, f.name);
+  };
 
   const unlink = () =>
     act.run(async () => {
@@ -181,8 +157,9 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
           {g.connected && !g.driveAccess && (
             <div className="warn-box">
               <p>
-                Google didn't give SynTeX access to Drive files, so it can't share or sync. Connect again and, on Google's
-                page, tick <b>See, edit, create and delete only the specific Google Drive files you use with this app</b>.
+                SynTeX needs access to your Google Drive to see the files co-authors add to a shared project, and Google
+                didn't give it (or this connection was made by an earlier SynTeX, which asked for less). Connect again and,
+                on Google's page, tick <b>See, edit, create and delete all of your Google Drive files</b>.
               </p>
               <button className="primary" disabled={act.busy || waiting} onClick={connect}>
                 {waiting ? 'Waiting for Google sign-in in your browser…' : 'Connect again'}
@@ -192,8 +169,9 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
           {!g.connected && (
             <>
               <p className="hint">
-                Sign-in opens in your web browser. SynTeX can only see the files it creates and the ones you choose
-                {g.fullDrive ? ' — this copy is set up to ask for your whole Drive' : ''}. The connection stays on this computer.
+                Sign-in opens in your web browser. SynTeX asks for access to your Drive so that it sees every file in a shared
+                project folder, also the ones co-authors add; it only opens SynTeX project folders. If Google says it hasn't
+                verified the app, choose <i>Advanced → Go to SynTeX</i>. The connection stays on this computer.
               </p>
               <button className="primary" disabled={act.busy || waiting} onClick={connect}>
                 {waiting ? 'Waiting for Google sign-in in your browser…' : 'Connect Google account'}
@@ -205,11 +183,9 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
 
       {g?.connected && g.driveAccess && (
         <AllProjects
-          download={async (folderId) => {
-            const { name } = await api.joinFromDrive(folderId);
-            await chooseMissing(name);
-            return name;
-          }}
+          remote={remote?.filter((r) => !r.sharedBy) ?? null}
+          refreshRemote={refreshRemote}
+          download={async (folderId) => (await api.joinFromDrive(folderId)).name}
           onOpen={(name) => {
             onChanged(name);
             onClose();
@@ -227,32 +203,15 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
           {linked && url ? (
             <>
               <p>
-                Synced with Google Drive. Every text file is a Google Doc in{' '}
+                Synced with{' '}
                 <a href={url} target="_blank" rel="noreferrer">
                   the project's Drive folder
                 </a>
-                ; changes go both ways within a few seconds, and compiling fetches everyone's latest text first.
+                , where every file is an ordinary file (.tex files stay plain text). Changes go both ways within a few
+                seconds; files added here or in the Drive folder appear on the other side. Compiling fetches everyone's
+                latest text first.
               </p>
               {shared && <ShareHelp url={url} />}
-              {sync?.cantSeeFiles && (
-                <div className="warn-box">
-                  SynTeX can see this project's Drive folder but not the files in it: Google only lets SynTeX open files
-                  you choose, and choosing a folder doesn't include what's inside.{' '}
-                  <button className="link" disabled={act.busy || !g.pickerReady} onClick={grantAccess}>
-                    Choose the files in Google Drive
-                  </button>
-                </div>
-              )}
-              {!sync?.cantSeeFiles && !!sync?.needsAccess?.length && (
-                <div className="warn-box">
-                  SynTeX can't open {sync.needsAccess.length === 1 ? 'one file' : `${sync.needsAccess.length} files`} of this
-                  project yet: {sync.needsAccess.slice(0, 6).join(', ')}
-                  {sync.needsAccess.length > 6 ? '…' : ''}. Google only lets SynTeX open files you choose.{' '}
-                  <button className="link" disabled={act.busy || !g.pickerReady} onClick={grantAccess}>
-                    Choose them in Google Drive
-                  </button>
-                </div>
-              )}
               <div className="key-row">
                 <button onClick={() => window.open(url, '_blank', 'noopener')}>Open in Drive</button>
                 <span className="grow" />
@@ -274,8 +233,8 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
           ) : (
             <>
               <p className="hint">
-                Creates a <b>SynTeX – {project}</b> folder in your Drive and copies the project there: text files (.tex, .bib…)
-                become Google Docs, figures stay ordinary files. From then on SynTeX saves as you type and keeps both sides in
+                Creates a <b>SynTeX – {project}</b> folder in your Drive and copies the project there, every file as it is.
+                From then on SynTeX saves as you type and keeps both sides in
                 sync while the project is open. Only you can see the folder until you share it in Drive; each co-author
                 uses SynTeX on their own computer and compiles there.
               </p>
@@ -289,10 +248,34 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
 
       {g?.connected && g.driveAccess && (
         <section>
-          <h4 className="settings-h">Open a shared project</h4>
+          <h4 className="settings-h">Open from Google Drive</h4>
           <p className="hint">
-            When someone shared a SynTeX project's Drive folder with you, choose it here; SynTeX downloads it and keeps it in sync.
+            Any Drive folder can be a project: its files appear in the file list, and SynTeX keeps them in sync while you edit
+            and compile on this computer. Below: SynTeX projects someone shared with you.
           </p>
+          {remote === null && <p className="muted">Looking in Google Drive…</p>}
+          {remote?.filter((r) => r.sharedBy && !r.local).map((r) => (
+            <div key={r.folderId} className="key-row">
+              <span className="grow">
+                {r.name} <span className="muted">· shared by {r.sharedBy}</span>
+              </span>
+              <button disabled={act.busy} onClick={() => join(r.folderId, r.name)}>
+                {downloading === r.name ? 'Downloading…' : 'Download and open'}
+              </button>
+            </div>
+          ))}
+          {remote && !remote.some((r) => r.sharedBy && !r.local) && <p className="muted">None that isn't on this computer already.</p>}
+          <div className="key-row">
+            <button className={browsing ? '' : 'primary'} onClick={() => setBrowsing((b) => !b)}>
+              {browsing ? 'Hide Google Drive' : 'Choose a folder in Google Drive…'}
+            </button>
+            <span className="muted">or</span>
+            <input className="grow" value={joinLink} placeholder="paste a folder's Drive link" onChange={(e) => setJoinLink(e.target.value)} />
+            <button disabled={act.busy || !joinLink.trim()} onClick={() => join(joinLink.trim())}>
+              {downloading === joinLink.trim() ? 'Downloading…' : 'Open'}
+            </button>
+          </div>
+          {browsing && <DriveBrowser busy={act.busy} downloading={downloading} onOpen={openFolder} />}
           {desktop && (
             <div className="key-row">
               <span className="grow muted">{target ? `Into: ${target}` : 'Into a new folder in the projects folder'}</span>
@@ -300,33 +283,9 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
               {target && <button onClick={() => setTarget(null)}>Use the projects folder</button>}
             </div>
           )}
-          <div className="key-row">
-            <button className="primary" disabled={act.busy || !g.pickerReady} onClick={pickAndJoin} title={g.pickerReady ? '' : 'SYNTEX_GOOGLE_API_KEY is not set'}>
-              Choose from Google Drive…
-            </button>
-            <span className="muted">or</span>
-            <input className="grow" value={joinLink} placeholder="Paste the folder's Drive link" onChange={(e) => setJoinLink(e.target.value)} />
-            <button disabled={act.busy || !joinLink.trim()} onClick={() => join(joinLink.trim())}>
-              Open
-            </button>
-          </div>
-          {!g.fullDrive && (
-            <p className="hint">
-              A pasted link only works for folders SynTeX already has access to; for a folder someone else shared, use
-              "Choose from Google Drive".
-            </p>
-          )}
         </section>
       )}
 
-      {picking && (
-        <div className="picking">
-          <span className="grow muted">
-            {picking}
-          </span>
-          <button onClick={() => pickAbort.current?.abort()}>Cancel</button>
-        </div>
-      )}
       {act.error && <p className="form-error">{act.error}</p>}
       {g?.configured && !editClient && g.clientSource !== 'env' && (
         <p className="hint client-link">
@@ -341,36 +300,117 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
 }
 
 /**
+ * Browsing Google Drive's folders (My Drive, Shared with me, and inside them) to open one as a
+ * project. SynTeX lists them itself; with access to the whole Drive no Google chooser is needed.
+ */
+function DriveBrowser({
+  busy,
+  downloading,
+  onOpen,
+}: {
+  busy: boolean;
+  downloading: string | null;
+  onOpen: (f: { id: string; name: string; local?: string | null }) => void;
+}) {
+  const [trail, setTrail] = useState<{ id: string; name: string }[]>([{ id: 'root', name: 'My Drive' }]);
+  const [folders, setFolders] = useState<DriveFolder[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const here = trail[trail.length - 1];
+  const inFolder = trail.length > 1;
+
+  useEffect(() => {
+    let live = true;
+    setFolders(null);
+    setError(null);
+    api
+      .driveFolders(here.id)
+      .then((f) => live && setFolders(f))
+      .catch((e) => live && setError((e as Error).message));
+    return () => {
+      live = false;
+    };
+  }, [here.id]);
+
+  const top = (id: string, name: string) => (
+    <button className={`tab${trail[0].id === id ? ' on' : ''}`} onClick={() => setTrail([{ id, name }])}>
+      {name}
+    </button>
+  );
+
+  return (
+    <div className="drive-browser">
+      <div className="drive-tabs">
+        {top('root', 'My Drive')}
+        {top('shared', 'Shared with me')}
+      </div>
+      <div className="drive-crumbs">
+        {trail.map((t, i) => (
+          <span key={t.id}>
+            {i > 0 && <span className="muted"> › </span>}
+            {i < trail.length - 1 ? (
+              <button className="link" onClick={() => setTrail(trail.slice(0, i + 1))}>
+                {t.name}
+              </button>
+            ) : (
+              <b>{t.name}</b>
+            )}
+          </span>
+        ))}
+        {inFolder && (
+          <button className="primary" disabled={busy} onClick={() => onOpen(here)}>
+            {downloading === here.name ? 'Downloading…' : 'Open this folder'}
+          </button>
+        )}
+      </div>
+      <div className="drive-list">
+        {error && <p className="form-error">{error}</p>}
+        {!error && folders === null && <p className="muted">Loading…</p>}
+        {folders?.length === 0 && <p className="muted">{inFolder ? 'No subfolders here.' : 'No folders here.'}</p>}
+        {folders?.map((f) => (
+          <div key={f.id} className="drive-row">
+            <button className="drive-folder" onClick={() => setTrail([...trail, { id: f.id, name: f.name }])} title="Show the folders inside">
+              📁 {f.name}
+            </button>
+            {f.project && <span className="badge">SynTeX</span>}
+            {f.sharedBy && <span className="muted">{f.sharedBy}</span>}
+            <button disabled={busy} onClick={() => onOpen(f)} title={f.local ? `Already here as “${f.local}”` : 'Download it and keep it in sync'}>
+              {downloading === f.name ? 'Downloading…' : f.local ? 'Open' : 'Open as project'}
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
  * "Keep all my projects in Google Drive", and the projects in Drive that aren't on this computer
  * (downloading them is how another computer gets them).
  */
 function AllProjects({
+  remote,
+  refreshRemote,
   download,
   onOpen,
   onChanged,
 }: {
-  /** Downloads a Drive project (asking for its files if Google needs that); returns its name */
+  /** This account's own SynTeX projects in Drive; null while loading */
+  remote: DriveProject[] | null;
+  refreshRemote: () => Promise<void>;
+  /** Downloads a Drive project; returns its name */
   download: (folderId: string) => Promise<string>;
   onOpen: (name: string) => void;
   onChanged: () => void;
 }) {
   const [b, setB] = useState<BackupStatus | null>(null);
-  const [remote, setRemote] = useState<DriveProject[] | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
   const act = useAsyncAction();
   const wasRunning = useRef(false);
   const changed = useRef(onChanged);
   changed.current = onChanged;
 
-  const refreshRemote = () =>
-    api
-      .driveProjects()
-      .then(setRemote)
-      .catch(() => setRemote([]));
-
   useEffect(() => {
     api.backupStatus().then(setB).catch((e) => act.setError((e as Error).message));
-    void refreshRemote();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -523,39 +563,33 @@ function ShareHelp({ url }: { url: string }) {
         <a href={url} target="_blank" rel="noreferrer">
           open the folder
         </a>
-        . SynTeX doesn't invite anyone itself.
-      </p>
-      <p>
-        Tell co-authors who edit a Doc in the browser to turn off Docs' automatic substitutions first (<i>Tools → Preferences</i>:
-        smart quotes, automatic dashes and other substitutions); they turn <code>"</code>, <code>--</code> and <code>...</code>{' '}
-        into characters LaTeX doesn't expect. SynTeX warns when such characters arrive, but doesn't change them.
+        . SynTeX doesn't invite anyone itself. In their SynTeX the project then appears under <b>☁ Drive → Shared with
+        you</b>; they can also paste the folder's link there.
       </p>
     </div>
   );
 }
 
 /**
- * The Google Cloud project's OAuth client (Desktop app) and the Picker API key, entered once.
+ * The Google Cloud project's OAuth client (Desktop app), entered once.
  * Stored on this computer in SynTeX's settings folder, readable only by you.
  */
 function ClientSettings({ status, onSaved, onCancel }: { status: GoogleStatus; onSaved: () => void; onCancel?: () => void }) {
   const [clientId, setClientId] = useState(status.clientSource === 'file' ? (status.clientId ?? '') : '');
   const [clientSecret, setClientSecret] = useState('');
-  const [apiKey, setApiKey] = useState('');
   const act = useAsyncAction();
   const editing = status.clientSource === 'file';
   const save = () =>
     act.run(async () => {
-      await api.googleSaveClient({ clientId, clientSecret, apiKey });
+      await api.googleSaveClient({ clientId, clientSecret });
       onSaved();
     });
   return (
     <section>
       <h4 className="settings-h">Google client settings</h4>
       <p className="hint">
-        From your Google Cloud project (the README lists the steps): the OAuth client of type <b>Desktop app</b>, and an API
-        key for the Google Picker. They're saved on this computer, readable only by you; every computer and co-author uses
-        the same values.
+        From your Google Cloud project (the README lists the steps): the OAuth client of type <b>Desktop app</b>. It's saved
+        on this computer, readable only by you; every computer and co-author uses the same values.
       </p>
       <label className="field">
         <span>Client ID</span>
@@ -568,17 +602,6 @@ function ClientSettings({ status, onSaved, onCancel }: { status: GoogleStatus; o
           value={clientSecret}
           placeholder={editing ? 'Leave empty to keep the saved one' : 'GOCSPX-…'}
           onChange={(e) => setClientSecret(e.target.value)}
-        />
-      </label>
-      <label className="field">
-        <span>
-          API key <span className="muted">— for choosing a shared folder with the Google Picker</span>
-        </span>
-        <input
-          type="password"
-          value={apiKey}
-          placeholder={editing ? 'Leave empty to keep the saved one' : 'AIza…'}
-          onChange={(e) => setApiKey(e.target.value)}
         />
       </label>
       {editing && <p className="hint">Changing the client ID disconnects the Google account; connect again afterwards.</p>}

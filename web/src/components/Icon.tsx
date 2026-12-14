@@ -100,6 +100,13 @@ const PATHS: Record<string, ReactNode> = {
   star: <path d="M12 4l2.4 5 5.4.6-4 3.7 1.1 5.3L12 16l-4.9 2.6 1.1-5.3-4-3.7 5.4-.6z" />,
   chevron: <path d="M7 9.5l5 5 5-5" />,
   chevronRight: <path d="M9.5 7l5 5-5 5" />,
+  laptop: (
+    <>
+      <rect x="5" y="5.5" width="14" height="10" rx="1.5" />
+      <path d="M3 18.5h18" />
+    </>
+  ),
+  x: <path d="M7 7l10 10M17 7L7 17" />,
   folder: <path d="M3.5 6.5A1.5 1.5 0 0 1 5 5h4.2l2 2.2H19a1.5 1.5 0 0 1 1.5 1.5v9.3A1.5 1.5 0 0 1 19 19.5H5A1.5 1.5 0 0 1 3.5 18z" />,
   file: (
     <>

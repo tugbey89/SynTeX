@@ -25,7 +25,7 @@ import {
 } from './paths.ts';
 import { keepOriginal, listVersions, moveHistory, readVersion, recordVersion } from './history.ts';
 import { linkFolder, unlinkProject } from './links.ts';
-import { duplicateProject, listProjectSummaries, markOpened, renameProject, trashProject } from './projects.ts';
+import { duplicateProject, hideFromMenu, listProjectSummaries, markOpened, renameProject, trashProject } from './projects.ts';
 import { forwardSearch, inverseSearch, loadSynctex } from './synctex.ts';
 import { isSameOrigin, registerTerminal } from './terminal.ts';
 import { applyUpdate, checkForUpdates } from './update.ts';
@@ -181,6 +181,13 @@ app.get<{ Querystring: { doi?: string; title?: string } }>('/api/reference', asy
 // --- Projeler ------------------------------------------------------------
 
 app.get('/api/projects', () => listProjectSummaries());
+
+/** Takes projects off the top bar's project menu (they stay on the Projects screen). */
+app.post<{ Body: { names?: unknown } }>('/api/project-menu/hide', async (req) => {
+  const names = Array.isArray(req.body?.names) ? req.body.names.filter((n): n is string => typeof n === 'string') : [];
+  await hideFromMenu(names);
+  return { ok: true };
+});
 
 app.post<P>('/api/projects/:project/opened', async (req) => {
   await markOpened(req.params.project);

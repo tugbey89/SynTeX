@@ -84,8 +84,8 @@ test('a project that isn\'t open is synced in the background, without showing it
   const before = fake.requests.length;
   put(project('alpha'), 'main.tex', '\\documentclass{article}\n\\begin{document}\nAlfa, değişti.\n\\end{document}\n');
   await backup.runBackup(false);
-  const doc = [...fake.files.values()].find((f) => f.name === 'main.tex' && f.text?.includes('Alfa'));
-  assert.match(doc!.text!, /Alfa, değişti\./);
+  const file = [...fake.files.values()].find((f) => f.name === 'main.tex' && f.data?.toString().includes('Alfa'));
+  assert.match(file!.data!.toString(), /Alfa, değişti\./);
   const folderId = sync.readState(project('alpha'))!.folderId;
   const presenceWrites = fake.requests.slice(before).filter((r) => r === `PATCH /drive/v3/files/${folderId}`);
   assert.deepEqual(presenceWrites, [], 'no presence written for a background sync');
@@ -121,7 +121,46 @@ test('flushAllEngines sends pending changes of running projects', async () => {
   put(project('gamma'), 'main.tex', 'Gama, son hâli.\n');
   await sync.flushAllEngines(5000);
   e.stop();
-  const doc = [...fake.files.values()].find((f) => f.name === 'main.tex' && f.text?.startsWith('Gama'));
-  assert.equal(doc!.text, 'Gama, son hâli.\n');
+  const file = [...fake.files.values()].find((f) => f.name === 'main.tex' && f.data?.toString().startsWith('Gama'));
+  assert.equal(file!.data!.toString(), 'Gama, son hâli.\n');
   assert.ok(existsSync(join(project('gamma'), '.syntex', 'gdrive.json')));
+});
+
+test('projects others shared are listed with who shared them, and don\'t block a backup of the same name', async () => {
+  // Another account's "delta", shared with this one
+  const drive = await import('./drive.ts');
+  const folder = await drive.createFolder('SynTeX – delta');
+  await drive.uploadFile('.syntex-project.json', folder.id, Buffer.from('{"format":2}'));
+  fake.files.get(folder.id)!.sharedBy = 'Mehmet';
+  const list = await backup.driveProjects();
+  assert.deepEqual(
+    list.filter((p) => p.name === 'delta' || p.name === 'gamma').map((p) => [p.name, p.sharedBy ?? null]),
+    [
+      ['delta', 'Mehmet'],
+      ['gamma', null],
+    ],
+  );
+  put(project('delta'), 'main.tex', 'Delta.\n');
+  await backup.runBackup(true);
+  assert.ok(sync.readState(project('delta')), 'this computer\'s own "delta" is backed up');
+});
+
+test('Drive folders can be browsed: My Drive, shared with me, and inside a folder', async () => {
+  const drive = await import('./drive.ts');
+  const thesis = await drive.createFolder('Tez');
+  await drive.createFolder('Bölümler', thesis.id);
+  await drive.uploadFile('notes.txt', thesis.id, Buffer.from('not a folder'));
+  const mine = await backup.browseFolders('root');
+  const names = mine.map((f) => f.name);
+  assert.ok(names.includes('Tez') && names.includes('SynTeX – alpha'));
+  assert.deepEqual([...names].sort((a, b) => a.localeCompare(b)), names, 'sorted by name');
+  assert.ok(!names.includes('notes.txt'), 'folders only');
+  const alpha = mine.find((f) => f.name === 'SynTeX – alpha')!;
+  assert.deepEqual([alpha.project, alpha.local, alpha.sharedBy], [true, 'alpha', undefined]);
+  assert.deepEqual([mine.find((f) => f.name === 'Tez')!.project, mine.find((f) => f.name === 'Tez')!.local], [false, null]);
+
+  const shared = await backup.browseFolders('shared');
+  assert.deepEqual(shared.map((f) => [f.name, f.sharedBy, f.project]), [['SynTeX – delta', 'Mehmet', true]]);
+  assert.deepEqual((await backup.browseFolders(thesis.id)).map((f) => f.name), ['Bölümler']);
+  await assert.rejects(backup.browseFolders("x' or name != '"), /Not a Google Drive folder/);
 });

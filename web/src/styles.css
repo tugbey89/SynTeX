@@ -503,11 +503,20 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 /* "· API key" on the AI fix buttons: they use the provider's API key, unlike Claude Code */
 .ai-fix .via, .row-ai-fix .via { opacity: 0.75; font-size: 0.9em; }
 .drive-dialog .client-link { margin-top: 14px; }
+.drive-browser { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.drive-tabs { display: flex; gap: 2px; padding: 6px 6px 0; background: var(--bg); border-bottom: 1px solid var(--border); }
+.drive-tabs .tab { border: none; background: none; padding: 6px 10px; border-radius: 6px 6px 0 0; color: var(--muted); font-weight: 500; }
+.drive-tabs .tab.on { background: var(--panel); color: var(--text); box-shadow: 0 -2px 0 var(--accent) inset; }
+.drive-crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 8px 10px; min-height: 40px; }
+.drive-crumbs > .primary { margin-left: auto; }
+.drive-list { max-height: 260px; overflow-y: auto; border-top: 1px solid var(--border); }
+.drive-list > p { margin: 10px; }
+.drive-row { display: flex; align-items: center; gap: 8px; padding: 4px 10px; }
+.drive-row:hover { background: var(--hover, var(--bg)); }
+.drive-row .drive-folder { flex: 1; min-width: 0; text-align: left; border: none; background: none; padding: 4px 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.drive-row .drive-folder:hover { color: var(--accent); }
+.drive-row .badge { font-size: 11px; font-weight: 500; border-radius: 4px; padding: 0 6px; color: var(--accent); border: 1px solid var(--accent-line); background: var(--accent-soft); }
 /* Choosing from Drive in the system browser (desktop app) */
-.drive-dialog .picking { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-.pick-page { max-width: 480px; margin: 0 auto; padding: 18vh 20px 0; text-align: center; display: grid; gap: 12px; justify-items: center; }
-.pick-page h2 { margin: 0; font-size: 18px; }
-.pick-page p { margin: 0; }
 /* Check for updates */
 .dialog-footer .grow { flex: 1; }
 .update-dialog p { margin: 0 0 10px; }
@@ -596,22 +605,57 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .wm-tex { fill: var(--brand-tex); }
 .tb-divider { width: 1px; height: 24px; background: var(--border); margin: 0 2px; }
 
-/* Project switcher: a select dressed as a pill */
+/* Project switcher: a pill that opens the project menu */
 .project-pick { position: relative; display: flex; align-items: center; }
-.project-pick select {
-  appearance: none;
+.project-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   height: var(--control-h);
-  max-width: 220px;
-  padding: 0 30px 0 12px;
+  max-width: 240px;
+  padding: 0 10px 0 10px;
   font-weight: 600;
+  color: var(--text);
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 999px;
   cursor: pointer;
-  text-overflow: ellipsis;
 }
-.project-pick select:hover { border-color: var(--border-strong); }
-.project-chevron { position: absolute; right: 10px; pointer-events: none; color: var(--muted); }
+.project-pill:hover, .project-pill[aria-expanded='true'] { border-color: var(--border-strong); }
+.project-pill-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-chevron { flex: none; color: var(--muted); }
+.where { display: inline-flex; flex: none; }
+.where.local { color: var(--muted); }
+.where.drive { color: var(--accent); }
+.project-menu {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  width: 320px;
+  max-height: 60vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+  z-index: 100;
+}
+.project-menu-row { display: flex; align-items: center; border-radius: 8px; }
+.project-menu-row:hover { background: var(--hover); }
+.project-menu-row.current { background: var(--accent-soft); }
+.project-menu-item { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-start; gap: 8px; padding: 7px 8px; border: none; background: none; color: var(--text); text-align: left; cursor: pointer; }
+.project-menu-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-menu-item .note { font-size: 12px; white-space: nowrap; }
+.project-menu-item .icon-svg:last-child { margin-left: auto; color: var(--accent); }
+.project-menu-x { flex: none; display: grid; place-items: center; width: 26px; height: 26px; margin-right: 4px; border: none; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; opacity: 0; }
+.project-menu-row:hover .project-menu-x, .project-menu-x:focus-visible { opacity: 1; }
+.project-menu-x:hover { color: var(--fail); background: var(--bg); }
+.project-menu-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 4px; padding: 8px 8px 2px; border-top: 1px solid var(--border); font-size: 12px; }
+.project-menu-foot .grow { flex: 1; }
+.project-menu-foot .legend { flex-basis: 100%; }
+.project-menu-foot .legend { display: inline-flex; align-items: center; gap: 3px; }
 
 /* Quiet toolbar buttons: icon (+ label), no frame until hovered */
 .tb-btn {
@@ -694,8 +738,7 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .ai-group.off .ai-btn:hover { filter: none; background: var(--accent-soft); }
 
 .drive-status.synced { color: var(--ok); }
-.drive-status.offline, .drive-status.disconnected, .drive-status.needs-access { color: var(--warn); }
-.drive-status.needs-access { background: var(--warn-bg); }
+.drive-status.offline, .drive-status.disconnected { color: var(--warn); }
 .drive-status.error { color: var(--fail); }
 .drive-status.off { color: var(--muted); }
 .update-status { color: var(--muted); }
@@ -712,7 +755,7 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 }
 @media (max-width: 900px) {
   .ai-btn .label, .compile-btn .label { display: none; }
-  .project-pick select { max-width: 140px; }
+  .project-pill { max-width: 160px; }
 }
 
 /* Colours menu */

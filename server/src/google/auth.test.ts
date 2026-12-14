@@ -17,8 +17,6 @@ test('Google sign-in: PKCE and state, token kept private, refreshed, revoked on 
   process.env.SYNTEX_GOOGLE_TEST_BASE = fake.url;
   try {
     const auth = await import('./auth.ts');
-    const { googleConfig } = await import('./config.ts');
-    assert.equal(googleConfig()!.appId, '987654', 'project number taken from the client id');
     assert.equal(await auth.account(), null);
     await assert.rejects(auth.accessToken(), /Not connected/);
 
@@ -27,8 +25,8 @@ test('Google sign-in: PKCE and state, token kept private, refreshed, revoked on 
     assert.equal(q.get('redirect_uri'), 'http://127.0.0.1:41731/api/google/callback');
     assert.equal(q.get('code_challenge_method'), 'S256');
     assert.equal(q.get('access_type'), 'offline');
-    assert.match(q.get('scope')!, /drive\.file/);
-    assert.ok(!q.get('scope')!.includes('auth/drive '), 'only drive.file by default');
+    assert.ok(q.get('scope')!.split(' ').includes('https://www.googleapis.com/auth/drive'), 'the whole Drive, to see co-authors\' files');
+    assert.ok(!q.get('scope')!.includes('drive.file'));
     const state = q.get('state')!;
 
     await assert.rejects(auth.finishSignIn('good-code', 'forged-state'), /expired/);

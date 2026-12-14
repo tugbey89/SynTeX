@@ -10,6 +10,8 @@ export interface ProjectInfo {
   modified?: number;
   /** Synced with Google Drive */
   drive?: boolean;
+  /** Shown in the top bar's project menu (opening the project puts it back) */
+  inMenu?: boolean;
 }
 
 export interface FileEntry {
@@ -43,10 +45,6 @@ export interface GoogleStatus {
   /** env: SYNTEX_GOOGLE_* variables (can't be changed in the app); file: saved in the app; builtin: in the desktop build */
   clientSource: 'env' | 'file' | 'builtin' | null;
   clientId: string | null;
-  /** An API key for the Google Picker is set */
-  pickerReady: boolean;
-  /** SynTeX asks for the whole Drive rather than only its own files */
-  fullDrive: boolean;
   connected: boolean;
   /** Google granted access to Drive files (it can be unticked on Google's consent page) */
   driveAccess: boolean;
@@ -84,7 +82,21 @@ export interface DriveProject {
   folderId: string;
   name: string;
   modifiedTime?: string;
+  /** Who shared it, for a project in someone else's Drive */
+  sharedBy?: string;
   /** The project's name on this computer, if it's here */
+  local: string | null;
+}
+
+/** A Google Drive folder to open as a project (server/src/google/backup.ts) */
+export interface DriveFolder {
+  id: string;
+  name: string;
+  /** Who shared it, for someone else's folder */
+  sharedBy?: string;
+  /** A SynTeX project folder */
+  project: boolean;
+  /** The project here that's linked to it */
   local: string | null;
 }
 
@@ -97,11 +109,6 @@ export interface SyncStatus {
   error?: string | null;
   notices?: SyncNotice[];
   presence?: Peer[];
-  needsAccess?: string[];
-  /** This account can't see the project's files at all yet (picking a folder doesn't include its files) */
-  cantSeeFiles?: boolean;
-  /** The Drive folder to choose the missing files in */
-  needsAccessIn?: string | null;
   me?: string;
 }
 
@@ -345,6 +352,8 @@ export const api = {
   projects: () => req<ProjectInfo[]>('/api/projects'),
   linkFolder: (path: string) => req<{ name: string }>('/api/projects/link', json('POST', { path })),
   unlinkProject: (project: string) => req<{ ok: true }>(`${p(project)}/link`, { method: 'DELETE' }),
+  /** Takes projects off the top bar's project menu; nothing is deleted */
+  hideFromMenu: (names: string[]) => req<{ ok: true }>('/api/project-menu/hide', json('POST', { names })),
   markOpened: (project: string) => req<{ ok: true }>(`${p(project)}/opened`, { method: 'POST' }),
   renameProject: (project: string, name: string) => req<{ name: string }>(`${p(project)}/name`, json('PUT', { name })),
   duplicateProject: (project: string, name: string) => req<{ name: string }>(`${p(project)}/duplicate`, json('POST', { name })),
@@ -412,19 +421,10 @@ export const api = {
   saveVersion: (project: string, path: string, content: string, kind: 'manual' | 'restore' | 'conflict') =>
     req<{ id: string | null }>(`${p(project)}/history?path=${encodeURIComponent(path)}`, json('POST', { content, kind })),
   googleStatus: () => req<GoogleStatus>('/api/google/status'),
-  googleSaveClient: (client: { clientId: string; clientSecret: string; apiKey: string }) =>
+  googleSaveClient: (client: { clientId: string; clientSecret: string }) =>
     req<{ ok: true }>('/api/google/client', json('PUT', client)),
   googleConnect: () => req<{ url: string }>('/api/google/connect', json('POST', {})),
   googleDisconnect: () => req<{ ok: true }>('/api/google/disconnect', json('POST', {})),
-  googlePicker: () => req<{ token: string; apiKey: string; appId: string }>('/api/google/picker'),
-  googlePickStart: (kind: 'folder' | 'files', parent?: string) =>
-    req<{ id: string; url: string }>('/api/google/pick', json('POST', { kind, parent })),
-  googlePickRequest: (id: string) => req<{ kind: 'folder' | 'files'; parent?: string }>(`/api/google/pick/${encodeURIComponent(id)}`),
-  googlePickFinish: (id: string, docs: { id: string; name: string; mimeType: string }[]) =>
-    req<{ ok: true }>(`/api/google/pick/${encodeURIComponent(id)}`, json('POST', { docs })),
-  googlePickResult: (id: string) =>
-    req<{ docs: { id: string; name: string; mimeType: string }[] | null }>(`/api/google/pick/${encodeURIComponent(id)}/result`).then((r) => r.docs),
-  googlePickCancel: (id: string) => req<{ ok: true }>(`/api/google/pick/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   syncStatus: (project: string) => req<SyncStatus>(`${p(project)}/sync`),
   syncNow: (project: string) => req<SyncStatus>(`${p(project)}/sync`, json('POST', {})),
   setPresence: (project: string, file: string | null, line: number | null) =>
@@ -436,6 +436,8 @@ export const api = {
   runBackup: () => req<BackupStatus>('/api/gdrive/backup/run', json('POST', {})),
   skipBackup: (project: string) => req<BackupStatus>(`${p(project)}/gdrive/skip`, json('POST', {})),
   driveProjects: () => req<{ projects: DriveProject[] }>('/api/gdrive/projects').then((r) => r.projects),
+  /** Folders in My Drive ("root"), shared with me ("shared") or inside a folder */
+  driveFolders: (where: string) => req<{ folders: DriveFolder[] }>(`/api/gdrive/folders?in=${encodeURIComponent(where)}`).then((r) => r.folders),
   joinFromDrive: (folder: string, target?: string) => req<{ name: string }>('/api/gdrive/join', json('POST', { folder, target })),
   /** Copies the compiled PDF into the project folder; returns its name there */
   savePdf: (project: string, main: string) => req<{ path: string; full: string }>(`${p(project)}/pdf/save`, json('POST', { main })),

@@ -9,6 +9,8 @@ import { HttpError, LINKS_FILE, PROJECTS_DIR, isPortableProjectName, projectDir,
 
 /** When each project was last opened (name → ms), kept next to the list of outside folders. */
 export const RECENT_FILE = process.env.SYNTEX_RECENT ?? join(dirname(LINKS_FILE), 'recent-projects.json');
+/** Projects taken off the top bar's project menu (they stay on the Projects screen). */
+export const MENU_FILE = process.env.SYNTEX_PROJECT_MENU ?? join(dirname(LINKS_FILE), 'project-menu.json');
 
 export interface ProjectSummary extends ProjectInfo {
   /** Last opened in SynTeX (ms) */
@@ -17,6 +19,8 @@ export interface ProjectSummary extends ProjectInfo {
   modified?: number;
   /** Synced with Google Drive */
   drive?: boolean;
+  /** Shown in the top bar's project menu (until taken off it; opening the project puts it back) */
+  inMenu: boolean;
 }
 
 function readRecent(): Record<string, number> {
@@ -31,6 +35,33 @@ function readRecent(): Record<string, number> {
 async function writeRecent(recent: Record<string, number>) {
   await mkdir(dirname(RECENT_FILE), { recursive: true });
   await writeFile(RECENT_FILE, JSON.stringify(recent, null, 2) + '\n', { mode: 0o600 });
+}
+
+function readHidden(): string[] {
+  try {
+    const h = (JSON.parse(readFileSync(MENU_FILE, 'utf8')) as { hidden?: unknown }).hidden;
+    return Array.isArray(h) ? h.filter((n): n is string => typeof n === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeHidden(hidden: string[]) {
+  await mkdir(dirname(MENU_FILE), { recursive: true });
+  await writeFile(MENU_FILE, JSON.stringify({ hidden: [...new Set(hidden)].sort() }, null, 2) + '\n', { mode: 0o600 });
+}
+
+/** Takes projects off the top bar's project menu; nothing is deleted or moved. */
+export async function hideFromMenu(names: string[]) {
+  const known = new Set((await listProjects()).map((p) => p.name));
+  await writeHidden([...readHidden().filter((n) => known.has(n)), ...names.filter((n) => known.has(n))]);
+}
+
+/** Renames (to) or forgets (to = null) a project in the menu list. */
+async function moveHidden(from: string, to: string | null) {
+  const hidden = readHidden();
+  if (!hidden.includes(from)) return;
+  await writeHidden([...hidden.filter((n) => n !== from), ...(to ? [to] : [])]);
 }
 
 async function writeLinks(projects: Record<string, string>) {
@@ -55,10 +86,12 @@ async function lastModified(dir: string): Promise<number | undefined> {
 
 export async function listProjectSummaries(): Promise<ProjectSummary[]> {
   const recent = readRecent();
+  const hidden = new Set(readHidden());
   return Promise.all(
     (await listProjects()).map(async (p) => ({
       ...p,
       opened: recent[p.name],
+      inMenu: !hidden.has(p.name),
       ...(p.missing
         ? {}
         : { modified: await lastModified(p.path), drive: existsSync(join(p.path, '.syntex', 'gdrive.json')) }),
@@ -71,6 +104,7 @@ export async function markOpened(name: string) {
   const recent = readRecent();
   recent[name] = Date.now();
   await writeRecent(recent);
+  await moveHidden(name, null);
 }
 
 function checkNewName(name: string) {
@@ -117,6 +151,7 @@ export async function renameProject(from: string, to: string): Promise<void> {
     delete recent[from];
     await writeRecent(recent);
   }
+  await moveHidden(from, to);
 }
 
 /** Build output, trash, history and the Drive link aren't copied: the copy starts fresh and unshared. */
@@ -168,5 +203,6 @@ export async function trashProject(name: string): Promise<{ trashedTo?: string }
     delete recent[name];
     await writeRecent(recent);
   }
+  await moveHidden(name, null);
   return result;
 }

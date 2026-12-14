@@ -24,7 +24,7 @@ put(join(root, 'projects', 'alpha', 'figures', 'a.png'), 'png');
 put(join(root, 'outside', 'Thesis', 'thesis.tex'), 'T');
 
 const { linkFolder } = await import('./links.ts');
-const { RECENT_FILE, duplicateProject, listProjectSummaries, markOpened, renameProject, trashProject } = await import('./projects.ts');
+const { MENU_FILE, RECENT_FILE, duplicateProject, hideFromMenu, listProjectSummaries, markOpened, renameProject, trashProject } = await import('./projects.ts');
 
 test('the Projects screen: summaries, opening order, rename, duplicate, remove', async () => {
   assert.ok(RECENT_FILE.startsWith(root));
@@ -69,4 +69,24 @@ test('the Projects screen: summaries, opening order, rename, duplicate, remove',
   await trashProject('My thesis');
   assert.ok(existsSync(join(root, 'outside', 'Thesis', 'thesis.tex')));
   assert.deepEqual((await listProjectSummaries()).map((p) => p.name), ['alpha']);
+});
+
+test('the project menu can be cleared without touching the projects; opening one puts it back', async () => {
+  assert.ok(MENU_FILE.startsWith(root));
+  put(join(root, 'projects', 'gamma', 'main.tex'), 'G');
+  put(join(root, 'projects', 'delta', 'main.tex'), 'D');
+  const inMenu = async () => (await listProjectSummaries()).filter((p) => p.inMenu).map((p) => p.name).sort();
+  assert.deepEqual(await inMenu(), ['alpha', 'delta', 'gamma']);
+  await hideFromMenu(['gamma', 'delta', 'no such project']);
+  assert.deepEqual(await inMenu(), ['alpha']);
+  assert.ok(existsSync(join(root, 'projects', 'gamma', 'main.tex')), 'nothing deleted');
+  assert.deepEqual(JSON.parse(readFileSync(MENU_FILE, 'utf8')).hidden, ['delta', 'gamma']);
+
+  await markOpened('gamma');
+  assert.deepEqual(await inMenu(), ['alpha', 'gamma']);
+  // A renamed project stays off the menu; a removed one is forgotten.
+  await renameProject('delta', 'epsilon');
+  assert.deepEqual(await inMenu(), ['alpha', 'gamma']);
+  await trashProject('epsilon');
+  assert.deepEqual(JSON.parse(readFileSync(MENU_FILE, 'utf8')).hidden, []);
 });
