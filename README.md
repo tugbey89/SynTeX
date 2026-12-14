@@ -397,9 +397,8 @@ the notes (by default the commit subjects since the last `v*` tag). Push the com
 building (see above).
 
 **CI:** `.github/workflows/ci.yml` runs type checks, tests and an end-to-end smoke test (`server/scripts/smoke.ts`:
-compile, SyncTeX, paths) on Linux and Windows, and builds the Windows installer as a downloadable artifact. Started by
-hand (**Actions → CI → Run workflow**), it also runs them on macOS and builds the `.dmg`; that job isn't run on every
-push to keep runs short.
+compile, SyncTeX, paths) on Linux, Windows and macOS for every push and pull request, and builds the Windows installer
+and the macOS `.dmg` as downloadable artifacts. It can also be started by hand (**Actions → CI → Run workflow**).
 
 ### In the browser (development)
 
