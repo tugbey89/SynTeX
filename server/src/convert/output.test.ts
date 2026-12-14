@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 
 // Where a converted copy goes. Everything happens in a temporary folder; paths.ts reads the
-// environment on import, so the modules are imported after it's set.
-const tmp = mkdtempSync(join(tmpdir(), 'syntex-convert-'));
+// environment on import, so the modules are imported after it's set. The real path, as linked
+// folders are stored by it (macOS's temporary folder is behind a symlink, Windows's may be a short name).
+const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), 'syntex-convert-')));
 process.env.SYNTEX_PROJECTS = join(tmp, 'projects');
 process.env.SYNTEX_LINKS = join(tmp, 'links.json');
 

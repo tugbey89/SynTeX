@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -217,7 +217,8 @@ test('AI options: API model or agent per option', async () => {
   assert.deepEqual(validRoute({ via: 'agent', agent: 'gemini', effort: 'high' }), { via: 'agent', agent: 'gemini' }, 'Gemini CLI takes no effort');
 });
 
-test('AI options through an agent: answer streamed, runs in an empty folder, errors explained', async () => {
+// The stand-in agent and login shell are POSIX shell scripts; Windows runs agents through PowerShell.
+test('AI options through an agent: answer streamed, runs in an empty folder, errors explained', { skip: process.platform === 'win32' && 'POSIX shell stand-ins' }, async () => {
   process.env.SYNTEX_SETTINGS = join(mkdtempSync(join(tmpdir(), 'syntex-')), 'settings.json');
   const { writeFileSync, chmodSync } = await import('node:fs');
   const { z } = await import('zod');
@@ -241,7 +242,9 @@ test('AI options through an agent: answer streamed, runs in an empty folder, err
 
   let out = '';
   for await (const d of streamText('rewrite', { system: 'SYS', user: 'USER' }, 'polish')) out += d;
-  assert.match(out, new RegExp(`cwd=${tmpdir()}/syntex-ai-\\S+ model=haiku `), 'an empty temporary folder, the chosen model');
+  // $PWD is the real path (macOS's temporary folder is behind a symlink)
+  const tmpReal = realpathSync(tmpdir()).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.match(out, new RegExp(`cwd=${tmpReal}/syntex-ai-\\S+ model=haiku `), 'an empty temporary folder, the chosen model');
   assert.match(out, /don't create or change any files\.$/, 'the whole prompt as one argument');
 
   write(`echo 'Here it is:'; echo '\`\`\`json'; echo '{"explanation":"ok","n":2}'; echo '\`\`\`'`);
