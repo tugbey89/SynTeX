@@ -200,7 +200,7 @@ export function TerminalPanel({ project, folder, visible, agent, agents, agentSe
     e.preventDefault();
     const startY = e.clientY;
     const startH = panel.current!.getBoundingClientRect().height;
-    // Leave the editor at least 160 px
+    // Leave the editor (above it in the TeX column) at least 160 px
     const max = Math.max(MIN_HEIGHT, (panel.current!.parentElement?.getBoundingClientRect().height ?? 600) - 160 - 50);
     let h = startH;
     const move = (ev: MouseEvent) => {

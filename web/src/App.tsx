@@ -1767,6 +1767,21 @@ export function App() {
               onAgentSettings={changeAgentSettings}
               onAgent={sendToAgent}
             />
+            {/* Under the TeX side only: the PDF keeps the full height. */}
+              {project && terminal !== 'closed' && (
+                <TerminalPanel
+                  project={project}
+                  folder={current?.path}
+                  visible={terminal === 'open'}
+                  agent={agentRequest}
+                  agents={agents}
+                  agentSettings={agentSettings}
+                  onAgentSettings={changeAgentSettings}
+                  onStartAgent={startAgent}
+                  onHide={() => setTerminal('hidden')}
+                  onClose={() => setTerminal('closed')}
+                />
+              )}
           </section>
           <div className="divider" onMouseDown={startDrag} />
           <section className="pdf-pane">
@@ -1774,20 +1789,6 @@ export function App() {
           </section>
         </div>
       </div>
-      {project && terminal !== 'closed' && (
-        <TerminalPanel
-          project={project}
-          folder={current?.path}
-          visible={terminal === 'open'}
-          agent={agentRequest}
-          agents={agents}
-          agentSettings={agentSettings}
-          onAgentSettings={changeAgentSettings}
-          onStartAgent={startAgent}
-          onHide={() => setTerminal('hidden')}
-          onClose={() => setTerminal('closed')}
-        />
-      )}
       {dialog}
     </div>
   );

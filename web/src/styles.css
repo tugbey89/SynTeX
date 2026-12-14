@@ -471,7 +471,9 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .line-diff .mark { display: inline-block; width: 1.2em; user-select: none; }
 
 /* Built-in terminal, docked under the editor and PDF */
-.terminal-panel { position: relative; flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--border); background: var(--panel); min-height: 80px; }
+.terminal-panel { position: relative; flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--border); background: var(--panel); min-height: 80px;
+  /* Inside the TeX column: a height saved for a taller window still leaves the editor room. */
+  max-height: calc(100% - 200px); }
 .terminal-panel[hidden] { display: none; }
 .terminal-header { flex: none; display: flex; align-items: center; gap: 10px; padding: 4px 12px; font-size: 12px; border-bottom: 1px solid var(--border); }
 .terminal-title { font-weight: 600; }
