@@ -55,3 +55,38 @@ test('a project in the projects folder gets its copy there', async () => {
   assert.equal(r.project, 'Inside-draft');
   assert.ok(existsSync(join(tmp, 'projects', 'Inside-draft', 'main.tex')));
 });
+
+test('a new .tex file next to the main file, under the name given', async () => {
+  const dir = join(tmp, 'elsewhere', 'Named');
+  mkdirSync(join(dir, 'tex'), { recursive: true });
+  writeFileSync(join(dir, 'tex', 'paper.tex'), paper);
+  const preview = await convert.previewConversion('Named', dir, 'tex/paper.tex', 'draft', {});
+  assert.equal(preview.outputFile, 'tex/paper-draft.tex');
+
+  const r = await convert.convertInPlace(dir, 'tex/paper.tex', 'draft', {}, 'tex/benim', false);
+  assert.equal(r.file, 'tex/benim.tex');
+  assert.match(readFileSync(join(dir, 'tex', 'benim.tex'), 'utf8'), /\\documentclass/);
+  assert.equal(readFileSync(join(dir, 'tex', 'paper.tex'), 'utf8'), paper, 'source unchanged');
+  assert.ok(!existsSync(join(tmp, 'elsewhere', 'Named-draft')), 'no folder copy');
+
+  await assert.rejects(convert.convertInPlace(dir, 'tex/paper.tex', 'draft', {}, 'tex/benim.tex', false), /already exists/);
+  await convert.convertInPlace(dir, 'tex/paper.tex', 'draft', {}, 'tex/benim.tex', true);
+  await assert.rejects(convert.convertInPlace(dir, 'tex/paper.tex', 'draft', {}, 'tex/paper', true), /main file/);
+  await assert.rejects(convert.convertInPlace(dir, 'tex/paper.tex', 'draft', {}, '../outside.tex', false));
+});
+
+test('overwriting the main file keeps the old text in its history', async () => {
+  const dir = join(tmp, 'elsewhere', 'Over');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'main.tex'), paper);
+  const r = await convert.convertInPlace(dir, 'main.tex', 'draft', {}, undefined, false);
+  assert.equal(r.file, 'main.tex');
+  const now = readFileSync(join(dir, 'main.tex'), 'utf8');
+  assert.notEqual(now, paper);
+  const { listVersions, readVersion } = await import('../history.ts');
+  const versions = await listVersions(dir, 'main.tex');
+  const before = versions.find((v) => v.kind === 'original' || v.kind === 'convert');
+  assert.ok(before, 'a version before the conversion');
+  assert.equal(await readVersion(dir, 'main.tex', before.id), paper);
+  assert.equal(await readVersion(dir, 'main.tex', versions[0].id), now, 'newest is the converted text');
+});

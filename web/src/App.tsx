@@ -799,7 +799,24 @@ export function App() {
         project={project}
         main={main}
         images={files.filter((f) => /\.(png|jpe?g|pdf)$/i.test(f.path)).map((f) => f.path)}
+        files={files.map((f) => f.path)}
         beforeAnalyse={saveAll}
+        onOpenFile={async (path, asMain) => {
+          closeDialog();
+          try {
+            if (asMain) await api.setMain(project, path);
+            const r = await refreshFiles(project);
+            const f = r.files.find((x) => x.path === path);
+            if (f) await openFile(project, f);
+            if (asMain && r.main) compileNow(project, r.main);
+          } catch (e) {
+            setMessage((e as Error).message);
+          }
+        }}
+        onReplaced={async () => {
+          await syncFromDisk();
+          compileNow(project, main);
+        }}
         onOpenAiSettings={openAiSettings}
         onClose={closeDialog}
         onOpenProject={async (name) => {

@@ -1,14 +1,20 @@
 import { Fragment, useEffect, useState } from 'react';
-import { api, type AiReview, type CheckLevel, type ConvertOptions, type ConvertPreview, type Journal } from '../api';
+import { api, type AiReview, type CheckLevel, type ConvertOptions, type ConvertPreview, type ConvertTarget, type Journal } from '../api';
 import { Dialog, useAsyncAction } from './Dialog';
 
 interface Props {
   project: string;
   main: string;
   images: string[];
+  /** Every file of the project, to warn before a new .tex file replaces one */
+  files: string[];
   /** Saves unsaved changes before the dialog opens. */
   beforeAnalyse: () => Promise<void>;
   onOpenProject: (name: string) => void;
+  /** Opens a new file the conversion wrote; asMain also makes it the main file. */
+  onOpenFile: (path: string, asMain: boolean) => void;
+  /** The main file was rewritten on disk: reload it and compile. */
+  onReplaced: () => void;
   onOpenAiSettings: () => void;
   onClose: () => void;
 }
@@ -40,6 +46,19 @@ const DEFAULT_LAYOUT: DraftLayout = {
   lineSpacing: 'single',
   lineNumbers: false,
   paper: 'a4',
+};
+
+type TargetKind = ConvertTarget['kind'];
+
+function savedTarget(): TargetKind {
+  const t = localStorage.getItem('syntex.convertTarget');
+  return t === 'replace' || t === 'folder' ? t : 'file';
+}
+
+/** "paper-prb" → "paper-prb.tex", as the server names it */
+const withTex = (f: string) => {
+  const t = f.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  return !t || /\.tex$/i.test(t) ? t : `${t}.tex`;
 };
 
 function savedLayout(): DraftLayout {
@@ -79,7 +98,7 @@ function LayoutSelect<K extends keyof DraftLayout>(props: {
   );
 }
 
-export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProject, onOpenAiSettings, onClose }: Props) {
+export function ConvertDialog({ project, main, images, files, beforeAnalyse, onOpenProject, onOpenFile, onReplaced, onOpenAiSettings, onClose }: Props) {
   const [journals, setJournals] = useState<Journal[]>([]);
   const [journal, setJournal] = useState(() => localStorage.getItem('syntex.journal') ?? 'prb');
   const [options, setOptions] = useState<ConvertOptions>(() => ({
@@ -96,7 +115,16 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
     });
   const [preview, setPreview] = useState<ConvertPreview | null>(null);
   const [overwrite, setOverwrite] = useState(false);
-  const [done, setDone] = useState<string | null>(null);
+  const [targetKind, setTargetKindState] = useState<TargetKind>(savedTarget);
+  const setTargetKind = (t: TargetKind) => {
+    localStorage.setItem('syntex.convertTarget', t);
+    setTargetKindState(t);
+    setOverwrite(false);
+  };
+  /** The new file's name; follows the suggestion until the user types one */
+  const [fileName, setFileName] = useState('');
+  const [fileEdited, setFileEdited] = useState(false);
+  const [done, setDone] = useState<{ kind: TargetKind; name: string } | null>(null);
   const [saved, setSaved] = useState(false);
   const analyse = useAsyncAction();
   const convert = useAsyncAction();
@@ -131,12 +159,53 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saved, journal, optKey, project, main]);
 
+  useEffect(() => {
+    if (preview && !fileEdited) setFileName(preview.outputFile);
+  }, [preview, fileEdited]);
+
+  const file = withTex(fileName);
+  const target: ConvertTarget = targetKind === 'file' ? { kind: 'file', file } : { kind: targetKind };
+  const isMain = targetKind === 'file' && file === main;
+  const exists = targetKind === 'file' ? files.includes(file) && !isMain : targetKind === 'folder' ? !!preview?.outputExists : false;
+  const outputShown = targetKind === 'file' ? file : targetKind === 'replace' ? main : preview?.outputPath ?? '';
+  const blocked = (exists && !overwrite) || (targetKind === 'file' && (!file || isMain));
+
   const errors = preview?.checks.filter((c) => c.level === 'error').length ?? 0;
   const run = () =>
     convert.run(async () => {
-      const r = await api.convert(project, main, journal, effectiveOptions, overwrite);
-      setDone(r.project);
+      const r = await api.convert(project, main, journal, effectiveOptions, overwrite, target);
+      if (targetKind === 'replace') onReplaced();
+      setDone({ kind: targetKind, name: r.file ?? r.project ?? '' });
     });
+
+  const doneFooter = (d: { kind: TargetKind; name: string }) =>
+    d.kind === 'folder' ? (
+      <>
+        <span className="footer-note ok-text">✓ Created project "{d.name}".</span>
+        <button onClick={onClose}>Close</button>
+        <button className="primary" onClick={() => onOpenProject(d.name)}>
+          Open project
+        </button>
+      </>
+    ) : d.kind === 'replace' ? (
+      <>
+        <span className="footer-note ok-text">
+          ✓ {d.name} now uses the {current?.name} format; the old text is in its History.
+        </span>
+        <button className="primary" onClick={onClose}>
+          Close
+        </button>
+      </>
+    ) : (
+      <>
+        <span className="footer-note ok-text">✓ Wrote {d.name}.</span>
+        <button onClick={onClose}>Close</button>
+        <button onClick={() => onOpenFile(d.name, false)}>Open it</button>
+        <button className="primary" onClick={() => onOpenFile(d.name, true)} title="Open it and compile it instead of the current main file">
+          Make it the main file
+        </button>
+      </>
+    );
 
   return (
     <Dialog
@@ -145,25 +214,25 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
       wide
       footer={
         done ? (
-          <>
-            <span className="footer-note ok-text">✓ Created project "{done}".</span>
-            <button onClick={onClose}>Close</button>
-            <button className="primary" onClick={() => onOpenProject(done)}>
-              Open project
-            </button>
-          </>
+          doneFooter(done)
         ) : (
           <>
             {preview && (
-              <span className={`footer-note ${preview.outputExists && !overwrite ? 'warn-text' : ''}`}>
-                {preview.outputExists && !overwrite ? (
+              <span className={`footer-note ${blocked ? 'warn-text' : ''}`}>
+                {isMain ? (
                   <>
-                    <code>{preview.outputPath}</code> already exists: tick “Replace it” above to convert.
+                    <code>{main}</code> is the main file: choose “Overwrite” to replace it.
+                  </>
+                ) : exists && !overwrite ? (
+                  <>
+                    <code>{outputShown}</code> already exists: tick “Replace it” to convert.
+                  </>
+                ) : outputShown ? (
+                  <>
+                    {targetKind === 'replace' ? 'Overwrites' : 'Output'}: <code>{outputShown}</code>
                   </>
                 ) : (
-                  <>
-                    Output: <code>{preview.outputPath}</code>
-                  </>
+                  'Give a name for the new file.'
                 )}
               </span>
             )}
@@ -171,8 +240,7 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
             <button
               className="primary"
               onClick={run}
-              disabled={!preview || analyse.busy || convert.busy || (preview.outputExists && !overwrite)}
-              title={preview?.outputExists && !overwrite ? `Project "${preview.outputProject}" already exists; tick “Replace it” first` : undefined}
+              disabled={!preview || analyse.busy || convert.busy || blocked}
             >
               {convert.busy ? 'Converting…' : errors ? `Convert anyway (${errors} ${errors === 1 ? 'error' : 'errors'})` : 'Convert'}
             </button>
@@ -196,6 +264,57 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
         </div>
 
         <div className="convert-main">
+          <fieldset className="convert-target">
+            <legend>Write the converted paper to</legend>
+            <label className="check">
+              <input type="radio" name="convert-target" checked={targetKind === 'file'} onChange={() => setTargetKind('file')} />
+              <span>
+                A new .tex file in this project:{' '}
+                <input
+                  className="target-name"
+                  value={fileName}
+                  placeholder="paper-prb.tex"
+                  spellCheck={false}
+                  onFocus={() => setTargetKind('file')}
+                  onChange={(e) => {
+                    setFileEdited(true);
+                    setOverwrite(false);
+                    setFileName(e.target.value);
+                  }}
+                />
+              </span>
+            </label>
+            <label className="check">
+              <input type="radio" name="convert-target" checked={targetKind === 'replace'} onChange={() => setTargetKind('replace')} />
+              <span>
+                Overwrite <code>{main}</code> (its current text stays in the file's History)
+              </span>
+            </label>
+            <label className="check">
+              <input type="radio" name="convert-target" checked={targetKind === 'folder'} onChange={() => setTargetKind('folder')} />
+              <span>
+                A copy of the whole project in a new folder next to it
+                {preview && targetKind === 'folder' && (
+                  <>
+                    : <code>{preview.outputPath}</code>
+                  </>
+                )}
+              </span>
+            </label>
+            {exists && !done && (
+              <label className="check warn-box">
+                <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
+                <span>
+                  <code>{outputShown}</code> already exists. Replace it (
+                  {targetKind === 'folder'
+                    ? "the old one is moved to the trash in SynTeX's projects folder"
+                    : "its current text stays in the file's History"}
+                  ).
+                </span>
+              </label>
+            )}
+          </fieldset>
+
           {current?.options.includes('tocImage') && (
             <label className="field inline">
               <span>{current.publisher === 'Elsevier' ? 'Graphical abstract' : 'TOC graphic'}</span>
@@ -311,7 +430,7 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
                 }}
               />
               Journal look: preview styled after the published {current.name} page (two columns, fonts, masthead colours,
-              running heads). Written to a separate "-look" project; not for submission.
+              running heads). Named with "-look" so it doesn't replace the submission version; not for submission.
             </label>
           )}
 
@@ -433,18 +552,6 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
                 </p>
               )}
 
-              {preview.outputExists && !done && (
-                <label className="check warn-box">
-                  <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
-                  <span>
-                    <code>{preview.outputPath}</code> already exists. Replace it (the old one is moved to the trash in
-                    SynTeX's projects folder).
-                  </span>
-                </label>
-              )}
-              <p className="hint">
-                Your source project isn't changed; the converted version is written to a separate folder next to it.
-              </p>
             </div>
           )}
         </div>

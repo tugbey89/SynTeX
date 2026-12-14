@@ -20,6 +20,7 @@ const KIND: Record<FileVersion['kind'], string> = {
   original: 'original',
   restore: 'before restore',
   conflict: 'sync conflict',
+  convert: 'before conversion',
 };
 
 const KIND_TITLE: Record<FileVersion['kind'], string> = {
@@ -28,6 +29,7 @@ const KIND_TITLE: Record<FileVersion['kind'], string> = {
   original: 'The file as it was before SynTeX first saved it',
   restore: 'The text that a restore replaced',
   conflict: 'A version Google Drive sync couldn\'t merge with yours: compare and restore what you need',
+  convert: 'The text that a journal conversion wrote over',
 };
 
 function when(t: number): string {

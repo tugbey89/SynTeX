@@ -4,7 +4,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { parseBib, type BibEntry } from '../../../shared/bibtex.ts';
 import { linkFolder } from '../links.ts';
-import { HttpError, PROJECTS_DIR, isInside, isValidProjectName, safeJoin, samePath } from '../paths.ts';
+import { keepOriginal, recordVersion } from '../history.ts';
+import { HttpError, PROJECTS_DIR, checkNewPath, isInside, isValidProjectName, safeJoin, samePath } from '../paths.ts';
 import { JOURNALS, introWordCount, sectionHeadings, type Check, type ConvertOptions, type JournalProfile } from './journals.ts';
 import { maskComments, wordStats } from './latex.ts';
 import { parseDraft, type Draft } from './parse.ts';
@@ -28,6 +29,8 @@ export interface ConvertPreview {
   /** Where the copy goes, for showing ("~/papers/paper-acsnano") */
   outputPath: string;
   outputExists: boolean;
+  /** Suggested name for a new .tex file next to the main file ("main-acsnano.tex") */
+  outputFile: string;
 }
 
 export function getJournal(id: string): JournalProfile {
@@ -148,6 +151,7 @@ export async function previewConversion(
     outputProject: out,
     outputPath: displayPath(outputFolder(dir, out)),
     outputExists: existsSync(outputFolder(dir, out)),
+    outputFile: besideMain(mainFile, `${outputName(posix.basename(mainFile.replace(/\\/g, '/'), '.tex'), j, !!options.journalLook)}.tex`),
   };
 }
 
@@ -230,4 +234,46 @@ export async function convertProject(
   // Next to a folder from elsewhere: added to the project list like "Open folder" (its name there may differ).
   const opened = samePath(dirname(target), resolve(PROJECTS_DIR)) ? name : await linkFolder(target);
   return { project: opened, path: displayPath(target), checks: sortChecks(checks), notes: [...draft.notes, ...notes] };
+}
+
+/**
+ * Writes the converted text inside the project instead of a separate folder: to a new .tex file
+ * (`file`, a project path; ".tex" is added when missing) or over the main file (`file` omitted).
+ * The text that was there stays in the file's history.
+ */
+export async function convertInPlace(
+  dir: string,
+  mainFile: string,
+  journalId: string,
+  options: ConvertOptions,
+  file: string | undefined,
+  overwrite: boolean,
+) {
+  const j = getJournal(journalId);
+  const { draft, checks } = await analyse(dir, mainFile, j, options);
+  const { tex, notes } = j.render(draft, options);
+
+  let rel = mainFile;
+  if (file !== undefined) {
+    rel = file.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!rel || rel.endsWith('/')) throw new HttpError(400, 'Give a name for the new file');
+    if (!/\.tex$/i.test(rel)) rel += '.tex';
+    if (samePath(safeJoin(dir, rel), safeJoin(dir, mainFile))) {
+      throw new HttpError(400, `${rel} is the main file: choose "Overwrite" to replace it`);
+    }
+  }
+  const full = safeJoin(dir, rel);
+  if (file !== undefined) {
+    if (existsSync(full) && !overwrite) throw new HttpError(409, `${rel} already exists`);
+    if (!existsSync(full)) checkNewPath(rel);
+  }
+  await mkdir(dirname(full), { recursive: true });
+  if (existsSync(full)) {
+    // History is a safety net: a failure there must not stop the conversion.
+    await keepOriginal(dir, rel, full).catch(() => {});
+    await recordVersion(dir, rel, await readFile(full, 'utf8'), 'convert').catch(() => {});
+  }
+  await writeFile(full, tex, 'utf8');
+  await recordVersion(dir, rel, tex).catch(() => {});
+  return { file: rel, checks: sortChecks(checks), notes: [...draft.notes, ...notes] };
 }

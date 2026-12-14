@@ -87,12 +87,18 @@ to different journal formats in one click.
   masthead colours and running heads (AIP red band with the journal URL, ACS blue rules, "Article"/"Letter" tag and grey
   abstract box with "■ INTRODUCTION" headings, RSC grey-blue "PAPER" band, APS "PHYSICAL REVIEW B" running head on the
   REVTeX reprint layout, Elsevier masthead box). Single-column figures sized with `\textwidth` get `\columnwidth`. It is
-  written to a separate `<project>-<journal>-look` project so the submission version stays; logos, DOIs and volume
+  written under a `-<journal>-look` name so the submission version stays; logos, DOIs and volume
   details aren't reproduced. Use it to read or share a preprint, not to submit.
-- The source project isn't changed: the result is written to a new folder next to it, such as `<project>-prb`,
-  `<project>-acsnano`, `<project>-nanolett` or `<project>-draft`. For a folder opened from elsewhere (📂) the copy goes
-  beside that folder and is added to the project list; the dialog shows the full path. If the folder exists, the old
-  one is moved to the projects folder's `.trash` after you confirm.
+- The dialog asks where the result goes:
+  - **A new .tex file** in the project, beside the main file, under a name you give (suggested: `main-prb.tex`,
+    `main-acsnano.tex`, `main-draft.tex`…). Figures and `.bib` files are shared; **Make it the main file** afterwards
+    compiles it instead of the old one (switch back with right-click → Set as main file).
+  - **Overwrite the main file.** Its current text stays in the file's History as "before conversion".
+  - **A copy of the whole project in a new folder** next to it, such as `<project>-prb`. For a folder opened from
+    elsewhere (📂) the copy goes beside that folder and is added to the project list; the dialog shows the full path.
+    If the folder exists, the old one is moved to the projects folder's `.trash` after you confirm.
+
+  An existing file or folder is only replaced after you tick "Replace it".
 - Recognized author formats: `authblk` (`\author[1]{…}` + `\affil[1]{…}`, used by the new-project template),
   REVTeX/achemso (`\author` + `\affiliation` + `\email`) and standard `\author{… \thanks{…} \and …}`.
   The corresponding author's email is taken from `\email{}` or `\thanks{}`.

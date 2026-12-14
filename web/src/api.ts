@@ -135,7 +135,7 @@ export interface Journal {
 
 export interface FileVersion {
   id: string;
-  kind: 'auto' | 'manual' | 'original' | 'restore' | 'conflict';
+  kind: 'auto' | 'manual' | 'original' | 'restore' | 'conflict' | 'convert';
   time: number;
   size: number;
   lines: number;
@@ -154,6 +154,9 @@ export interface ConvertOptions {
   lineNumbers?: boolean;
   paper?: 'a4' | 'letter';
 }
+
+/** Where a conversion is written: a new .tex file in the project, over the main file, or a separate folder */
+export type ConvertTarget = { kind: 'file'; file: string } | { kind: 'replace' } | { kind: 'folder' };
 
 export type CheckLevel = 'error' | 'warning' | 'info' | 'ok';
 
@@ -176,6 +179,8 @@ export interface ConvertPreview {
   /** Where the copy goes, for showing */
   outputPath: string;
   outputExists: boolean;
+  /** Suggested name for a new .tex file next to the main file */
+  outputFile: string;
 }
 
 export type AiSource = 'settings' | 'env' | 'profile' | null;
@@ -359,8 +364,11 @@ export const api = {
     req<AiReview>(`${p(project)}/ai/review`, json('POST', { main, journal })),
   convertPreview: (project: string, main: string, journal: string, options: ConvertOptions) =>
     req<ConvertPreview>(`${p(project)}/convert/preview`, json('POST', { main, journal, options })),
-  convert: (project: string, main: string, journal: string, options: ConvertOptions, overwrite: boolean) =>
-    req<{ project: string }>(`${p(project)}/convert`, json('POST', { main, journal, options, overwrite })),
+  convert: (project: string, main: string, journal: string, options: ConvertOptions, overwrite: boolean, target: ConvertTarget) =>
+    req<{ project?: string; file?: string }>(
+      `${p(project)}/convert`,
+      json('POST', { main, journal, options, overwrite, target: target.kind, file: target.kind === 'file' ? target.file : undefined }),
+    ),
   agents: () => req<{ agents: AgentInfo[] }>('/api/agents').then((r) => r.agents),
   agentModels: (id: string) => req<{ models: AgentModel[] }>(`/api/agents/${encodeURIComponent(id)}/models`).then((r) => r.models),
   files: (project: string) =>

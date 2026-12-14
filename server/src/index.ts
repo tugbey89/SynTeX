@@ -8,7 +8,7 @@ import { AI_SLOTS, DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources,
 import { checkApiKey } from './ai/llm.ts';
 import { fixCompileError, reviewForJournal, rewrite, type FixInput, type RewriteEvent, type RewriteInput } from './ai/features.ts';
 import { compile, findTectonic, tectonicVersion } from './compiler.ts';
-import { analyse, convertProject, getJournal, previewConversion } from './convert/index.ts';
+import { analyse, convertInPlace, convertProject, getJournal, previewConversion } from './convert/index.ts';
 import { JOURNALS, type ConvertOptions } from './convert/journals.ts';
 import { fetchDoi } from './doi.ts';
 import {
@@ -442,7 +442,15 @@ app.get('/api/journals', async () =>
   })),
 );
 
-type ConvertBody = { journal?: string; main?: string; options?: ConvertOptions; overwrite?: boolean };
+type ConvertBody = {
+  journal?: string;
+  main?: string;
+  options?: ConvertOptions;
+  overwrite?: boolean;
+  /** "folder": a copy next to the project (default); "file": a new .tex file; "replace": over the main file */
+  target?: 'folder' | 'file' | 'replace';
+  file?: string;
+};
 
 app.post<P & { Body: ConvertBody }>('/api/projects/:project/convert/preview', async (req) => {
   const dir = projectDir(req.params.project);
@@ -453,7 +461,12 @@ app.post<P & { Body: ConvertBody }>('/api/projects/:project/convert/preview', as
 app.post<P & { Body: ConvertBody }>('/api/projects/:project/convert', async (req) => {
   const dir = projectDir(req.params.project);
   const main = req.body?.main ?? 'main.tex';
-  return convertProject(req.params.project, dir, main, req.body?.journal ?? '', req.body?.options ?? {}, !!req.body?.overwrite);
+  const { journal = '', options = {}, overwrite, target, file } = req.body ?? {};
+  if (target === 'file' || target === 'replace') {
+    if (target === 'file' && typeof file !== 'string') throw new HttpError(400, 'file is required');
+    return convertInPlace(dir, main, journal, options, target === 'file' ? requirePath(file) : undefined, !!overwrite);
+  }
+  return convertProject(req.params.project, dir, main, journal, options, !!overwrite);
 });
 
 // --- AI (Claude API) ---------------------------------------------------------

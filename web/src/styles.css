@@ -336,6 +336,11 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .convert-main { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .draft-layout { border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px 10px; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px 14px; }
 .draft-layout legend { font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 4px; }
+.convert-target { border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px 10px; margin: 0 0 4px; display: flex; flex-direction: column; gap: 6px; }
+.convert-target legend { font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 4px; }
+.convert-target .check { align-items: center; }
+.convert-target .warn-box { margin-top: 4px; align-items: flex-start; }
+.convert-target .target-name { width: 260px; max-width: 100%; font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 12px; padding: 3px 6px; }
 .layout-field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; margin: 0; }
 .layout-field > span { color: var(--muted); }
 .layout-field select { width: 100%; }
