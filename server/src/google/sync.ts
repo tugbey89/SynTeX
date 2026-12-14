@@ -312,6 +312,8 @@ export class SyncEngine {
   private backoffUntil = 0;
   private savedState = '';
   private failures = 0;
+  /** false for a background sync of a project nobody has open: co-authors don't see this person there */
+  presenceOn = true;
 
   constructor(public readonly dir: string, state: SyncState) {
     this.state = state;
@@ -976,7 +978,7 @@ export class SyncEngine {
 
   private async presencePass(force: boolean) {
     const s = this.state;
-    if (!this.me) return;
+    if (!this.me || !this.presenceOn) return;
     const key = JSON.stringify(this.myPresence);
     const since = Date.now() - this.presenceWritten.at;
     const changed = key !== this.presenceWritten.key;
@@ -1022,9 +1024,37 @@ export function engineFor(dir: string): SyncEngine | null {
     e = new SyncEngine(dir, state);
     engines.set(dir, e);
   }
+  e.presenceOn = true;
   e.touch();
   e.start();
   return e;
+}
+
+/**
+ * One sync pass for a linked project that isn't open (it isn't kept running and doesn't show
+ * this person as present). Does nothing for one that's syncing already.
+ */
+export async function syncInBackground(dir: string): Promise<void> {
+  let e = engines.get(dir);
+  if (e?.running) return;
+  if (!e) {
+    const state = readState(dir);
+    if (!state) return;
+    e = new SyncEngine(dir, state);
+    e.presenceOn = false;
+    engines.set(dir, e);
+  }
+  await e.flush();
+}
+
+/** Sends every project's pending changes (before quitting); gives up after `timeoutMs`. */
+export async function flushAllEngines(timeoutMs = 10_000): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    Promise.allSettled([...engines.values()].map((e) => e.flush())),
+    new Promise((r) => (timer = setTimeout(r, timeoutMs))),
+  ]);
+  clearTimeout(timer);
 }
 
 export function stopEngine(dir: string) {

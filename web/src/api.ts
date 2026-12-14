@@ -70,6 +70,24 @@ export interface SyncNotice {
   path?: string;
 }
 
+/** Keeping every project in Google Drive (server/src/google/backup.ts) */
+export interface BackupStatus {
+  auto: boolean;
+  running: boolean;
+  current: string | null;
+  notInDrive: number;
+  problems: { name: string; error: string; inDrive?: boolean }[];
+  lastRun: number | null;
+}
+
+export interface DriveProject {
+  folderId: string;
+  name: string;
+  modifiedTime?: string;
+  /** The project's name on this computer, if it's here */
+  local: string | null;
+}
+
 export interface SyncStatus {
   linked: boolean;
   folderUrl?: string;
@@ -391,6 +409,11 @@ export const api = {
     req<{ ok: true }>(`${p(project)}/presence`, json('POST', { file, line })),
   shareToDrive: (project: string) => req<{ folderUrl: string }>(`${p(project)}/gdrive/share`, json('POST', {})),
   unlinkDrive: (project: string) => req<{ ok: true }>(`${p(project)}/gdrive`, { method: 'DELETE' }),
+  backupStatus: () => req<BackupStatus>('/api/gdrive/backup'),
+  setAutoBackup: (auto: boolean) => req<BackupStatus>('/api/gdrive/backup', json('PUT', { auto })),
+  runBackup: () => req<BackupStatus>('/api/gdrive/backup/run', json('POST', {})),
+  skipBackup: (project: string) => req<BackupStatus>(`${p(project)}/gdrive/skip`, json('POST', {})),
+  driveProjects: () => req<{ projects: DriveProject[] }>('/api/gdrive/projects').then((r) => r.projects),
   joinFromDrive: (folder: string, target?: string) => req<{ name: string }>('/api/gdrive/join', json('POST', { folder, target })),
   /** Copies the compiled PDF into the project folder; returns its name there */
   savePdf: (project: string, main: string) => req<{ path: string; full: string }>(`${p(project)}/pdf/save`, json('POST', { main })),

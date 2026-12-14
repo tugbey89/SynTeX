@@ -1163,6 +1163,17 @@ export function App() {
 
   const saveAllRef = useRef(saveAll);
   saveAllRef.current = saveAll;
+  // The desktop app calls this before closing: a Drive-linked project saves as you type, so what
+  // was typed in the last moment is saved too (and then sent to Drive), without asking.
+  useEffect(() => {
+    const w = window as Window & { syntexBeforeClose?: () => Promise<void> };
+    w.syntexBeforeClose = async () => {
+      if (driveLinkedRef.current && dirtyRef.current.size > 0) await saveAllRef.current();
+    };
+    return () => {
+      delete w.syntexBeforeClose;
+    };
+  }, []);
   const openUpdates = useCallback(
     (recheck: boolean) =>
       setDialog(

@@ -201,7 +201,10 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
       if (path === '/drive/v3/files' && req.method === 'GET') {
         const q = url.searchParams.get('q') ?? '';
         const parents = [...q.matchAll(/'([^']+)' in parents/g)].map((x) => x[1]);
-        const list = [...files.values()].filter((f) => !f.trashed && !fake.hidden.has(f.id) && f.parents.some((p) => parents.includes(p)));
+        const named = /name = '([^']+)'/.exec(q)?.[1];
+        const list = [...files.values()].filter(
+          (f) => !f.trashed && !fake.hidden.has(f.id) && (named !== undefined ? f.name === named : f.parents.some((p) => parents.includes(p))),
+        );
         return send(200, { files: list.map(meta) });
       }
       if (path === '/drive/v3/files' && req.method === 'POST') {

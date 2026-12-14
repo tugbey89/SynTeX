@@ -17,6 +17,7 @@ const REPO_ROOT = join(HERE, '..', '..'); // only meaningful when not packaged
 const PREFERRED_PORT = 41731;
 
 let serverUrl = '';
+let backend: { flushDrive(timeoutMs?: number): Promise<void> } | null = null;
 let mainWindow: BrowserWindow | null = null;
 const IS_MAC = process.platform === 'darwin';
 
@@ -35,6 +36,33 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 app.on('window-all-closed', () => app.quit());
+
+// Quitting: the interface saves what's typed, then the server sends what Google Drive doesn't
+// have yet, so nothing needs saving or syncing by hand before closing.
+let readyToQuit = false;
+let quitting = false;
+app.on('before-quit', (e) => {
+  if (readyToQuit || !backend) return;
+  e.preventDefault();
+  if (quitting) return;
+  quitting = true;
+  void (async () => {
+    await saveOpenEdits();
+    await withTimeout(backend!.flushDrive(10_000), 12_000).catch(() => {});
+    readyToQuit = true;
+    app.quit();
+  })();
+});
+
+const withTimeout = <T>(p: Promise<T>, ms: number) =>
+  Promise.race([p, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))]);
+
+/** Asks the interface to save its unsaved typing (it's linked projects' autosave, done now). */
+async function saveOpenEdits() {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  await withTimeout(win.webContents.executeJavaScript('window.syntexBeforeClose ? window.syntexBeforeClose() : null', true), 5000).catch(() => {});
+}
 
 // --- Environment ----------------------------------------------------------
 
@@ -104,7 +132,9 @@ async function startBackend(): Promise<string> {
   // Environment variables must be set before the server module loads (paths.ts reads them on import).
   const server = (await import(pathToFileURL(join(HERE, 'server.mjs')).href)) as {
     startServer(o: { port?: number; host?: string }): Promise<string>;
+    flushDrive(timeoutMs?: number): Promise<void>;
   };
+  backend = server;
   try {
     return await server.startServer({ port: PREFERRED_PORT });
   } catch (err) {
@@ -170,7 +200,17 @@ function createWindow() {
   mainWindow = win;
   if (b.maximized) win.maximize();
   win.once('ready-to-show', () => win.show());
-  win.on('close', () => saveBounds(win));
+  // Closing the window saves what's typed first (see before-quit), so it doesn't ask.
+  let saved = false;
+  win.on('close', (e) => {
+    saveBounds(win);
+    if (saved) return;
+    e.preventDefault();
+    void saveOpenEdits().finally(() => {
+      saved = true;
+      win.close();
+    });
+  });
   win.on('closed', () => (mainWindow = null));
 
   // Reference links (doi.org, journal guidelines) open in the system browser; the PDF opens in its own window.

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, type GoogleStatus, type SyncStatus } from '../api';
+import { api, type BackupStatus, type DriveProject, type GoogleStatus, type SyncStatus } from '../api';
 import { desktop } from '../desktop';
 import { pickFromDrive, picksInBrowser } from '../lib/picker';
 import { Dialog, useAsyncAction } from './Dialog';
@@ -203,6 +203,24 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
         </section>
       )}
 
+      {g?.connected && g.driveAccess && (
+        <AllProjects
+          download={async (folderId) => {
+            const { name } = await api.joinFromDrive(folderId);
+            await chooseMissing(name);
+            return name;
+          }}
+          onOpen={(name) => {
+            onChanged(name);
+            onClose();
+          }}
+          onChanged={async () => {
+            if (project) setSync(await api.syncStatus(project).catch(() => sync));
+            onChanged();
+          }}
+        />
+      )}
+
       {g?.connected && g.driveAccess && project && (
         <section>
           <h4 className="settings-h">This project: {project}</h4>
@@ -258,7 +276,8 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
               <p className="hint">
                 Creates a <b>SynTeX – {project}</b> folder in your Drive and copies the project there: text files (.tex, .bib…)
                 become Google Docs, figures stay ordinary files. From then on SynTeX saves as you type and keeps both sides in
-                sync while the project is open. Each co-author uses SynTeX on their own computer and compiles there.
+                sync while the project is open. Only you can see the folder until you share it in Drive; each co-author
+                uses SynTeX on their own computer and compiles there.
               </p>
               <button className="primary" disabled={act.busy} onClick={share}>
                 {act.busy ? 'Copying the project to Drive…' : 'Share with Google Drive'}
@@ -318,6 +337,181 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
       )}
       </div>
     </Dialog>
+  );
+}
+
+/**
+ * "Keep all my projects in Google Drive", and the projects in Drive that aren't on this computer
+ * (downloading them is how another computer gets them).
+ */
+function AllProjects({
+  download,
+  onOpen,
+  onChanged,
+}: {
+  /** Downloads a Drive project (asking for its files if Google needs that); returns its name */
+  download: (folderId: string) => Promise<string>;
+  onOpen: (name: string) => void;
+  onChanged: () => void;
+}) {
+  const [b, setB] = useState<BackupStatus | null>(null);
+  const [remote, setRemote] = useState<DriveProject[] | null>(null);
+  const [downloading, setDownloading] = useState<string | null>(null);
+  const act = useAsyncAction();
+  const wasRunning = useRef(false);
+  const changed = useRef(onChanged);
+  changed.current = onChanged;
+
+  const refreshRemote = () =>
+    api
+      .driveProjects()
+      .then(setRemote)
+      .catch(() => setRemote([]));
+
+  useEffect(() => {
+    api.backupStatus().then(setB).catch((e) => act.setError((e as Error).message));
+    void refreshRemote();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // While uploading, show which project; when it's done, the open project may be linked now.
+  useEffect(() => {
+    if (!b?.running) {
+      if (wasRunning.current) {
+        wasRunning.current = false;
+        changed.current();
+      }
+      return;
+    }
+    wasRunning.current = true;
+    const id = window.setTimeout(() => api.backupStatus().then(setB).catch(() => {}), 1500);
+    return () => window.clearTimeout(id);
+  }, [b]);
+
+  const toggle = (on: boolean) => act.run(async () => setB(await api.setAutoBackup(on)));
+  const retry = () => act.run(async () => setB(await api.runBackup()));
+  const separate = (name: string) =>
+    act.run(async () => {
+      await api.shareToDrive(name);
+      setB(await api.backupStatus());
+      onChanged();
+    });
+  const skip = (name: string) => act.run(async () => setB(await api.skipBackup(name)));
+
+  const missing = remote?.filter((r) => !r.local) ?? [];
+  const downloadOne = (r: DriveProject) =>
+    act.run(async () => {
+      setDownloading(r.name);
+      try {
+        onOpen(await download(r.folderId));
+      } finally {
+        setDownloading(null);
+      }
+    });
+  const downloadAll = () =>
+    act.run(async () => {
+      try {
+        for (const r of missing) {
+          setDownloading(r.name);
+          await download(r.folderId);
+        }
+      } finally {
+        setDownloading(null);
+        await refreshRemote();
+        setB(await api.backupStatus().catch(() => b));
+        onChanged();
+      }
+    });
+
+  const running = !!b?.running;
+  return (
+    <section>
+      <h4 className="settings-h">All my projects</h4>
+      <label className="check">
+        <input type="checkbox" checked={!!b?.auto} disabled={!b || act.busy} onChange={(e) => toggle(e.target.checked)} />
+        <span>
+          <b>Keep all my projects in Google Drive</b>, to open them on other computers too
+        </span>
+      </label>
+      <p className="hint">
+        Each project gets its own <b>SynTeX – name</b> folder in your Drive, which only you can see unless you share it there.
+        New projects are added by themselves. Changes go to Drive a few seconds after you type, and whatever is left is sent
+        when SynTeX closes: there's nothing to save or upload by hand.
+      </p>
+      {b?.auto && (
+        <p className="muted">
+          {running
+            ? b.current
+              ? `Copying “${b.current}” to Drive…`
+              : 'Checking projects…'
+            : b.notInDrive === 0
+              ? 'All projects on this computer are in Drive.'
+              : b.problems.length
+                ? `${b.notInDrive} project${b.notInDrive === 1 ? ' isn’t' : 's aren’t'} in Drive yet:`
+                : `${b.notInDrive} project${b.notInDrive === 1 ? '' : 's'} waiting to be copied to Drive.`}
+        </p>
+      )}
+      {b?.auto && !running && b.problems.length > 0 && (
+        <div className="warn-box">
+          {b.problems.map((p) => (
+            <div key={p.name} className="key-row">
+              <span className="grow">
+                <b>{p.name}</b>: {p.inDrive ? 'a project with this name is in your Drive already but isn’t linked to this copy.' : p.error}
+              </span>
+              {p.inDrive && (
+                <>
+                  <button disabled={act.busy} onClick={() => separate(p.name)} title="Makes a second Drive folder for this copy">
+                    Upload as a separate copy
+                  </button>
+                  <button disabled={act.busy} onClick={() => skip(p.name)}>
+                    Don't back up
+                  </button>
+                </>
+              )}
+            </div>
+          ))}
+          {b.problems.some((p) => !p.inDrive) && (
+            <div className="key-row">
+              <span className="grow" />
+              <button disabled={act.busy} onClick={retry}>
+                Try again
+              </button>
+            </div>
+          )}
+          {b.problems.some((p) => p.inDrive) && (
+            <p className="hint">
+              To use the Drive copy instead, move this computer's copy to the trash (☰ Projects) and download it below.
+            </p>
+          )}
+        </div>
+      )}
+
+      {missing.length > 0 && (
+        <>
+          <h4 className="settings-h">In your Drive, not on this computer</h4>
+          {missing.map((r) => (
+            <div key={r.folderId} className="key-row">
+              <span className="grow">
+                {r.name}
+                {r.modifiedTime && <span className="muted"> · changed {new Date(r.modifiedTime).toLocaleDateString()}</span>}
+              </span>
+              <button disabled={act.busy} onClick={() => downloadOne(r)}>
+                {downloading === r.name ? 'Downloading…' : 'Download and open'}
+              </button>
+            </div>
+          ))}
+          {missing.length > 1 && (
+            <div className="key-row">
+              <span className="grow" />
+              <button className="primary" disabled={act.busy} onClick={downloadAll}>
+                {downloading ? `Downloading “${downloading}”…` : `Download all ${missing.length}`}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      {act.error && <p className="form-error">{act.error}</p>}
+    </section>
   );
 }
 

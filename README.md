@@ -186,6 +186,23 @@ to different journal formats in one click.
   be intended in Turkish or other text.
 - **Stop syncing…** in the same dialog unlinks the project; the files stay on your computer and in Drive.
 
+**Keeping all your projects in Drive (to work on other computers)**
+- **☁ Drive → Keep all my projects in Google Drive** copies every project on this computer, including folders added with
+  **Open folder**, to its own `SynTeX – <project>` Drive folder, the same way as **Share with Google Drive**. Only you
+  can see these folders unless you share them in Drive. New, duplicated and added projects follow by themselves within a
+  few seconds, and SynTeX checks again every 5 minutes.
+- Nothing has to be saved or uploaded by hand. Linked projects save as you type, and the change reaches Drive within a
+  few seconds. When the desktop app closes, it saves what was just typed and sends whatever Drive doesn't have yet
+  (waiting at most about 10 seconds). Stopping `npm start` with Ctrl+C does the same. Anything that still didn't get
+  through (e.g. offline) is sent at the next start, as are changes made by other programs to projects that aren't open.
+- On another computer: set up the same Google client (copy `google-client.json`, see below), connect the same Google
+  account, and open **☁ Drive**. **In your Drive, not on this computer** lists your projects there: **Download and open**
+  one, or **Download all**. Because SynTeX created these files with the same client, no file choosing is needed.
+- A project you stop syncing (**Stop syncing…**) isn't uploaded again by itself. If a project here has the same name as
+  an unlinked one in Drive (the same paper copied another way), it isn't uploaded twice: the dialog offers **Upload as
+  a separate copy** or **Don't back up**. To keep Drive's version instead, move the local copy to the trash and
+  download it. The setting is kept in `~/.config/syntex/gdrive-backup.json`.
+
 > **Setting up Google (once, by whoever builds or runs SynTeX):**
 > 1. In the [Google Cloud console](https://console.cloud.google.com), create a project and enable the **Google Drive
 >    API**, **Google Docs API** and **Google Picker API**.

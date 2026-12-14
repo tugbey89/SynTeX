@@ -96,6 +96,27 @@ export async function listChildren(folderIds: string[]): Promise<DriveFile[]> {
   return out;
 }
 
+/** Files (not trashed) with this exact name, wherever they are; with drive.file, only those SynTeX can open. */
+export async function findByName(name: string): Promise<DriveFile[]> {
+  const out: DriveFile[] = [];
+  let pageToken: string | undefined;
+  do {
+    const r = await callJson<{ files: DriveFile[]; nextPageToken?: string }>(
+      `${endpoints().drive}/files?${q({
+        q: `name = ${quote(name)} and trashed = false`,
+        fields: `nextPageToken,files(${FILE_FIELDS})`,
+        pageSize: '1000',
+        supportsAllDrives: 'true',
+        includeItemsFromAllDrives: 'true',
+        ...(pageToken ? { pageToken } : {}),
+      })}`,
+    );
+    out.push(...r.files);
+    pageToken = r.nextPageToken;
+  } while (pageToken);
+  return out;
+}
+
 export async function createFolder(name: string, parent?: string): Promise<DriveFile> {
   return callJson<DriveFile>(`${endpoints().drive}/files?${q({ fields: FILE_FIELDS, supportsAllDrives: 'true' })}`, {
     method: 'POST',

@@ -5,6 +5,7 @@ import { isSameOrigin } from '../terminal.ts';
 import { account, accessToken, disconnect, finishSignIn, startSignIn } from './auth.ts';
 import { driveScope, googleConfig, saveClientConfig } from './config.ts';
 import { cancelPick, finishPick, pickRequest, pickResult, startPick, type PickRequest } from './pick.ts';
+import { backupStatus, driveProjects, runBackup, scheduleBackup, setAutoBackup, skipFolder, unskipFolder } from './backup.ts';
 import { joinProject, readState, shareProject, syncStatus, unlinkDrive, engineFor } from './sync.ts';
 
 type P = { Params: { project: string } };
@@ -25,6 +26,11 @@ export function registerGoogle(app: FastifyInstance, readMain: (dir: string) => 
     if (req.headers.origin && !isSameOrigin(req.headers.origin, req.headers.host)) {
       return reply.code(403).send({ error: 'Only SynTeX itself can do this' });
     }
+  });
+
+  // A new, duplicated or added project goes to Drive too when automatic backup is on.
+  app.addHook('onResponse', async (req, reply) => {
+    if (req.method === 'POST' && reply.statusCode < 300 && /^\/api\/projects(\/link|\/[^/]+\/duplicate)?$/.test(req.url)) scheduleBackup();
   });
 
   app.get('/api/google/status', async () => {
@@ -126,15 +132,43 @@ export function registerGoogle(app: FastifyInstance, readMain: (dir: string) => 
 
   app.post<P>('/api/projects/:project/gdrive/share', async (req) => {
     const dir = projectDir(req.params.project);
-    return shareProject(req.params.project, dir, await readMain(dir));
+    const r = await shareProject(req.params.project, dir, await readMain(dir));
+    await unskipFolder(dir);
+    return r;
   });
 
   app.delete<P>('/api/projects/:project/gdrive', async (req) => {
     const dir = projectDir(req.params.project);
     if (!readState(dir)) throw new HttpError(404, 'This project isn\'t shared with Google Drive');
     await unlinkDrive(dir);
+    // Stopped on purpose: automatic backup leaves it alone from now on.
+    await skipFolder(dir);
     return { ok: true };
   });
+
+  // --- Keeping every project in Drive (backup.ts) ------------------------------------
+
+  app.get('/api/gdrive/backup', async () => backupStatus());
+
+  app.put<{ Body: { auto?: boolean } }>('/api/gdrive/backup', async (req) => {
+    await setAutoBackup(req.body?.auto === true);
+    return backupStatus();
+  });
+
+  /** Runs now, retrying projects that failed; answers once it's started. */
+  app.post('/api/gdrive/backup/run', async () => {
+    void runBackup(true);
+    return backupStatus();
+  });
+
+  /** Don't back up this project (e.g. the Drive copy with its name is the one to keep). */
+  app.post<P>('/api/projects/:project/gdrive/skip', async (req) => {
+    await skipFolder(projectDir(req.params.project));
+    return backupStatus();
+  });
+
+  /** SynTeX projects in Drive, to download the ones not on this computer. */
+  app.get('/api/gdrive/projects', async () => ({ projects: await driveProjects() }));
 
   app.post<{ Body: { folder?: string; target?: string } }>('/api/gdrive/join', async (req) => {
     const target = req.body?.target?.trim() || undefined;

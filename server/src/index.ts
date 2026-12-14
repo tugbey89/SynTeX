@@ -29,7 +29,8 @@ import { forwardSearch, inverseSearch, loadSynctex } from './synctex.ts';
 import { isSameOrigin, registerTerminal } from './terminal.ts';
 import { applyUpdate, checkForUpdates } from './update.ts';
 import { registerGoogle } from './google/routes.ts';
-import { flushBeforeCompile, stopAllEngines } from './google/sync.ts';
+import { flushAllEngines, flushBeforeCompile, stopAllEngines } from './google/sync.ts';
+import { startBackup, stopBackup } from './google/backup.ts';
 import { createHash } from 'node:crypto';
 import { TEMPLATES } from './templates.ts';
 
@@ -620,14 +621,22 @@ export interface StartOptions {
 /** Starts the server and returns the address it listens on (e.g. http://127.0.0.1:3001). */
 export async function startServer({ port = PORT, host = HOST }: StartOptions = {}): Promise<string> {
   await app.listen({ port, host });
+  // Keeps projects in Google Drive when that's turned on, and syncs linked ones nobody has open.
+  startBackup((dir) => mainFile(dir));
   const addr = app.server.address();
   const actualPort = typeof addr === 'object' && addr ? addr.port : port;
   return `http://${host}:${actualPort}`;
 }
 
 export async function stopServer() {
+  // Changes not yet in Google Drive go out first (at most 10 seconds).
+  await flushAllEngines();
   stopAllEngines();
+  stopBackup();
   await app.close();
 }
+
+/** Before quitting: sends what Google Drive doesn't have yet (at most `timeoutMs`). */
+export const flushDrive = (timeoutMs?: number) => flushAllEngines(timeoutMs);
 
 export { PROJECTS_DIR };
