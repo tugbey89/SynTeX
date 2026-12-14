@@ -1,8 +1,10 @@
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname, join, posix, resolve } from 'node:path';
+import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { parseBib, type BibEntry } from '../../../shared/bibtex.ts';
-import { HttpError, PROJECTS_DIR, isInside, isValidProjectName, safeJoin } from '../paths.ts';
+import { linkFolder } from '../links.ts';
+import { HttpError, PROJECTS_DIR, isInside, isValidProjectName, safeJoin, samePath } from '../paths.ts';
 import { JOURNALS, introWordCount, sectionHeadings, type Check, type ConvertOptions, type JournalProfile } from './journals.ts';
 import { maskComments, wordStats } from './latex.ts';
 import { parseDraft, type Draft } from './parse.ts';
@@ -23,6 +25,8 @@ export interface ConvertPreview {
   checks: Check[];
   notes: string[];
   outputProject: string;
+  /** Where the copy goes, for showing ("~/papers/paper-acsnano") */
+  outputPath: string;
   outputExists: boolean;
 }
 
@@ -142,8 +146,38 @@ export async function previewConversion(
     checks: sortChecks(checks),
     notes: [...draft.notes, ...notes],
     outputProject: out,
-    outputExists: existsSync(resolve(PROJECTS_DIR, out)),
+    outputPath: displayPath(outputFolder(dir, out)),
+    outputExists: existsSync(outputFolder(dir, out)),
   };
+}
+
+/**
+ * Where the converted copy goes: next to the source folder, so a paper opened from elsewhere
+ * ("Open folder") gets its journal version beside it; a project in the projects folder gets one
+ * there too.
+ */
+export function outputFolder(dir: string, name: string): string {
+  return resolve(dirname(dir), name);
+}
+
+/** "/home/a/papers/x" → "~/papers/x", for showing. */
+function displayPath(path: string): string {
+  const home = homedir();
+  return isInside(path, home) && !samePath(path, home) ? `~${sep}${path.slice(home.length + 1)}` : path;
+}
+
+/** Moves a folder to the projects folder's .trash (copying when it's on another disk). */
+async function toTrash(path: string) {
+  const trash = join(PROJECTS_DIR, '.trash');
+  await mkdir(trash, { recursive: true });
+  const to = join(trash, `${basename(path)}_${new Date().toISOString().replace(/[:.]/g, '-')}`);
+  try {
+    await rename(path, to);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
+    await cp(path, to, { recursive: true });
+    await rm(path, { recursive: true, force: true });
+  }
 }
 
 const ORDER = { error: 0, warning: 1, info: 2, ok: 3 };
@@ -151,8 +185,8 @@ const sortChecks = (c: Check[]) => [...c].sort((a, b) => ORDER[a.level] - ORDER[
 
 /**
  * Copies the project to a new project and rewrites the main file with the journal template.
- * The source project is unchanged. If the target exists and overwrite is set, the old one
- * is moved to projects/.trash (not deleted).
+ * The copy goes next to the source folder (see outputFolder); the source is unchanged. If the
+ * target exists and overwrite is set, the old one is moved to the projects folder's .trash.
  */
 export async function convertProject(
   project: string,
@@ -168,13 +202,11 @@ export async function convertProject(
 
   const name = outputName(project, j, !!options.journalLook);
   if (!isValidProjectName(name)) throw new HttpError(400, `Invalid output project name: ${name}`);
-  const target = resolve(PROJECTS_DIR, name);
-  if (target === dir) throw new HttpError(400, 'Source and target project are the same');
+  const target = outputFolder(dir, name);
+  if (samePath(target, dir)) throw new HttpError(400, 'Source and target project are the same');
   if (existsSync(target)) {
-    if (!overwrite) throw new HttpError(409, `Project "${name}" already exists`);
-    const trash = join(PROJECTS_DIR, '.trash');
-    await mkdir(trash, { recursive: true });
-    await rename(target, join(trash, `${name}_${new Date().toISOString().replace(/[:.]/g, '-')}`));
+    if (!overwrite) throw new HttpError(409, `"${displayPath(target)}" already exists`);
+    await toTrash(target);
   }
 
   await cp(dir, target, {
@@ -195,5 +227,7 @@ export async function convertProject(
       2,
     ),
   );
-  return { project: name, checks: sortChecks(checks), notes: [...draft.notes, ...notes] };
+  // Next to a folder from elsewhere: added to the project list like "Open folder" (its name there may differ).
+  const opened = samePath(dirname(target), resolve(PROJECTS_DIR)) ? name : await linkFolder(target);
+  return { project: opened, path: displayPath(target), checks: sortChecks(checks), notes: [...draft.notes, ...notes] };
 }

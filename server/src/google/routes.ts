@@ -28,9 +28,9 @@ export function registerGoogle(app: FastifyInstance, readMain: (dir: string) => 
     }
   });
 
-  // A new, duplicated or added project goes to Drive too when automatic backup is on.
+  // A new, duplicated, converted or added project goes to Drive too when automatic backup is on.
   app.addHook('onResponse', async (req, reply) => {
-    if (req.method === 'POST' && reply.statusCode < 300 && /^\/api\/projects(\/link|\/[^/]+\/duplicate)?$/.test(req.url)) scheduleBackup();
+    if (req.method === 'POST' && reply.statusCode < 300 && /^\/api\/projects(\/link|\/[^/]+\/(duplicate|convert))?$/.test(req.url)) scheduleBackup();
   });
 
   app.get('/api/google/status', async () => {

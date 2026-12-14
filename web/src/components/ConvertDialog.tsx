@@ -158,11 +158,11 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
               <span className={`footer-note ${preview.outputExists && !overwrite ? 'warn-text' : ''}`}>
                 {preview.outputExists && !overwrite ? (
                   <>
-                    <code>projects/{preview.outputProject}</code> already exists: tick “Replace it” above to convert.
+                    <code>{preview.outputPath}</code> already exists: tick “Replace it” above to convert.
                   </>
                 ) : (
                   <>
-                    Output: <code>projects/{preview.outputProject}</code>
+                    Output: <code>{preview.outputPath}</code>
                   </>
                 )}
               </span>
@@ -436,11 +436,15 @@ export function ConvertDialog({ project, main, images, beforeAnalyse, onOpenProj
               {preview.outputExists && !done && (
                 <label className="check warn-box">
                   <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
-                  Project "{preview.outputProject}" already exists. Replace it (the old one is moved to{' '}
-                  <code>projects/.trash</code>).
+                  <span>
+                    <code>{preview.outputPath}</code> already exists. Replace it (the old one is moved to the trash in
+                    SynTeX's projects folder).
+                  </span>
                 </label>
               )}
-              <p className="hint">Your source project isn't changed; the converted version is written to a separate project.</p>
+              <p className="hint">
+                Your source project isn't changed; the converted version is written to a separate folder next to it.
+              </p>
             </div>
           )}
         </div>

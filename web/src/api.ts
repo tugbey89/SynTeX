@@ -173,6 +173,8 @@ export interface ConvertPreview {
   checks: { level: CheckLevel; message: string }[];
   notes: string[];
   outputProject: string;
+  /** Where the copy goes, for showing */
+  outputPath: string;
   outputExists: boolean;
 }
 
