@@ -8,7 +8,7 @@ import { StreamLanguage } from '@codemirror/language';
 import { stex } from '@codemirror/legacy-modes/mode/stex';
 import { lintGutter, setDiagnostics, type Diagnostic as CmDiagnostic } from '@codemirror/lint';
 import type { Diagnostic } from '../api';
-import { commentHighlight, hideComments } from '../lib/comments';
+import { latexHighlight, hideComments } from '../lib/comments';
 import { latexCompletionSource, type CompletionData } from '../lib/completions';
 
 export interface EditorHandle {
@@ -354,7 +354,7 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
               },
             ]),
             texLanguage,
-            commentHighlight,
+            latexHighlight,
             commentsSlot.of(hideRef.current ? hiddenComments : []),
             EditorState.languageData.of(() => [{ autocomplete: completionSource }]),
             EditorView.lineWrapping,

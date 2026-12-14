@@ -5,11 +5,17 @@ interface Props {
   /** Used to remember which folders are open, per project. */
   project: string;
   files: FileEntry[];
+  /** All folders, empty ones too (files alone would hide empty folders) */
+  folders?: string[];
   openPath: string | null;
   main: string | null;
   dirty: Set<string>;
   onOpen: (f: FileEntry) => void;
-  onNewFile: () => void;
+  /** With a folder: start the new file's path there. */
+  onNewFile: (folder?: string) => void;
+  onNewFolder: (parent?: string) => void;
+  /** Only offered for empty folders */
+  onDeleteFolder: (path: string) => void;
   onUpload: (files: File[]) => void;
   onRename: (f: FileEntry) => void;
   onDelete: (f: FileEntry) => void;
@@ -38,13 +44,13 @@ const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
 /** Builds a folder tree from the flat file list; folders first, then files, both by name. */
-function buildTree(files: FileEntry[]): Folder {
+function buildTree(files: FileEntry[], folders: string[]): Folder {
   const root: Folder = { name: '', path: '', folders: [], files: [], count: 0 };
   const index = new Map<string, Folder>([['', root]]);
-  for (const f of files) {
-    const parts = f.path.split('/');
+  /** The folder for "a/b" (`depth` = 2 parts of `parts`), made along with its parents if missing. */
+  const folderAt = (parts: string[], depth: number): Folder => {
     let parent = root;
-    for (let i = 0; i < parts.length - 1; i++) {
+    for (let i = 0; i < depth; i++) {
       const path = parts.slice(0, i + 1).join('/');
       let folder = index.get(path);
       if (!folder) {
@@ -54,7 +60,15 @@ function buildTree(files: FileEntry[]): Folder {
       }
       parent = folder;
     }
-    parent.files.push(f);
+    return parent;
+  };
+  for (const d of folders) {
+    const parts = d.split('/');
+    folderAt(parts, parts.length);
+  }
+  for (const f of files) {
+    const parts = f.path.split('/');
+    folderAt(parts, parts.length - 1).files.push(f);
   }
   const finish = (d: Folder): number => {
     d.folders.sort((a, b) => byName(a.name, b.name));
@@ -85,10 +99,11 @@ function loadExpanded(project: string): Set<string> {
 }
 
 export function FileTree(props: Props) {
-  const { project, files, openPath, main, dirty, onOpen, onNewFile, onUpload, onRename, onDelete, onSetMain, peers } = props;
+  const { project, files, folders = [], openPath, main, dirty, onOpen, onNewFile, onNewFolder, onDeleteFolder, onUpload, onRename, onDelete, onSetMain, peers } =
+    props;
   const picker = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
-  const tree = useMemo(() => buildTree(files), [files]);
+  const tree = useMemo(() => buildTree(files, folders), [files, folders]);
   // Folders start closed; the ones holding the main file or the open file open by themselves.
   const [expanded, setExpanded] = useState(() => loadExpanded(project));
 
@@ -127,7 +142,20 @@ export function FileTree(props: Props) {
             <span className="chevron">{open ? '▾' : '▸'}</span>
             <span className="icon">📁</span>
             <span className="name">{sub.name}</span>
-            <span className="count">{sub.count}</span>
+            <span className="count">{sub.count || ''}</span>
+            <span className="row-actions" onClick={(e) => e.stopPropagation()}>
+              <button className="icon-btn" title={`New file in ${sub.path}`} onClick={() => onNewFile(sub.path)}>
+                ＋
+              </button>
+              <button className="icon-btn" title={`New folder in ${sub.path}`} onClick={() => onNewFolder(sub.path)}>
+                📁
+              </button>
+              {sub.count === 0 && sub.folders.length === 0 && (
+                <button className="icon-btn" title="Delete this empty folder" onClick={() => onDeleteFolder(sub.path)}>
+                  🗑
+                </button>
+              )}
+            </span>
           </li>,
           ...(open ? renderFolder(sub, depth + 1) : []),
         ];
@@ -185,8 +213,11 @@ export function FileTree(props: Props) {
       <div className="sidebar-title">
         <span>Files</span>
         <span className="spacer" />
-        <button className="icon-btn" title="New file" onClick={onNewFile}>
+        <button className="icon-btn" title="New file" onClick={() => onNewFile()}>
           ＋
+        </button>
+        <button className="icon-btn" title="New folder" onClick={() => onNewFolder()}>
+          📁
         </button>
         <button className="icon-btn" title="Upload files (figures, .bib…)" onClick={() => picker.current?.click()}>
           ⇪

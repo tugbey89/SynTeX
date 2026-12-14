@@ -278,6 +278,10 @@ export const api = {
   setMain: (project: string, main: string) => req<{ main: string }>(`${p(project)}/config`, json('PUT', { main })),
   createFile: (project: string, path: string, content = '') =>
     req<{ ok: true }>(`${p(project)}/file?path=${encodeURIComponent(path)}`, json('PUT', { content, create: true })),
+  createFolder: (project: string, path: string) =>
+    req<{ ok: true }>(`${p(project)}/folder?path=${encodeURIComponent(path)}`, { method: 'POST' }),
+  removeFolder: (project: string, path: string) =>
+    req<{ ok: true }>(`${p(project)}/folder?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
   rename: (project: string, from: string, to: string) => req<{ ok: true }>(`${p(project)}/rename`, json('POST', { from, to })),
   remove: (project: string, path: string) =>
     req<{ ok: true; trashedAs: string }>(`${p(project)}/file?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
@@ -326,7 +330,7 @@ export const api = {
     req<{ project: string }>(`${p(project)}/convert`, json('POST', { main, journal, options, overwrite })),
   agents: () => req<{ agents: AgentInfo[] }>('/api/agents').then((r) => r.agents),
   agentModels: (id: string) => req<{ models: AgentModel[] }>(`/api/agents/${encodeURIComponent(id)}/models`).then((r) => r.models),
-  files: (project: string) => req<{ files: FileEntry[]; main: string | null }>(`${p(project)}/files`),
+  files: (project: string) => req<{ files: FileEntry[]; folders?: string[]; main: string | null }>(`${p(project)}/files`),
   read: (project: string, path: string) =>
     req<{ content: string }>(`${p(project)}/file?path=${encodeURIComponent(path)}`).then((r) => r.content),
   /** With ifMatch (SHA-1 of the text expected on disk), fails with ChangedOnDisk if the file changed. */

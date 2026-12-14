@@ -82,6 +82,8 @@ export function App() {
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [project, setProject] = useState<string | null>(null);
   const [files, setFiles] = useState<FileEntry[]>([]);
+  /** All folders, empty ones too */
+  const [folders, setFolders] = useState<string[]>([]);
   const [main, setMain] = useState<string | null>(null);
   /** File selected in the file tree (text or image). */
   const [selected, setSelected] = useState<string | null>(null);
@@ -177,6 +179,7 @@ export function App() {
     const r = await api.files(proj);
     mtimes.current = new Map(r.files.map((f) => [f.path, f.mtime]));
     setFiles(r.files);
+    setFolders(r.folders ?? []);
     setMain(r.main);
     return r;
   }, []);
@@ -387,12 +390,14 @@ export function App() {
 
   // --- File operations ---------------------------------------------------
 
-  const newFile = () => {
+  /** `folder`: start the path in this folder (the folder row's ＋). */
+  const newFile = (folder?: string) => {
     if (!project) return;
     setDialog(
       <PromptDialog
         title="New file"
         label="File path"
+        initial={folder ? `${folder}/` : ''}
         placeholder="sections/introduction.tex"
         hint="Include a folder to create it there (e.g. sections/method.tex). Without an extension, .tex is added. Include it in the main file with \input{sections/method}."
         confirmLabel="Create"
@@ -408,6 +413,37 @@ export function App() {
         }}
       />,
     );
+  };
+
+  const newFolder = (parent?: string) => {
+    if (!project) return;
+    setDialog(
+      <PromptDialog
+        title="New folder"
+        label="Folder path"
+        initial={parent ? `${parent}/` : ''}
+        placeholder="sections"
+        hint="Use / for a folder inside another (e.g. figures/si). Add files to it with the folder's ＋ button, or by uploading."
+        confirmLabel="Create"
+        onClose={closeDialog}
+        onSubmit={async (value) => {
+          const path = value.replace(/\/+$/, '');
+          await api.createFolder(project, path);
+          await refreshFiles(project);
+          closeDialog();
+        }}
+      />,
+    );
+  };
+
+  const deleteFolder = async (path: string) => {
+    if (!project) return;
+    try {
+      await api.removeFolder(project, path);
+      await refreshFiles(project);
+    } catch (e) {
+      setMessage((e as Error).message);
+    }
   };
 
   const doUpload = async (proj: string, list: { file: File; path: string }[]) => {
@@ -770,6 +806,9 @@ export function App() {
       setFiles(r.files);
       setMain(r.main);
     }
+    // Folders made or removed outside SynTeX (keep the same array when nothing changed)
+    const nextFolders = r.folders ?? [];
+    setFolders((prev) => (prev.join('\n') === nextFolders.join('\n') ? prev : nextFolders));
     if (conflicts.length) {
       setMessage(
         `${conflicts.join(', ')} changed on disk, but you have unsaved changes to ${conflicts.length === 1 ? 'it' : 'them'} in the editor, so ${conflicts.length === 1 ? 'it was' : 'they were'} not reloaded. Saving keeps your version and overwrites the change on disk.`,
@@ -1340,11 +1379,14 @@ export function App() {
               key={project}
               project={project}
               files={files}
+              folders={folders}
               openPath={selected}
               main={main}
               dirty={dirty}
               onOpen={(f) => openFile(project, f)}
               onNewFile={newFile}
+              onNewFolder={newFolder}
+              onDeleteFolder={deleteFolder}
               onUpload={upload}
               onRename={renameFile}
               onDelete={deleteFile}

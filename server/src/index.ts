@@ -1,7 +1,7 @@
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { createReadStream, existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, normalizeApiKey, setApiKey, setModels, type Provider } from './ai/client.ts';
@@ -104,6 +104,18 @@ async function listFiles(dir: string, base = dir, budget = { left: MAX_FILES }):
     }
   }
   return out.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** Every folder in the project, empty ones too ("figures", "sections/appendix"), so the tree can show them. */
+async function listFolders(dir: string, base = dir, budget = { left: MAX_FILES }): Promise<string[]> {
+  const out: string[] = [];
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    if (!e.isDirectory() || e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue;
+    if (--budget.left < 0) break;
+    const full = join(dir, e.name);
+    out.push(relative(base, full).split(sep).join('/'), ...(await listFolders(full, base, budget)));
+  }
+  return out;
 }
 
 // --- Project settings (.syntex/config.json) --------------------------------
@@ -229,7 +241,7 @@ registerGoogle(app, (dir) => mainFile(dir));
 app.get<P>('/api/projects/:project/files', async (req) => {
   const dir = projectDir(req.params.project);
   const files = await listFiles(dir);
-  return { files, main: await mainFile(dir, files) };
+  return { files, folders: await listFolders(dir), main: await mainFile(dir, files) };
 });
 
 app.put<P & { Body: ProjectConfig }>('/api/projects/:project/config', async (req) => {
@@ -335,6 +347,29 @@ app.post<P & { Body: { from?: string; to?: string } }>('/api/projects/:project/r
   await history(() => moveHistory(dir, requirePath(req.body.from), toRel));
   const cfg = await readConfig(dir);
   if (cfg.main === req.body.from) await writeConfig(dir, { ...cfg, main: req.body.to!.trim() });
+  return { ok: true };
+});
+
+app.post<PF>('/api/projects/:project/folder', async (req) => {
+  const dir = projectDir(req.params.project);
+  const rel = requirePath(req.query.path).replace(/\/+$/, '');
+  const full = safeJoin(dir, rel);
+  if (full === dir) throw new HttpError(400, 'path is required');
+  if (rel.split('/').some((part) => part.startsWith('.'))) throw new HttpError(400, "Folder names can't start with a dot");
+  if (existsSync(full)) throw new HttpError(409, 'A file or folder with this name already exists');
+  checkNewPath(rel);
+  await mkdir(full, { recursive: true });
+  return { ok: true };
+});
+
+/** Only empty folders are removed; files inside one are deleted (to the trash) one by one first. */
+app.delete<PF>('/api/projects/:project/folder', async (req) => {
+  const dir = projectDir(req.params.project);
+  const full = safeJoin(dir, requirePath(req.query.path));
+  if (full === dir) throw new HttpError(400, 'path is required');
+  if (!existsSync(full)) throw new HttpError(404, 'Folder not found');
+  if ((await readdir(full)).length) throw new HttpError(409, "The folder isn't empty (it may hold hidden files)");
+  await rmdir(full);
   return { ok: true };
 });
 

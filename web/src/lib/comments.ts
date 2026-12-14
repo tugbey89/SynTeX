@@ -4,11 +4,28 @@ import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemir
 import { tags } from '@lezer/highlight';
 
 /**
- * Comments in grey italics. The default highlight style shows them in a brown that is hard to tell
- * apart from optional arguments such as [english].
+ * Colours for LaTeX source (tokens from the stex mode). It replaces CodeMirror's default style,
+ * which is only a fallback and switches off as soon as any other style is present. Comments are grey
+ * italics, so they aren't confused with optional arguments such as [english].
  */
-export const commentHighlight: Extension = Prec.high(
-  syntaxHighlighting(HighlightStyle.define([{ tag: tags.comment, color: '#6e7781', fontStyle: 'italic' }])),
+export const latexHighlight: Extension = Prec.high(
+  syntaxHighlighting(
+    HighlightStyle.define([
+      // \section, \usepackage, \textbf …
+      { tag: tags.tagName, color: '#0550ae' },
+      // {article}, {figure}, labels, citation keys
+      { tag: tags.atom, color: '#116329' },
+      // $ … $, \[ \], & and other math/alignment markers
+      { tag: tags.keyword, color: '#cf222e' },
+      // letters inside math
+      { tag: tags.special(tags.variableName), color: '#8250df' },
+      { tag: tags.number, color: '#953800' },
+      { tag: [tags.string, tags.standard(tags.variableName)], color: '#0a3069' },
+      { tag: tags.bracket, color: '#57606a' },
+      { tag: tags.invalid, color: '#cf222e', textDecoration: 'underline wavy' },
+      { tag: tags.comment, color: '#6e7781', fontStyle: 'italic' },
+    ]),
+  ),
 );
 
 /** Where a LaTeX comment starts in a line: the first % that isn't escaped as \%. -1 if none. */
