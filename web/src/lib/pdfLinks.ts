@@ -32,7 +32,7 @@ export async function addLinkLayer(wrap: HTMLElement, page: PDFPageProxy, viewpo
     : [];
 
   let group = 0;
-  let prev: { rect: number[]; pdfRect: Rect; cite: boolean } | null = null;
+  let prev: { rect: number[]; pdfRect: Rect; cite: boolean; num: NumberRun | null } | null = null;
   for (const a of annots) {
     const [x1, y1] = viewport.convertToViewportPoint(a.rect[0], a.rect[1]) as number[];
     const [x2, y2] = viewport.convertToViewportPoint(a.rect[2], a.rect[3]) as number[];
@@ -58,6 +58,7 @@ export async function addLinkLayer(wrap: HTMLElement, page: PDFPageProxy, viewpo
       el.title = '';
     }
     const cite = typeof a.dest === 'string' && a.dest.startsWith('cite.');
+    let num: NumberRun | null = null;
     if (cite) {
       // Same bracket: the previous link was a citation on the same line, close by.
       const near =
@@ -68,13 +69,21 @@ export async function addLinkLayer(wrap: HTMLElement, page: PDFPageProxy, viewpo
       if (!near) group++;
       el.dataset.cite = (a.dest as string).slice(5);
       el.dataset.group = `${wrap.dataset.page}-${group}`;
-      el.dataset.label = textIn(items, a.rect).replace(/^[[(,;\s]+|[\]),;\s]+$/g, '');
+      const text = textIn(items, a.rect).replace(/^[[(,;\s]+|[\]),;\s]+$/g, '');
+      // The character positions are estimates, so "6" can come out as "h6" with a letter of the
+      // word before. A numbered citation is the run of digits the link covers best.
+      if (/\d/.test(text) && (text.match(/\p{L}/gu)?.length ?? 0) <= 4) num = numberIn(items, a.rect);
+      el.dataset.label = num?.label ?? text;
       // "[1–4]" links only 1 and 4: mark the range so the popup can list 2 and 3 as well
-      if (near && prev && /[–—-]/.test(textIn(items, [prev.pdfRect[2], a.rect[1], a.rect[0], a.rect[3]]))) {
-        el.dataset.rangeFromPrev = '1';
-      }
+      const range =
+        near && prev
+          ? prev.num && num
+            ? /^\s*[–—-]\s*$/.test(textBetween(items, prev.num, num))
+            : /[–—-]/.test(textIn(items, [prev.pdfRect[2], a.rect[1], a.rect[0], a.rect[3]]))
+          : false;
+      if (range) el.dataset.rangeFromPrev = '1';
     }
-    prev = { rect: [left, top, left + w, top + h], pdfRect: a.rect, cite };
+    prev = { rect: [left, top, left + w, top + h], pdfRect: a.rect, cite, num };
     wrap.appendChild(el);
   }
 }
@@ -106,6 +115,63 @@ function charSpans(t: TextItem): { c: string; x1: number; x2: number }[] {
   });
 }
 
+/**
+ * Whether a text baseline at y belongs to the line of a link box from ry1 to ry2. The box reaches
+ * up to the line above, whose baseline can fall inside it, so only its lower part counts.
+ */
+function onLine(y: number, ry1: number, ry2: number): boolean {
+  return y >= ry1 - 1 && y <= ry1 + (ry2 - ry1) * 0.6;
+}
+
+/** A run of digits in the page's text: which item, which characters [start, end). */
+interface NumberRun {
+  label: string;
+  item: number;
+  start: number;
+  end: number;
+}
+
+/** The run of digits that overlaps rect (PDF coordinates) the most, on the rect's line. */
+function numberIn(items: TextItem[], rect: Rect): NumberRun | null {
+  const [rx1, ry1, rx2, ry2] = [
+    Math.min(rect[0], rect[2]), Math.min(rect[1], rect[3]), Math.max(rect[0], rect[2]), Math.max(rect[1], rect[3]),
+  ];
+  let best: (NumberRun & { overlap: number; dist: number }) | null = null;
+  for (let item = 0; item < items.length; item++) {
+    const t = items[item];
+    const y = t.transform[5];
+    const x = t.transform[4];
+    if (!onLine(y, ry1, ry2) || x > rx2 || x + t.width < rx1) continue;
+    const spans = charSpans(t);
+    for (let i = 0; i < spans.length; i++) {
+      if (!/\d/.test(spans[i].c)) continue;
+      let j = i;
+      while (j + 1 < spans.length && /\d/.test(spans[j + 1].c)) j++;
+      const x1 = spans[i].x1;
+      const x2 = spans[j].x2;
+      const overlap = Math.min(x2, rx2) - Math.max(x1, rx1);
+      const dist = Math.abs((x1 + x2) / 2 - (rx1 + rx2) / 2);
+      if (overlap > 0 && (!best || overlap > best.overlap + 0.01 || (overlap > best.overlap - 0.01 && dist < best.dist))) {
+        best = { label: spans.slice(i, j + 1).map((s) => s.c).join(''), item, start: i, end: j + 1, overlap, dist };
+      }
+      i = j;
+    }
+  }
+  if (!best) return null;
+  const { label, item, start, end } = best;
+  return { label, item, start, end };
+}
+
+/** The text from the end of run a to the start of run b, if b follows a closely. */
+function textBetween(items: TextItem[], a: NumberRun, b: NumberRun): string {
+  const chars = (i: number) => [...items[i].str];
+  if (a.item === b.item) return b.start >= a.end ? chars(a.item).slice(a.end, b.start).join('') : '';
+  if (b.item < a.item || b.item - a.item > 2) return '';
+  let out = chars(a.item).slice(a.end).join('');
+  for (let i = a.item + 1; i < b.item; i++) out += items[i].str;
+  return out + chars(b.item).slice(0, b.start).join('');
+}
+
 /** The page's characters whose middle falls inside rect (PDF coordinates). */
 function textIn(items: TextItem[], rect: Rect): string {
   const [rx1, ry1, rx2, ry2] = [
@@ -115,7 +181,7 @@ function textIn(items: TextItem[], rect: Rect): string {
   for (const t of items) {
     const x = t.transform[4];
     const y = t.transform[5];
-    if (y < ry1 - 1 || y > ry2 + 1 || x > rx2 || x + t.width < rx1) continue;
+    if (!onLine(y, ry1, ry2) || x > rx2 || x + t.width < rx1) continue;
     for (const ch of charSpans(t)) {
       const mid = (ch.x1 + ch.x2) / 2;
       if (mid >= rx1 && mid <= rx2) out += ch.c;
@@ -131,7 +197,8 @@ function textIn(items: TextItem[], rect: Rect): string {
 export async function bibliographyOrder(doc: PDFDocumentProxy): Promise<string[]> {
   const dests = await doc.getDestinations();
   const pageOf = new Map<string, Promise<number>>();
-  const rows: { key: string; page: number; top: number }[] = [];
+  const rows: { key: string; page: number; column: number; top: number }[] = [];
+  const midOf = new Map<number, Promise<number>>();
   for (const [name, dest] of dests) {
     if (!name.startsWith('cite.') || !Array.isArray(dest)) continue;
     const ref = dest[0];
@@ -142,9 +209,22 @@ export async function bibliographyOrder(doc: PDFDocumentProxy): Promise<string[]
       page = pageOf.get(id) ?? doc.getPageIndex(ref);
       pageOf.set(id, page);
     }
-    rows.push({ key: name.slice(5), page: await page, top: typeof dest[3] === 'number' ? dest[3] : 0 });
+    const index = await page;
+    // In a two-column bibliography the right column follows the left one
+    let mid = midOf.get(index);
+    if (!mid) {
+      mid = doc.getPage(index + 1).then((p) => (p.view[0] + p.view[2]) / 2);
+      midOf.set(index, mid);
+    }
+    const x = typeof dest[2] === 'number' ? dest[2] : 0;
+    rows.push({
+      key: name.slice(5),
+      page: index,
+      column: x > (await mid) ? 1 : 0,
+      top: typeof dest[3] === 'number' ? dest[3] : 0,
+    });
   }
-  rows.sort((a, b) => a.page - b.page || b.top - a.top);
+  rows.sort((a, b) => a.page - b.page || a.column - b.column || b.top - a.top);
   return rows.map((r) => r.key);
 }
 
