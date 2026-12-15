@@ -221,3 +221,40 @@ export async function reviewForJournal(
     ReviewSchema,
   );
 }
+
+// --- 4. A word in the PDF, in its sentence (Alt+double-click) ---------------------------------
+
+const WordSchema = z.object({
+  lemma: z.string().describe('The dictionary form of the word, e.g. "anneal" for "annealed"; the word itself if it is already one.'),
+  pos: z.string().describe('Part of speech in this sentence, in English: noun, verb, adjective, adverb …'),
+  turkish: z
+    .array(z.string())
+    .describe('Turkish equivalents of the word as used in this sentence, best first (1-4). Use the established Turkish term in the field when there is one.'),
+  turkish_note: z
+    .string()
+    .describe('In Turkish, one short sentence on what the word means here; empty if the translation says it all.'),
+  english: z.string().describe('In English, a plain definition of the word as used in this sentence (one sentence).'),
+  synonyms: z.array(z.string()).describe('Up to 4 English synonyms that would fit in this sentence; empty if none fit.'),
+});
+export type WordExplanation = z.infer<typeof WordSchema>;
+
+const WORD_SYSTEM = `You are a bilingual (English–Turkish) dictionary for scientists reading physics, chemistry and nanoscience papers.
+You get one English word and the sentence it appears in, taken from a PDF (so it may have broken hyphenation, missing math or stray symbols).
+- Give the meaning the word has in this sentence and field, not a general list of meanings.
+- For technical terms, give the term Turkish scientists actually use (e.g. "annealing" → "tavlama", "bandgap" → "bant aralığı").
+- Keep every answer short.`;
+
+export async function explainWord(input: { word?: string; context?: string }): Promise<WordExplanation> {
+  const word = (input.word ?? '').trim();
+  if (!word || word.length > 60) throw new HttpError(400, 'No word to explain.');
+  const context = (input.context ?? '').replace(/\s+/g, ' ').trim().slice(0, 1500);
+  return generateJson(
+    'rewrite',
+    {
+      system: WORD_SYSTEM,
+      user: `<word>${word}</word>${context ? `\n\n<sentence>\n${context}\n</sentence>` : ''}`,
+    },
+    WordSchema,
+    'translate',
+  );
+}

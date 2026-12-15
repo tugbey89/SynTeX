@@ -141,6 +141,26 @@ export interface RefDetails {
   source: 'openalex' | 'crossref' | null;
 }
 
+/** A word clicked in the PDF, from the free dictionaries (see server/src/dictionary.ts) */
+export interface WordLookup {
+  word: string;
+  lemma: string | null;
+  phonetic: string | null;
+  english: { pos: string; definitions: { text: string; example?: string }[]; synonyms: string[] }[];
+  turkish: string[];
+  errors: { english?: string; turkish?: string };
+}
+
+/** The same word explained by AI in its sentence */
+export interface WordExplanation {
+  lemma: string;
+  pos: string;
+  turkish: string[];
+  turkish_note: string;
+  english: string;
+  synonyms: string[];
+}
+
 export interface Journal {
   id: string;
   name: string;
@@ -370,6 +390,8 @@ export const api = {
     req<{ result: { file: string; line: number } | null }>(
       `${p(project)}/synctex/inverse?${new URLSearchParams({ main, page: String(page), x: x.toFixed(2), y: y.toFixed(2) })}`,
     ),
+  dictionary: (word: string) => req<WordLookup>(`/api/dictionary?${new URLSearchParams({ word })}`),
+  aiWord: (word: string, context: string) => req<WordExplanation>('/api/ai/word', json('POST', { word, context })),
   aiStatus: () => req<AiStatus>('/api/ai/status'),
   aiSetModels: (models: Partial<Record<AiTask, string>>) =>
     req<{ models: Record<AiTask, string> }>('/api/ai/models', json('PUT', models)),

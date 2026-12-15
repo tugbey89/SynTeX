@@ -6,10 +6,11 @@ import { basename, dirname, extname, join, relative, resolve, sep } from 'node:p
 import { Readable } from 'node:stream';
 import { AI_SLOTS, DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, getRoutes, normalizeApiKey, setApiKey, setModels, setRoute, settingsFile, type Provider } from './ai/client.ts';
 import { checkApiKey } from './ai/llm.ts';
-import { fixCompileError, reviewForJournal, rewrite, type FixInput, type RewriteEvent, type RewriteInput } from './ai/features.ts';
+import { explainWord, fixCompileError, reviewForJournal, rewrite, type FixInput, type RewriteEvent, type RewriteInput } from './ai/features.ts';
 import { compile, findTectonic, tectonicVersion } from './compiler.ts';
 import { analyse, convertInPlace, convertProject, getJournal, previewConversion } from './convert/index.ts';
 import { JOURNALS, type ConvertOptions } from './convert/journals.ts';
+import { lookupWord } from './dictionary.ts';
 import { fetchDoi } from './doi.ts';
 import { referenceDetails } from './references.ts';
 import {
@@ -179,6 +180,9 @@ app.get<{ Querystring: { doi?: string; title?: string } }>('/api/reference', asy
 });
 
 // --- Projeler ------------------------------------------------------------
+
+/** A word clicked in the PDF: English definitions and Turkish translations from free dictionaries */
+app.get<{ Querystring: { word?: string } }>('/api/dictionary', async (req) => lookupWord(req.query.word ?? ''));
 
 app.get('/api/projects', () => listProjectSummaries());
 
@@ -520,6 +524,15 @@ app.post<{ Body: FixInput }>('/api/ai/fix', async (req) => {
   if (!b?.path || typeof b.content !== 'string' || !Array.isArray(b.diagnostics)) throw new HttpError(400, 'Incomplete request');
   try {
     return await fixCompileError(b);
+  } catch (e) {
+    throw aiError(e);
+  }
+});
+
+/** A word clicked in the PDF, translated and defined in its sentence */
+app.post<{ Body: { word?: string; context?: string } }>('/api/ai/word', async (req) => {
+  try {
+    return await explainWord(req.body ?? {});
   } catch (e) {
     throw aiError(e);
   }

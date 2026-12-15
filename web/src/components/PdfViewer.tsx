@@ -2,10 +2,13 @@ import { memo, useCallback, useEffect, useImperativeHandle, useRef, useState, ty
 import { GlobalWorkerOptions, getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { CiteEntry } from '../lib/bibDisplay';
+import { wordAt, type Glyph } from '../../../shared/pdfWords.ts';
 import { addLinkLayer, bibliographyOrder, resolveDest } from '../lib/pdfLinks';
+import { pageGlyphs } from '../lib/pdfText';
 import { keys } from '../lib/platform';
 import { CitePopup, type CiteLinkInfo } from './CitePopup';
 import { Icon } from './Icon';
+import { WordPopup } from './WordPopup';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -34,6 +37,12 @@ interface Props {
   lookupCite?: (key: string) => CiteEntry | null;
   /** Open the .bib file at this entry */
   onShowInBib?: (entry: CiteEntry) => void;
+}
+
+interface OpenWord {
+  word: string;
+  context: string;
+  pos: { left: number; top: number; above: boolean; width: number };
 }
 
 interface OpenCite {
@@ -81,6 +90,9 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   const [cite, setCite] = useState<OpenCite | null>(null);
   const openTimer = useRef<number | undefined>(undefined);
   const closeTimer = useRef<number | undefined>(undefined);
+  const [word, setWord] = useState<OpenWord | null>(null);
+  /** Each page's characters, read once per PDF for the word popup */
+  const glyphs = useRef<{ doc: PDFDocumentProxy; pages: Map<number, Promise<Glyph[]>> } | null>(null);
 
   /** Renders all pages into a new layer and swaps it in when done (no flicker). */
   const render = useCallback(async () => {
@@ -109,7 +121,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
       wrap.dataset.scale = String(viewport.scale);
       wrap.style.width = `${pw / dpr}px`;
       wrap.style.height = `${ph / dpr}px`;
-      wrap.title = 'Double-click to jump to the source line';
+      wrap.title = `Double-click: jump to the source line\n${keys('Alt+double-click')}: translate the word`;
       const canvas = document.createElement('canvas');
       canvas.className = 'pdf-page';
       canvas.width = pw;
@@ -137,6 +149,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     const ratio = sc.scrollHeight > 0 ? sc.scrollTop / sc.scrollHeight : 0;
     host.replaceChildren(layer);
     setCite(null);
+    setWord(null);
     sc.scrollTop = ratio * sc.scrollHeight;
     snapToPixels(layer);
   }, [zoom]);
@@ -289,7 +302,51 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     if (cite) scheduleClose();
   };
 
+  const closeWord = useCallback(() => {
+    pagesHost.current?.querySelectorAll('.pdf-word-mark').forEach((el) => el.remove());
+    setWord(null);
+  }, []);
+
+  /** Alt+double-click: the word under the pointer, marked on the page, with its translation below it */
+  const openWord = async (wrap: HTMLElement, x: number, y: number) => {
+    const doc = docRef.current;
+    const sc = scroller.current;
+    if (!doc || !sc) return;
+    if (glyphs.current?.doc !== doc) glyphs.current = { doc, pages: new Map() };
+    const n = Number(wrap.dataset.page);
+    let p = glyphs.current.pages.get(n);
+    if (!p) {
+      p = doc.getPage(n).then(pageGlyphs);
+      glyphs.current.pages.set(n, p);
+    }
+    const hit = wordAt(await p.catch(() => []), x, y);
+    closeWord();
+    if (!hit || !wrap.isConnected) return;
+    const k = Number(wrap.dataset.scale);
+    const marks = hit.boxes.map((b) => {
+      const el = document.createElement('div');
+      el.className = 'pdf-word-mark';
+      el.style.left = `${b.x * k - 1}px`;
+      el.style.top = `${b.y * k}px`;
+      el.style.width = `${b.w * k + 2}px`;
+      el.style.height = `${b.h * k}px`;
+      wrap.appendChild(el);
+      return el;
+    });
+    const s = sc.getBoundingClientRect();
+    const r = marks[0].getBoundingClientRect();
+    const width = Math.min(420, sc.clientWidth - 16);
+    const left = Math.max(sc.scrollLeft + 8, Math.min(r.left - s.left + sc.scrollLeft - 12, sc.scrollLeft + sc.clientWidth - width - 8));
+    const last = marks.at(-1)!.getBoundingClientRect();
+    const below = s.bottom - last.bottom;
+    const above = below < 300 && r.top - s.top > below;
+    const top = (above ? r.top - s.top - 6 : last.bottom - s.top + 6) + sc.scrollTop;
+    setCite(null);
+    setWord({ word: hit.word, context: hit.context, pos: { left, top, above, width } });
+  };
+
   const onClick = (e: React.MouseEvent) => {
+    if (word) closeWord();
     const el = (e.target as HTMLElement).closest<HTMLElement>('.pdf-link[data-dest]');
     if (!el?.dataset.dest) return;
     e.preventDefault();
@@ -306,11 +363,13 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     // A double-click on a link already followed it with the first click
     if ((e.target as HTMLElement).closest('.pdf-link')) return;
     const wrap = (e.target as HTMLElement).closest<HTMLElement>('.pdf-page-wrap');
-    if (!wrap || !onInverseRef.current) return;
+    if (!wrap) return;
     const rect = wrap.getBoundingClientRect();
     const k = Number(wrap.dataset.scale);
+    const [x, y] = [(e.clientX - rect.left) / k, (e.clientY - rect.top) / k];
     window.getSelection()?.removeAllRanges();
-    onInverseRef.current(Number(wrap.dataset.page), (e.clientX - rect.left) / k, (e.clientY - rect.top) / k);
+    if (e.altKey) void openWord(wrap, x, y);
+    else onInverseRef.current?.(Number(wrap.dataset.page), x, y);
   };
 
   useEffect(() => {
@@ -362,6 +421,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
         {!url && <div className="placeholder">No PDF yet. Press {keys('Ctrl+S')} to compile.</div>}
         {error && <div className="placeholder error">Couldn't load the PDF: {error}</div>}
         <div ref={pagesHost} onDoubleClick={onDoubleClick} onMouseOver={onMouseOver} onMouseOut={onMouseOut} onClick={onClick} />
+        {word && <WordPopup word={word.word} context={word.context} pos={word.pos} onClose={closeWord} />}
         {cite && lookupCite && (
           <CitePopup
             links={cite.links}

@@ -963,3 +963,24 @@ a.cite-title:hover { text-decoration: underline; }
   background: var(--panel); color: var(--accent, #1a56db); font: inherit; font-size: 12.5px; text-decoration: none; cursor: pointer; }
 .cite-btn:hover { background: var(--hover); }
 .cite-btn.primary { background: var(--accent-soft); border-color: transparent; }
+
+/* --- The word popup (Alt+double-click on the PDF) --- */
+.pdf-word-mark { position: absolute; pointer-events: none; background: rgba(37, 99, 235, 0.18); border-radius: 2px; }
+.word-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.word-title .muted { font-size: 12.5px; }
+.word-body { gap: 10px; max-height: 340px; overflow-y: auto; }
+.word-body section { display: flex; flex-direction: column; gap: 2px; }
+.word-body h4 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted);
+  display: flex; align-items: center; gap: 4px; }
+.word-body h4 .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.word-tr { font-size: 14px; font-weight: 600; }
+.word-note, .word-def { color: var(--text-soft); }
+.word-ai { padding: 8px 10px; border-radius: 8px; background: var(--accent-soft); }
+.word-sense ol { margin: 2px 0 0; padding-left: 20px; color: var(--text-soft); }
+.word-pos { font-style: italic; color: var(--muted); font-size: 12px; }
+.word-example { color: var(--muted); font-style: italic; }
+.word-syn { color: var(--muted); font-size: 12px; }
+.word-error { color: var(--fail); font-size: 12px; }
+.word-actions { align-items: center; }
+.word-actions .cite-btn { color: var(--accent, #1a56db); }
+.word-always { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; margin-left: auto; }

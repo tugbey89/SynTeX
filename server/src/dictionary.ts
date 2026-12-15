@@ -1,0 +1,187 @@
+import { WORD_RE } from '../../shared/pdfWords.ts';
+import { HttpError } from './paths.ts';
+
+/**
+ * The word popup over the PDF (Alt+double-click): an English definition from the Free Dictionary
+ * API and Turkish translations from MyMemory. Both are free and need no key.
+ */
+
+export interface WordSense {
+  /** noun, verb … */
+  pos: string;
+  definitions: { text: string; example?: string }[];
+  synonyms: string[];
+}
+
+export interface WordLookup {
+  word: string;
+  /** The dictionary form the definitions were found under, when it differs from the word ("annealed" → "anneal") */
+  lemma: string | null;
+  phonetic: string | null;
+  english: WordSense[];
+  turkish: string[];
+  /** Why a part is empty: the service couldn't be reached or ran out of its daily quota */
+  errors: { english?: string; turkish?: string };
+}
+
+/** Overridable in tests. */
+export const dictionaryEndpoints = {
+  definitions: 'https://api.dictionaryapi.dev/api/v2/entries/en',
+  translate: 'https://api.mymemory.translated.net/get',
+};
+
+const MAX_SENSES = 4;
+const MAX_DEFINITIONS = 3;
+const MAX_TRANSLATIONS = 6;
+
+const TTL = 24 * 3600_000;
+const cache = new Map<string, { at: number; value: Promise<WordLookup> }>();
+
+
+export function lookupWord(raw: string): Promise<WordLookup> {
+  const word = raw.trim().replace(/’/g, "'");
+  if (!WORD_RE.test(word) || word.length > 60) throw new HttpError(400, 'Not an English word');
+  const id = word.toLowerCase();
+  const hit = cache.get(id);
+  if (hit && Date.now() - hit.at < TTL) return hit.value;
+  const value = lookup(word);
+  const entry = { at: Date.now(), value };
+  cache.set(id, entry);
+  // A failed service is asked again next time rather than after a day
+  value.then((r) => {
+    if (r.errors.english || r.errors.turkish) cache.delete(id);
+  }, () => cache.delete(id));
+  return value;
+}
+
+async function lookup(word: string): Promise<WordLookup> {
+  const [en, tr] = await Promise.all([englishFor(word).then(ok, fail), turkishFor(word).then(ok, fail)]);
+  return {
+    word,
+    lemma: en.value?.lemma && en.value.lemma.toLowerCase() !== word.toLowerCase() ? en.value.lemma : null,
+    phonetic: en.value?.phonetic ?? null,
+    english: en.value?.senses ?? [],
+    turkish: tr.value ?? [],
+    errors: { english: en.error, turkish: tr.error },
+  };
+}
+
+const ok = <T>(value: T) => ({ value, error: undefined });
+const fail = (e: unknown) => ({ value: null, error: e instanceof Error ? e.message : String(e) });
+
+async function getJson(url: string): Promise<{ status: number; body: unknown }> {
+  let res: Response;
+  try {
+    res = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': 'SynTeX' }, signal: AbortSignal.timeout(10_000) });
+  } catch {
+    throw new Error("The dictionary couldn't be reached. Check the internet connection.");
+  }
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    /* not JSON */
+  }
+  return { status: res.status, body };
+}
+
+/**
+ * Dictionary forms to try when a word isn't found as written: "layers" → "layer",
+ * "studies" → "study", "annealing" → "anneal", "doped" → "dope"/"dop".
+ */
+export function lemmaCandidates(word: string): string[] {
+  const w = word.toLowerCase();
+  const out: string[] = [];
+  const add = (s: string) => s.length >= 2 && s !== w && !out.includes(s) && out.push(s);
+  if (w.endsWith('ies')) add(w.slice(0, -3) + 'y');
+  if (w.endsWith('ied')) add(w.slice(0, -3) + 'y');
+  if (/(?:s|x|z|ch|sh)es$/.test(w)) add(w.slice(0, -2));
+  if (w.endsWith('s') && !w.endsWith('ss')) add(w.slice(0, -1));
+  for (const suffix of ['ing', 'ed']) {
+    if (!w.endsWith(suffix)) continue;
+    const stem = w.slice(0, -suffix.length);
+    if (/([b-df-hj-np-tv-z])\1$/.test(stem)) add(stem.slice(0, -1)); // "doped" ok, "mapped" → "map"
+    add(stem);
+    add(stem + 'e');
+  }
+  if (w.endsWith('ly')) add(w.slice(0, -2));
+  return out.slice(0, 4);
+}
+
+interface FreeDictEntry {
+  word?: string;
+  phonetic?: string;
+  phonetics?: { text?: string }[];
+  meanings?: { partOfSpeech?: string; synonyms?: string[]; definitions?: { definition?: string; example?: string; synonyms?: string[] }[] }[];
+}
+
+async function englishFor(word: string): Promise<{ lemma: string; phonetic: string | null; senses: WordSense[] } | null> {
+  for (const candidate of [word, ...lemmaCandidates(word)]) {
+    const { status, body } = await getJson(`${dictionaryEndpoints.definitions}/${encodeURIComponent(candidate.toLowerCase())}`);
+    if (status === 404) continue;
+    if (status === 429) throw new Error('The English dictionary is busy. Try again in a minute.');
+    if (status !== 200 || !Array.isArray(body)) throw new Error(`The English dictionary answered with HTTP ${status}.`);
+    return parseFreeDictionary(candidate, body as FreeDictEntry[]);
+  }
+  return null;
+}
+
+export function parseFreeDictionary(word: string, entries: FreeDictEntry[]): { lemma: string; phonetic: string | null; senses: WordSense[] } {
+  const byPos = new Map<string, WordSense>();
+  let phonetic: string | null = null;
+  for (const e of entries) {
+    phonetic ??= e.phonetic || e.phonetics?.find((p) => p.text)?.text || null;
+    for (const m of e.meanings ?? []) {
+      const pos = m.partOfSpeech || '';
+      let sense = byPos.get(pos);
+      if (!sense) byPos.set(pos, (sense = { pos, definitions: [], synonyms: [] }));
+      for (const d of m.definitions ?? []) {
+        if (d.definition && sense.definitions.length < MAX_DEFINITIONS) {
+          sense.definitions.push(d.example ? { text: d.definition, example: d.example } : { text: d.definition });
+        }
+        for (const s of d.synonyms ?? []) if (!sense.synonyms.includes(s)) sense.synonyms.push(s);
+      }
+      for (const s of m.synonyms ?? []) if (!sense.synonyms.includes(s)) sense.synonyms.push(s);
+    }
+  }
+  const senses = [...byPos.values()]
+    .filter((s) => s.definitions.length)
+    .slice(0, MAX_SENSES)
+    .map((s) => ({ ...s, synonyms: s.synonyms.slice(0, 6) }));
+  return { lemma: entries[0]?.word || word, phonetic, senses };
+}
+
+interface MyMemoryAnswer {
+  responseStatus?: number | string;
+  responseDetails?: string;
+  quotaFinished?: boolean;
+  responseData?: { translatedText?: string };
+  matches?: { segment?: string; translation?: string }[];
+}
+
+async function turkishFor(word: string): Promise<string[]> {
+  const url = `${dictionaryEndpoints.translate}?${new URLSearchParams({ q: word, langpair: 'en|tr' })}`;
+  const { status, body } = await getJson(url);
+  const a = (body ?? {}) as MyMemoryAnswer;
+  if (a.quotaFinished || status === 429 || Number(a.responseStatus) === 429) {
+    throw new Error("The free translation service's daily limit is used up. Try Ask AI, or try again tomorrow.");
+  }
+  if (status !== 200 || Number(a.responseStatus) !== 200) throw new Error(`The translation service answered with HTTP ${status}.`);
+  return parseMyMemory(word, a);
+}
+
+/** The translations of the word itself: MyMemory also returns phrases that merely contain it. */
+export function parseMyMemory(word: string, a: MyMemoryAnswer): string[] {
+  const norm = (s: string) => s.replace(/ /g, ' ').trim().toLocaleLowerCase('en');
+  const trNorm = (s: string) => s.replace(/ /g, ' ').trim().replace(/[.!?;:,]+$/, '');
+  const out: string[] = [];
+  const add = (t?: string) => {
+    if (!t) return;
+    const s = trNorm(t);
+    if (!s || /MYMEMORY WARNING/i.test(s) || norm(s) === norm(word)) return;
+    if (!out.some((x) => x.toLocaleLowerCase('tr') === s.toLocaleLowerCase('tr'))) out.push(s.toLocaleLowerCase('tr'));
+  };
+  add(a.responseData?.translatedText);
+  for (const m of a.matches ?? []) if (m.segment && norm(m.segment) === norm(word)) add(m.translation);
+  return out.slice(0, MAX_TRANSLATIONS);
+}
