@@ -1,6 +1,6 @@
 // Built-in terminal: a shell in a pseudo-terminal (node-pty), started in the project's folder
 // and connected to the interface over a WebSocket. It can also start a coding agent (Claude Code,
-// Antigravity, … see agents.ts) with the compile problems as its first message.
+// Antigravity, … see agents.ts) with a request about selected text as its first message.
 //
 // Security: the server listens on 127.0.0.1 and checks the Host header, but browsers let any
 // website open a WebSocket to 127.0.0.1. A shell must only be reachable from SynTeX's own page,
@@ -12,7 +12,6 @@ import { createRequire } from 'node:module';
 import { platform } from 'node:os';
 import { dirname, join } from 'node:path';
 import { agentChoice, agentEnv, agentList, agentModels, agentShellArgs, findAgent } from './agents.ts';
-import type { Diagnostic } from './compiler.ts';
 import { findTectonic } from './compiler.ts';
 import { HttpError, projectDir } from './paths.ts';
 
@@ -61,32 +60,6 @@ export function isSameOrigin(origin: string | undefined, host: string | undefine
   } catch {
     return false;
   }
-}
-
-/** The agent's first message: the problems, the main file and how to compile. */
-export function agentPrompt(main: string, diagnostics: Diagnostic[], tectonic: string | null = findTectonic()): string {
-  const list = diagnostics.slice(0, 60).map((d) => {
-    const where = d.file ? `${d.file}${d.line != null ? `:${d.line}` : ''}` : '(no file)';
-    const msg = d.message.length > 400 ? `${d.message.slice(0, 400)}…` : d.message;
-    return `- ${d.severity}: ${where}: ${msg}`;
-  });
-  if (diagnostics.length > 60) list.push(`- …and ${diagnostics.length - 60} more`);
-  const compile = tectonic
-    ? `To check your changes, compile with: "${tectonic}" --outdir .syntex/agent-build --keep-logs ${main}\n  Use that output folder, not .syntex/build (SynTeX compiles there itself).`
-    : 'Tectonic, the LaTeX engine SynTeX uses, was not found, so you cannot compile to check.';
-  return `SynTeX, the LaTeX editor this project is open in, compiled it and reported the problems below. Please fix them in the source files with the smallest possible changes.
-
-Main file: ${main} (compiled with Tectonic, XeTeX engine)
-Problems:
-${list.join('\n')}
-
-Guidelines:
-- Don't change the scientific content, numbers, citation keys or labels unless they cause a problem.
-- Some warnings are harmless or have no fix in the source; say so instead of changing anything.
-- Known fixes: "Object @figure.N already defined" (revtex with hyperref) is fixed by \\hypersetup{hypertexnames=false} right after \\usepackage{hyperref}. A BibTeX "repeated entry" can be deleted from that .bib file, because BibTeX ignores it.
-- ${compile}
-- Don't change anything inside .syntex/. SynTeX reloads edited files in its editor on its own.
-- At the end, list each problem briefly: fixed, harmless, or what the user should do.`;
 }
 
 /** Text the user selected in the editor and what they asked the agent to do with it */
@@ -142,21 +115,11 @@ const asTask = (t: unknown): SelectionTask | null => {
 };
 
 type ClientMessage =
-  | { type: 'start'; cols?: number; rows?: number; agent?: { id?: string; model?: string; effort?: string; main?: string; diagnostics?: Diagnostic[]; task?: SelectionTask } }
+  | { type: 'start'; cols?: number; rows?: number; agent?: { id?: string; model?: string; effort?: string; task?: SelectionTask } }
   | { type: 'input'; data: string }
   | { type: 'resize'; cols: number; rows: number };
 
 const clampSize = (n: unknown, max: number) => Math.max(2, Math.min(max, Math.floor(Number(n) || 0)));
-
-const asDiagnostics = (list: unknown): Diagnostic[] =>
-  (Array.isArray(list) ? list : [])
-    .filter((d) => d && typeof d.message === 'string')
-    .map((d) => ({
-      severity: d.severity === 'error' ? 'error' : 'warning',
-      file: typeof d.file === 'string' ? d.file : null,
-      line: Number.isInteger(d.line) ? d.line : null,
-      message: d.message,
-    }));
 
 export async function registerTerminal(app: FastifyInstance) {
   await app.register(websocket, { options: { maxPayload: 1024 * 1024 } });
@@ -202,16 +165,12 @@ export async function registerTerminal(app: FastifyInstance) {
         const shell = defaultShell();
         const env: Record<string, string> = { ...(process.env as Record<string, string>), TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'SynTeX' };
         let args = shell.args;
-        // An agent with the compile problems or a request about selected text as its first message, or on its
-        // own (from the terminal's header)
+        // An agent with a request about selected text as its first message, or on its own (from the
+        // terminal's header)
         const choice = msg.agent ? agentChoice(msg.agent.id, msg.agent.model, msg.agent.effort) : null;
         if (choice) {
           const task = asTask(msg.agent?.task);
-          const prompt = task
-            ? selectionPrompt(task)
-            : msg.agent?.main
-              ? agentPrompt(msg.agent.main, asDiagnostics(msg.agent.diagnostics))
-              : undefined;
+          const prompt = task ? selectionPrompt(task) : undefined;
           Object.assign(env, agentEnv(choice, prompt));
           args = agentShellArgs(choice, shell, platform(), prompt !== undefined);
         }

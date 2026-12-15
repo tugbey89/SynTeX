@@ -1140,23 +1140,6 @@ export function App() {
     setAgentRequest({ id: Date.now(), ...agentFor(agent.id) });
   };
 
-  /** Opens the chosen coding agent in the terminal with the compile problems (or only one) as its first message. */
-  const sendToAgent = async (only?: Diagnostic) => {
-    const agent = currentAgent(agents, agentSettings);
-    if (!project || !main || !result || !agent?.installed) return;
-    try {
-      await saveAll(); // the agent reads the files from disk
-    } catch (e) {
-      setMessage(`Couldn't save before starting ${agent.name}: ${(e as Error).message}`);
-      return;
-    }
-    const diagnostics = only
-      ? [only]
-      : [...result.diagnostics.filter((d) => d.severity === 'error'), ...result.diagnostics.filter((d) => d.severity === 'warning')];
-    setAgentRequest({ id: Date.now(), ...agentFor(agent.id), main, diagnostics });
-    setTerminal('open');
-  };
-
   // --- AI -------------------------------------------------------------------
 
   const loadAiStatus = useCallback(() => {
@@ -1794,10 +1777,6 @@ export function App() {
               onJump={jumpTo}
               onAiFix={aiFix}
               fixAgent={fixRoute?.via === 'agent' ? (agents?.find((a) => a.id === fixRoute.agent)?.name ?? fixRoute.agent) : null}
-              agents={agents}
-              agentSettings={agentSettings}
-              onAgentSettings={changeAgentSettings}
-              onAgent={sendToAgent}
             />
             {/* Under the TeX side only: the PDF keeps the full height. */}
               {project && terminal !== 'closed' && (

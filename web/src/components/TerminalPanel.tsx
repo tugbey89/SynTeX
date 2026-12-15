@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import type { AgentInfo, Diagnostic } from '../api';
+import type { AgentInfo } from '../api';
 import { AgentButton, type AgentSettings } from './AgentMenu';
 import { IS_MAC } from '../lib/platform';
 import { THEME_EVENT, terminalTheme } from '../lib/theme';
 
-/** Starts a coding agent in a new shell with the compile problems as its first message. */
+/** Starts a coding agent in a new shell, with a request about selected text or on its own. */
 export interface AgentRequest {
   /** New id = new request */
   id: number;
@@ -16,10 +16,7 @@ export interface AgentRequest {
   /** Empty: the agent's own default */
   model?: string;
   effort?: string;
-  /** With the compile problems as the first message; without, the agent starts on its own */
-  main?: string;
-  diagnostics?: Diagnostic[];
-  /** Text selected in the editor and what to do with it (instead of compile problems) */
+  /** Text selected in the editor and what to do with it; without, the agent starts on its own */
   task?: { file: string; fromLine: number; toLine: number; text: string; instruction: string; main?: string };
 }
 
@@ -159,8 +156,6 @@ export function TerminalPanel({ project, folder, visible, agent, agents, agentSe
               id: withAgent.agent,
               model: withAgent.model || undefined,
               effort: withAgent.effort || undefined,
-              main: withAgent.main,
-              diagnostics: withAgent.diagnostics,
               task: withAgent.task,
             },
           }),

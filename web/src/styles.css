@@ -442,7 +442,6 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
   border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .log-body li:hover .row-ai-fix, .row-ai-fix:focus-visible { opacity: 1; }
 /* Next to "✨ Fix", which already takes the free space on its left */
-.row-ai-fix.row-claude { margin-left: 4px; border-color: var(--claude); color: var(--claude-text); background: var(--claude-bg); }
 
 /* --- Comments and file history --- */
 .sync-btn.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }

@@ -1,6 +1,5 @@
 import { useRef, useState } from 'react';
-import type { AgentInfo, CompileResult, Diagnostic } from '../api';
-import { AgentButton, currentAgent, type AgentSettings } from './AgentMenu';
+import type { CompileResult, Diagnostic } from '../api';
 
 interface Props {
   result: CompileResult | null;
@@ -10,24 +9,16 @@ interface Props {
   onAiFix?: (d?: Diagnostic) => void;
   /** The agent that "Fix with AI" runs on (AI settings), by name; null: an API model */
   fixAgent?: string | null;
-  /** Coding agents for the terminal (null: not known yet) */
-  agents?: AgentInfo[] | null;
-  agentSettings?: AgentSettings;
-  onAgentSettings?: (s: AgentSettings) => void;
-  /** Opens the chosen agent in the terminal: without an argument with all problems, with one only that problem */
-  onAgent?: (d?: Diagnostic) => void;
 }
 
 const MIN_HEIGHT = 34; // header only
 const DEFAULT_HEIGHT = 170;
 
-export function LogPanel({ result, compiling, onJump, onAiFix, fixAgent, agents, agentSettings, onAgentSettings, onAgent }: Props) {
+export function LogPanel({ result, compiling, onJump, onAiFix, fixAgent }: Props) {
   const fixUses = fixAgent
     ? `Runs ${fixAgent} on this computer, with its own sign-in (no API key).`
     : 'Uses the API key set in AI settings; each request is billed by the provider.';
   const [showRaw, setShowRaw] = useState(false);
-  const agent = agents && agentSettings ? currentAgent(agents, agentSettings) : null;
-  const canRunAgent = !!agent?.installed && !!onAgent;
   const [height, setHeight] = useState(() => Number(localStorage.getItem('syntex.logHeight')) || DEFAULT_HEIGHT);
   const lastOpen = useRef(height > MIN_HEIGHT ? height : DEFAULT_HEIGHT);
   const panel = useRef<HTMLDivElement>(null);
@@ -98,15 +89,6 @@ export function LogPanel({ result, compiling, onJump, onAiFix, fixAgent, agents,
             ✨ Fix all <span className="via">· {fixAgent ?? 'API key'}</span>
           </button>
         )}
-        {!compiling && errors.length + warnings.length > 0 && onAgent && agentSettings && onAgentSettings && (
-          <AgentButton
-            agents={agents ?? null}
-            settings={agentSettings}
-            onChange={onAgentSettings}
-            onRun={() => onAgent()}
-            runTitle={(a) => `Open ${a.name} in the terminal with these problems; it edits the files itself (your own subscription, no API key).`}
-          />
-        )}
         {result?.output && (
           <button className="link" onClick={() => setShowRaw((s) => !s)}>
             {showRaw ? 'Show list' : 'Show raw output'}
@@ -145,18 +127,6 @@ export function LogPanel({ result, compiling, onJump, onAiFix, fixAgent, agents,
                     }}
                   >
                     ✨ Fix <span className="via">· {fixAgent ? 'agent' : 'API'}</span>
-                  </button>
-                )}
-                {canRunAgent && !compiling && (
-                  <button
-                    className="row-ai-fix row-claude"
-                    title={`Open ${agent!.name} in the terminal with only this ${d.severity}; it edits the files itself (your own subscription, no API key)`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onAgent!(d);
-                    }}
-                  >
-                    &gt;_ {agent!.short}
                   </button>
                 )}
               </li>

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { agentChoice, agentEnv, agentPrintArgs, agentShellArgs, groupByLevel, parseModelList } from './agents.ts';
-import { agentPrompt, defaultShell, isSameOrigin, selectionPrompt } from './terminal.ts';
+import { defaultShell, isSameOrigin, selectionPrompt } from './terminal.ts';
 
 test('The terminal only accepts its own page as origin', () => {
   assert.ok(isSameOrigin('http://127.0.0.1:3001', '127.0.0.1:3001'));
@@ -81,23 +81,6 @@ test('Agents: started on their own, and Antigravity models with their levels', (
       { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['medium'] },
     ],
   );
-});
-
-test('Agent prompt', () => {
-  const p = agentPrompt(
-    'paper/main.tex',
-    [
-      { severity: 'error', file: 'paper/main.tex', line: 12, message: 'Undefined control sequence' },
-      { severity: 'warning', file: null, line: null, message: 'Object @figure.1 already defined.' },
-    ],
-    '/opt/bin/tectonic',
-  );
-  assert.match(p, /Main file: paper\/main\.tex/);
-  assert.match(p, /- error: paper\/main\.tex:12: Undefined control sequence\n- warning: \(no file\): Object @figure\.1 already defined\./);
-  assert.match(p, /"\/opt\/bin\/tectonic" --outdir \.syntex\/agent-build --keep-logs paper\/main\.tex/);
-  assert.match(agentPrompt('main.tex', [], null), /Tectonic.*was not found/);
-  const many = Array.from({ length: 70 }, (_, i) => ({ severity: 'warning' as const, file: null, line: null, message: `w${i}` }));
-  assert.match(agentPrompt('main.tex', many, null), /- warning: \(no file\): w59\n- …and 10 more/);
 });
 
 test('Selection prompt', () => {

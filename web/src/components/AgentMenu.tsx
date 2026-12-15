@@ -156,8 +156,8 @@ export function AgentMenu({ agents, settings, onChange, onClose, anchor }: MenuP
           )
         ))}
       <p className="muted">
-        <code>{agent.name}</code> runs in the terminal in the project folder: from the log panel with the compile problems as
-        its first message, or on its own from the terminal's header. It uses your own subscription. Leave a field empty for
+        <code>{agent.name}</code> runs in the terminal in the project folder: with a request about selected text, or on its
+        own from the terminal's header. It uses your own subscription. Leave a field empty for
         the agent's default.
       </p>
       {agents.some((a) => !a.installed) && (
