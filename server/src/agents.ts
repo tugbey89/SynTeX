@@ -166,6 +166,18 @@ export function agentEnv(choice: AgentChoice, prompt?: string): Record<string, s
 }
 
 /**
+ * PowerShell: runs the agent (`parts`, starting with its command) with $env:SYNTEX_AGENT_PROMPT as
+ * its last argument, unchanged. Windows PowerShell 5.1 (and pwsh in "Legacy" mode) puts a program's
+ * arguments on its command line without escaping double quotes, so "say "hi"" reached the agent as
+ * `say hi`. For a program (an .exe) the prompt is escaped for its command line here, in Legacy mode
+ * on every version; a PowerShell script (an npm install's .ps1) gets it as it is. In a script block,
+ * so the setting and variables don't stay in the user's shell.
+ */
+function psRunWithPrompt(command: string, parts: string[]): string {
+  return String.raw`& { $p = $env:SYNTEX_AGENT_PROMPT; $c = Get-Command ${command} -ErrorAction Ignore | Select-Object -First 1; if ($c.CommandType -eq 'Application' -and $c.Path -notmatch '\.(cmd|bat)$') { $PSNativeCommandArgumentPassing = 'Legacy'; $p = $p -replace '(\\*)"', '$1$1\"' -replace '(\\+)\z', '$1$1' }; & ${parts.join(' ')} $p }`;
+}
+
+/**
  * Shell arguments that run the agent with the prompt in $SYNTEX_AGENT_PROMPT, then leave an
  * ordinary shell. Values go in as variable references inside double quotes, which the shell
  * expands without running anything in them.
@@ -184,7 +196,7 @@ export function agentShellArgs(choice: AgentChoice, shell: { file: string; args:
     ...(choice.effort ? agent.effortArgs : []),
     ...(withPrompt ? agent.promptArgs : []),
   ].map(arg);
-  if (win) return [...shell.args, '-NoExit', '-Command', `& ${parts.join(' ')}${withPrompt ? ' $env:SYNTEX_AGENT_PROMPT' : ''}`];
+  if (win) return [...shell.args, '-NoExit', '-Command', withPrompt ? psRunWithPrompt(agent.command, parts) : `& ${parts.join(' ')}`];
   const self = `'${shell.file.replace(/'/g, `'\\''`)}'`;
   return ['-l', '-c', `${parts.join(' ')}${withPrompt ? ' "$SYNTEX_AGENT_PROMPT"' : ''}; exec ${self} -l`];
 }
@@ -205,7 +217,7 @@ export function agentPrintArgs(choice: AgentChoice, shell: { file: string; args:
     ...(choice.effort ? agent.effortArgs : []),
     ...agent.printArgs,
   ].map(arg);
-  if (win) return [...shell.args, '-NonInteractive', '-Command', `& ${parts.join(' ')} $env:SYNTEX_AGENT_PROMPT`];
+  if (win) return [...shell.args, '-NonInteractive', '-Command', psRunWithPrompt(agent.command, parts)];
   return ['-l', '-c', `${parts.join(' ')} "$SYNTEX_AGENT_PROMPT"`];
 }
 

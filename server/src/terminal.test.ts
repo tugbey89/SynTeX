@@ -27,7 +27,10 @@ test('Agents: prompt, model and effort go through environment variables, never t
   assert.deepEqual(unix.slice(0, 2), ['-l', '-c']);
   assert.equal(unix[2], `claude "$SYNTEX_AGENT_PROMPT"; exec '/bin/bash' -l`);
   assert.match(agentShellArgs(claude, { file: "/opt/it's/zsh", args: ['-l'] }, 'linux')[2], /exec '\/opt\/it'\\''s\/zsh' -l$/);
-  assert.deepEqual(agentShellArgs(claude, { file: 'powershell.exe', args: ['-NoLogo'] }, 'win32'), ['-NoLogo', '-NoExit', '-Command', '& claude $env:SYNTEX_AGENT_PROMPT']);
+  const ps = agentShellArgs(claude, { file: 'powershell.exe', args: ['-NoLogo'] }, 'win32');
+  assert.deepEqual(ps.slice(0, 3), ['-NoLogo', '-NoExit', '-Command']);
+  // The prompt, escaped for a program's command line (Windows PowerShell drops its quotes otherwise)
+  assert.match(ps[3], /^& \{ \$p = \$env:SYNTEX_AGENT_PROMPT; \$c = Get-Command claude .*\$PSNativeCommandArgumentPassing = 'Legacy'.*; & claude \$p \}$/);
 
   const opus = agentChoice('claude', 'opus', 'high')!;
   assert.equal(agentShellArgs(opus, bash, 'linux')[2], `claude --model "$SYNTEX_AGENT_MODEL" --effort "$SYNTEX_AGENT_EFFORT" "$SYNTEX_AGENT_PROMPT"; exec '/bin/bash' -l`);
@@ -37,7 +40,7 @@ test('Agents: prompt, model and effort go through environment variables, never t
   assert.equal(agentShellArgs(agy, bash, 'linux')[2], `agy --model "$SYNTEX_AGENT_MODEL" --effort "$SYNTEX_AGENT_EFFORT" -i "$SYNTEX_AGENT_PROMPT"; exec '/bin/bash' -l`);
   const codex = agentChoice('codex', 'gpt-5.2-codex', 'high')!;
   assert.equal(agentShellArgs(codex, bash, 'linux')[2], `codex -m "$SYNTEX_AGENT_MODEL" -c "model_reasoning_effort=$SYNTEX_AGENT_EFFORT" "$SYNTEX_AGENT_PROMPT"; exec '/bin/bash' -l`);
-  assert.equal(agentShellArgs(codex, { file: 'pwsh.exe', args: [] }, 'win32')[2], '& codex -m "$env:SYNTEX_AGENT_MODEL" -c "model_reasoning_effort=$env:SYNTEX_AGENT_EFFORT" $env:SYNTEX_AGENT_PROMPT');
+  assert.match(agentShellArgs(codex, { file: 'pwsh.exe', args: [] }, 'win32')[2], /; & codex -m "\$env:SYNTEX_AGENT_MODEL" -c "model_reasoning_effort=\$env:SYNTEX_AGENT_EFFORT" \$p \}$/);
 
   // Unknown agents, odd model names and effort levels the agent doesn't take are refused or dropped
   assert.equal(agentChoice('rm', 'x', 'high'), null);
@@ -122,10 +125,7 @@ test('Agents in print mode (AI options run through an agent)', () => {
   );
   assert.equal(agentPrintArgs(agentChoice('codex', 'gpt-5.2-codex', undefined)!, bash, 'linux')[2], 'codex exec --skip-git-repo-check -m "$SYNTEX_AGENT_MODEL" "$SYNTEX_AGENT_PROMPT"');
   assert.equal(agentPrintArgs(agentChoice('gemini', undefined, undefined)!, bash, 'linux')[2], 'gemini -p "$SYNTEX_AGENT_PROMPT"');
-  assert.deepEqual(agentPrintArgs(agentChoice('claude', undefined, undefined)!, { file: 'powershell.exe', args: ['-NoLogo'] }, 'win32'), [
-    '-NoLogo',
-    '-NonInteractive',
-    '-Command',
-    '& claude --output-format text --no-session-persistence -p $env:SYNTEX_AGENT_PROMPT',
-  ]);
+  const pw = agentPrintArgs(agentChoice('claude', undefined, undefined)!, { file: 'powershell.exe', args: ['-NoLogo'] }, 'win32');
+  assert.deepEqual(pw.slice(0, 3), ['-NoLogo', '-NonInteractive', '-Command']);
+  assert.match(pw[3], /; & claude --output-format text --no-session-persistence -p \$p \}$/);
 });

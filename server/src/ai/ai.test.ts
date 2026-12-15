@@ -287,17 +287,24 @@ test('AI options through an agent: answer streamed, runs in an empty folder, err
   // Quotes, backslashes, a trailing backslash and new lines must reach the agent unchanged
   const prompt = { system: 'SYS with "quotes" and C:\\path\\', user: 'USER: say "hi"\n\\"escaped\\" and a trailing backslash \\' };
   mode('echo');
-  let out = '';
-  for await (const d of streamText('rewrite', prompt, 'polish')) out += d;
-  const m = /cwd=(.+) model=(\S+) items=(\d+) $/.exec(out);
-  assert.ok(m, `the agent ran: ${out}`);
-  assert.match(m[1], /[/\\]syntex-ai-[^/\\]+$/, 'in a temporary folder');
-  assert.equal(realpathSync.native(dirname(m[1])), realpathSync.native(tmpdir()), 'in the temporary folder');
-  assert.equal(m[2], 'haiku', 'the chosen model');
-  assert.equal(m[3], '0', 'an empty folder');
-  const args = readFileSync(join(bin, 'args.txt'), 'utf8').split('\0');
-  if (process.platform !== 'win32') args.pop(); // the shell script ends every argument with NUL
-  assert.deepEqual(args, ['--model', 'haiku', '--output-format', 'text', '--no-session-persistence', '-p', agentMessage(prompt, 'the revised passage')], 'the whole prompt as one argument, unchanged');
+  // Windows: Windows PowerShell 5.1 (the default) and PowerShell 7 (pwsh), when installed
+  const win = process.platform === 'win32';
+  const shells = win ? ['powershell.exe', ...(spawnSync('where', ['pwsh.exe']).status === 0 ? ['pwsh.exe'] : [])] : [process.env.SYNTEX_SHELL];
+  for (const shell of shells) {
+    if (win) process.env.SYNTEX_SHELL = shell;
+    let out = '';
+    for await (const d of streamText('rewrite', prompt, 'polish')) out += d;
+    const m = /cwd=(.+) model=(\S+) items=(\d+) $/.exec(out);
+    assert.ok(m, `the agent ran (${shell}): ${out}`);
+    assert.match(m[1], /[/\\]syntex-ai-[^/\\]+$/, 'in a temporary folder');
+    assert.equal(realpathSync.native(dirname(m[1])), realpathSync.native(tmpdir()), 'in the temporary folder');
+    assert.equal(m[2], 'haiku', 'the chosen model');
+    assert.equal(m[3], '0', 'an empty folder');
+    const args = readFileSync(join(bin, 'args.txt'), 'utf8').split('\0');
+    if (!win) args.pop(); // the shell script ends every argument with NUL
+    const expected = ['--model', 'haiku', '--output-format', 'text', '--no-session-persistence', '-p', agentMessage(prompt, 'the revised passage')];
+    assert.deepEqual(args, expected, `the whole prompt as one argument, unchanged (${shell})`);
+  }
 
   mode('json');
   await setRoute('fix', { via: 'agent', agent: 'claude' });
