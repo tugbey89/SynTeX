@@ -8,6 +8,8 @@ interface Props {
   onJump: (d: Diagnostic) => void;
   /** Without an argument: all errors and warnings; with one: only that error or warning */
   onAiFix?: (d?: Diagnostic) => void;
+  /** The agent that "Fix with AI" runs on (AI settings), by name; null: an API model */
+  fixAgent?: string | null;
   /** Coding agents for the terminal (null: not known yet) */
   agents?: AgentInfo[] | null;
   agentSettings?: AgentSettings;
@@ -19,7 +21,10 @@ interface Props {
 const MIN_HEIGHT = 34; // header only
 const DEFAULT_HEIGHT = 170;
 
-export function LogPanel({ result, compiling, onJump, onAiFix, agents, agentSettings, onAgentSettings, onAgent }: Props) {
+export function LogPanel({ result, compiling, onJump, onAiFix, fixAgent, agents, agentSettings, onAgentSettings, onAgent }: Props) {
+  const fixUses = fixAgent
+    ? `Runs ${fixAgent} on this computer, with its own sign-in (no API key).`
+    : 'Uses the API key set in AI settings; each request is billed by the provider.';
   const [showRaw, setShowRaw] = useState(false);
   const agent = agents && agentSettings ? currentAgent(agents, agentSettings) : null;
   const canRunAgent = !!agent?.installed && !!onAgent;
@@ -88,9 +93,9 @@ export function LogPanel({ result, compiling, onJump, onAiFix, agents, agentSett
           <button
             className="ai-fix"
             onClick={() => onAiFix()}
-            title="Fix all errors and warnings with AI, one file at a time (errors first). Uses the API key set in AI settings; each request is billed by the provider."
+            title={`Fix all errors and warnings with AI, one file at a time (errors first). ${fixUses}`}
           >
-            ✨ Fix all <span className="via">· API key</span>
+            ✨ Fix all <span className="via">· {fixAgent ?? 'API key'}</span>
           </button>
         )}
         {!compiling && errors.length + warnings.length > 0 && onAgent && agentSettings && onAgentSettings && (
@@ -133,13 +138,13 @@ export function LogPanel({ result, compiling, onJump, onAiFix, agents, agentSett
                 {onAiFix && !compiling && (
                   <button
                     className="row-ai-fix"
-                    title={`Fix this ${d.severity} with AI. Uses the API key set in AI settings; each request is billed by the provider.`}
+                    title={`Fix this ${d.severity} with AI. ${fixUses}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       onAiFix(d);
                     }}
                   >
-                    ✨ Fix <span className="via">· API</span>
+                    ✨ Fix <span className="via">· {fixAgent ? 'agent' : 'API'}</span>
                   </button>
                 )}
                 {canRunAgent && !compiling && (

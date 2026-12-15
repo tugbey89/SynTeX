@@ -67,7 +67,7 @@ export interface JournalProfile {
 
 const ENCODING_BLOCK = String.raw`\usepackage{iftex}
 \ifXeTeX
-  \usepackage{fontspec}   % Tectonic/XeTeX: Unicode fontlar
+  \usepackage{fontspec}   % Tectonic/XeTeX: Unicode fonts
 \else
   \usepackage[utf8]{inputenc}
   \usepackage[T1]{fontenc} % pdfLaTeX (journal submission systems)
@@ -414,6 +414,25 @@ const ACS_LOOKS: Record<string, { journal: string; url: string }> = {
   cmatex: { journal: 'Chemistry of Materials', url: 'pubs.acs.org/cm' },
 };
 
+/**
+ * achemso's mciteplus defines its subitem widths at the first \bibitem, so a reference list with no
+ * entries (a draft that cites nothing yet) stops at \end{mcitethebibliography} with "Undefined
+ * control sequence". These give them a starting value; mciteplus replaces both at the first
+ * \bibitem, so once the paper cites something they change nothing.
+ */
+const ACHEMSO_EMPTY_BIB = String.raw`% [SynTeX] Lets achemso print the reference list while nothing is cited yet
+\makeatletter
+\providecommand*{\mcitemaxwidthsubitem}{0}
+\providecommand*{\@mcitecorrectmaxwidthsubitem}{0}
+\makeatother`;
+
+const CITE_CMD = /\\(?:no)?cite[a-zA-Z]*\*?\s*[[{]/;
+
+/** Whether nothing in the draft's text cites a reference (\cite, \citep, \nocite…). */
+function citesNothing(d: Draft): boolean {
+  return ![d.abstract, d.body, d.acknowledgments, d.supportingInfo, d.backMatter, d.tocEntry].some((t) => CITE_CMD.test(t));
+}
+
 function renderAchemso(d: Draft, o: ConvertOptions, journal: string, manuscript: string, transform: (body: string, notes: string[]) => string, keywords: string[]) {
   const notes: string[] = [];
   const acsLook = ACS_LOOKS[journal];
@@ -440,6 +459,7 @@ function renderAchemso(d: Draft, o: ConvertOptions, journal: string, manuscript:
   const tex = `\\documentclass[journal=${journal},manuscript=${manuscript}]{achemso}
 
 ${preamble(d, ['natbib', 'geometry', 'cite', 'titlesec', 'fancyhdr', 'caption', 'abstract'], notes, o)}
+${d.bibFiles.length && citesNothing(d) ? ACHEMSO_EMPTY_BIB : ''}
 
 ${authorLines}
 

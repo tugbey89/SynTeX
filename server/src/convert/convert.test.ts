@@ -87,6 +87,29 @@ Text.
   assert.match(tex, /\\section\{Methods\}/);
 });
 
+test('ACS (achemso): a draft that cites nothing yet still gets a reference list it can typeset', () => {
+  const draft = (text: string) =>
+    parseDraft(wrap(String.raw`\title{T}\author{A\thanks{U. \texttt{a@b.cd}}}`, String.raw`\maketitle
+\begin{abstract}x\end{abstract}
+\section{Results} ${text}
+\bibliographystyle{plainnat}
+\bibliography{refs}`));
+  const guard = /\\providecommand\*\{\\@mcitecorrectmaxwidthsubitem\}\{0\}/;
+  for (const id of ['acs-nano', 'nano-letters', 'jpcl', 'jpcc', 'acs-ami', 'chem-mater']) {
+    const render = JOURNALS.find((j) => j.id === id)!.render;
+    const tex = render(draft('No citations yet.'), {}).tex;
+    assert.match(tex, guard, id);
+    // In the preamble, before \begin{document}
+    assert.ok(tex.search(guard) < tex.indexOf('\\begin{document}'), id);
+    assert.match(tex, /\\bibliography\{refs\}/, id);
+    assert.doesNotMatch(render(draft('Shown before~\\cite{k}.'), {}).tex, guard, id);
+    assert.doesNotMatch(render(draft('All of them.\\nocite{*}'), {}).tex, guard, id);
+  }
+  // Without a .bib bibliography there is no reference list to guard
+  const noBib = parseDraft(wrap(String.raw`\title{T}\author{A}`, String.raw`\maketitle\section{Results} x`));
+  assert.doesNotMatch(JOURNALS.find((j) => j.id === 'acs-nano')!.render(noBib, {}).tex, guard);
+});
+
 test('new journals: classes, statement placeholders, heading removal and checks', async () => {
   const d = parseDraft(
     wrap(

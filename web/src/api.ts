@@ -227,6 +227,8 @@ export interface AiStatus {
   catalog: AiModel[];
   defaultModel: string;
   routes: Record<AiSlot, AiRoute>;
+  /** The settings file holding the keys, on the computer running SynTeX */
+  settingsFile: string;
 }
 
 export interface FixEdit {

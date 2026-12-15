@@ -158,7 +158,7 @@ export const modelInfo = (id: ModelId) => MODELS.find((m) => m.id === id)!;
 
 /** API keys are kept outside the repository, in the user's config folder. */
 // Read on every call so that tests (and the desktop app) can point it elsewhere
-const settingsFile = () => process.env.SYNTEX_SETTINGS ?? join(CONFIG_DIR, 'settings.json');
+export const settingsFile = () => process.env.SYNTEX_SETTINGS ?? join(CONFIG_DIR, 'settings.json');
 
 interface Settings {
   anthropicApiKey?: string;

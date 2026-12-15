@@ -4,7 +4,7 @@ import { createReadStream, existsSync } from 'node:fs';
 import { copyFile, cp, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
-import { AI_SLOTS, DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, getRoutes, normalizeApiKey, setApiKey, setModels, setRoute, type Provider } from './ai/client.ts';
+import { AI_SLOTS, DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, getRoutes, normalizeApiKey, setApiKey, setModels, setRoute, settingsFile, type Provider } from './ai/client.ts';
 import { checkApiKey } from './ai/llm.ts';
 import { fixCompileError, reviewForJournal, rewrite, type FixInput, type RewriteEvent, type RewriteInput } from './ai/features.ts';
 import { compile, findTectonic, tectonicVersion } from './compiler.ts';
@@ -490,6 +490,8 @@ app.get('/api/ai/status', async () => ({
   catalog: MODELS.map(({ id, provider, name, price, note, freeTier }) => ({ id, provider, name, price, note, freeTier })),
   defaultModel: DEFAULT_MODEL,
   routes: await getRoutes(),
+  /** Where the keys are kept (%APPDATA%\SynTeX on Windows, ~/.config/syntex elsewhere) */
+  settingsFile: settingsFile(),
   slots: AI_SLOTS,
 }));
 

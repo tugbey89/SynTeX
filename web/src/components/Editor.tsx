@@ -265,11 +265,6 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
       const v = view.current;
       if (!v || !current.current) return;
       let { from, to } = v.state.selection.main;
-      if (block) {
-        // A display formula goes on lines of its own
-        if (from > 0 && v.state.sliceDoc(from - 1, from) !== '\n') text = '\n' + text;
-        if (to < v.state.doc.length && v.state.sliceDoc(to, to + 1) !== '\n') text += '\n';
-      }
       // If the cursor is in the preamble (before \begin{document}), put the text at the end of the body, before the bibliography.
       const doc = v.state.doc.toString();
       const BEGIN = '\\begin{document}';
@@ -282,6 +277,10 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
         from = to = v.state.doc.lineAt(at).from;
         if (!text.endsWith('\n')) text += '\n';
         text += '\n';
+      } else if (block) {
+        // A display formula or a figure goes on lines of its own
+        if (from > 0 && v.state.sliceDoc(from - 1, from) !== '\n') text = '\n' + text;
+        if (to < v.state.doc.length && v.state.sliceDoc(to, to + 1) !== '\n') text += '\n';
       }
       v.dispatch({
         changes: { from, to, insert: text },

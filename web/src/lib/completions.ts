@@ -15,7 +15,7 @@ const REF_RE = /\\(?:ref|eqref|autoref|cref|Cref|pageref|nameref|vref|labelcref)
 
 function shortAuthors(author: string): string {
   const names = author.split(/\s+and\s+/i).map((n) => (n.includes(',') ? n.split(',')[0] : n.trim().split(/\s+/).pop()));
-  if (names.length > 2) return `${names[0]} vd.`;
+  if (names.length > 2) return `${names[0]} et al.`;
   return names.join(' & ');
 }
 

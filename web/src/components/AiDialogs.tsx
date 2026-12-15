@@ -173,7 +173,7 @@ export function AiSettingsDialog({ onChanged, onClose }: { onChanged: (s: Source
     <Dialog title="AI settings" onClose={onClose} footer={<button onClick={onClose}>Close</button>}>
       <p className="hint">
         Connect one or more providers, then choose a model for each task. Keys are stored only on this computer, in{' '}
-        <code>~/.config/syntex/settings.json</code> (readable only by you), and are never sent back to the browser. AI
+        <code>{status?.settingsFile ?? 'settings.json'}</code> (readable only by you), and are never sent back to the browser. AI
         requests send the selected text or paper content to the provider of the chosen model; usage is billed to your API
         account there.
       </p>

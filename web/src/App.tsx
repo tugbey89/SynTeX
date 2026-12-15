@@ -6,6 +6,8 @@ import {
   api,
   type AgentInfo,
   type AiProvider,
+  type AiRoute,
+  type AiSlot,
   type AiSource,
   type CompileResult,
   type Diagnostic,
@@ -112,7 +114,7 @@ export function App() {
   /** A button shown in the banner while it still shows the message it was made for */
   const [messageAction, setMessageAction] = useState<{ for: string; label: string; run: () => void } | null>(null);
   const [dialog, setDialog] = useState<ReactNode>(null);
-  const [pendingInsert, setPendingInsert] = useState<{ path: string; text: string } | null>(null);
+  const [pendingInsert, setPendingInsert] = useState<{ path: string; text: string; block: boolean } | null>(null);
   const [split, setSplit] = useState(() => Number(localStorage.getItem('syntex.split')) || 50);
   /** closed: no shell; hidden: the shell keeps running behind the scenes */
   const [terminal, setTerminal] = useState<'closed' | 'open' | 'hidden'>('closed');
@@ -135,7 +137,13 @@ export function App() {
   }, []);
   const [hideComments, setHideComments] = useState(() => localStorage.getItem('syntex.hideComments') === '1');
   const [aiSource, setAiSource] = useState<Record<AiProvider, AiSource> | null | undefined>(undefined);
-  const aiConnected = !!aiSource && Object.values(aiSource).some(Boolean);
+  /** What each AI option runs on (an API model or an agent on this computer) */
+  const [aiRoutes, setAiRoutes] = useState<Record<AiSlot, AiRoute> | null>(null);
+  const fixRoute = aiRoutes?.fix ?? null;
+  /** An API key is set, or an option runs on an installed agent (which needs no key) */
+  const aiConnected =
+    (!!aiSource && Object.values(aiSource).some(Boolean)) ||
+    (!!aiRoutes && Object.values(aiRoutes).some((r) => r.via === 'agent' && !!agents?.some((a) => a.id === r.agent && a.installed)));
   /** Google Drive sync of the open project (null until known) */
   const [sync, setSync] = useState<SyncStatus | null>(null);
   const driveLinked = !!sync?.linked;
@@ -351,7 +359,10 @@ export function App() {
     (text: string) => {
       if (!editorPath) return;
       buffers.current.set(editorPath, text);
-      if (!dirtyRef.current.has(editorPath)) setDirty((d) => new Set(d).add(editorPath));
+      // Back to the saved text (undone with Ctrl+Z): nothing is left to save, so closing doesn't ask.
+      if (text === onDisk.current.get(editorPath)) {
+        if (dirtyRef.current.has(editorPath)) markClean([editorPath]);
+      } else if (!dirtyRef.current.has(editorPath)) setDirty((d) => new Set(d).add(editorPath));
       if (autoCompile) {
         clearTimeout(autoTimer.current);
         autoTimer.current = window.setTimeout(saveAndCompile, AUTO_COMPILE_DELAY);
@@ -409,15 +420,16 @@ export function App() {
   );
 
   /** Inserts text at the cursor in the last opened .tex file (or the main file). */
+  /** `block`: the text goes on lines of its own (a figure environment), not into the sentence at the cursor */
   const insertIntoTex = useCallback(
-    (text: string) => {
+    (text: string, block = false) => {
       const target = lastTex.current ?? main;
       if (!project || !target) return;
       const f = files.find((x) => x.path === target);
       if (!f) return;
-      if (editorPath === target && selected === target) editor.current?.insert(text);
+      if (editorPath === target && selected === target) editor.current?.insert(text, block);
       else {
-        setPendingInsert({ path: target, text });
+        setPendingInsert({ path: target, text, block });
         openFile(project, f);
       }
     },
@@ -427,7 +439,7 @@ export function App() {
   // Apply the pending insertion once the document is loaded in the editor.
   useEffect(() => {
     if (pendingInsert && editorPath === pendingInsert.path && selected === pendingInsert.path) {
-      editor.current?.insert(pendingInsert.text);
+      editor.current?.insert(pendingInsert.text, pendingInsert.block);
       setPendingInsert(null);
     }
   }, [pendingInsert, editorPath, selected]);
@@ -1147,9 +1159,16 @@ export function App() {
 
   // --- AI -------------------------------------------------------------------
 
-  useEffect(() => {
-    api.aiStatus().then((s) => setAiSource(s.providers)).catch(() => setAiSource(null));
+  const loadAiStatus = useCallback(() => {
+    api
+      .aiStatus()
+      .then((s) => {
+        setAiSource(s.providers);
+        setAiRoutes(s.routes);
+      })
+      .catch(() => setAiSource(null));
   }, []);
+  useEffect(loadAiStatus, [loadAiStatus]);
 
   // --- Updates ----------------------------------------------------------------
 
@@ -1193,8 +1212,16 @@ export function App() {
   useEffect(() => desktop?.onCheckUpdates?.(() => openUpdatesRef.current(true)), []);
 
   const openAiSettings = useCallback(() => {
-    setDialog(<AiSettingsDialog onChanged={setAiSource} onClose={closeDialog} />);
-  }, [closeDialog]);
+    setDialog(
+      <AiSettingsDialog
+        onChanged={setAiSource}
+        onClose={() => {
+          closeDialog();
+          loadAiStatus();
+        }}
+      />,
+    );
+  }, [closeDialog, loadAiStatus]);
 
   /**
    * Without an argument fixes all errors and warnings of one file; with a diagnostic, only that
@@ -1676,7 +1703,7 @@ export function App() {
               insertTarget={editorPath?.endsWith('.tex') ? editorPath : null}
               onInsert={(path) => {
                 const text = referenceTo(path);
-                if (text) editor.current?.insert(text);
+                if (text) editor.current?.insert(text.replace(/\n+$/, ''), true);
               }}
               canInsert={(path) => referenceTo(path) !== null}
               onReveal={desktop?.showFolder && projectPath ? revealPath : undefined}
@@ -1738,7 +1765,7 @@ export function App() {
                 file={selectedFile}
                 url={api.rawUrl(project, selectedFile.path, fileVersion)}
                 canInsert={!!(lastTex.current ?? main)}
-                onInsert={insertIntoTex}
+                onInsert={(snippet) => insertIntoTex(snippet.replace(/\n+$/, ''), true)}
               />
             )}
             <div className="editor-host" hidden={previewing}>
@@ -1766,6 +1793,7 @@ export function App() {
               compiling={compiling}
               onJump={jumpTo}
               onAiFix={aiFix}
+              fixAgent={fixRoute?.via === 'agent' ? (agents?.find((a) => a.id === fixRoute.agent)?.name ?? fixRoute.agent) : null}
               agents={agents}
               agentSettings={agentSettings}
               onAgentSettings={changeAgentSettings}
