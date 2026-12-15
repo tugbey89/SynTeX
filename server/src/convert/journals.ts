@@ -61,7 +61,47 @@ export interface JournalProfile {
   reviewFocus: string;
   render(d: Draft, o: ConvertOptions): { tex: string; notes: string[] };
   check(ctx: CheckContext): Check[];
+  /**
+   * The body of a new, empty manuscript for this journal: section headings in the journal's
+   * order, without text (see skeleton.ts). Left out: DEFAULT_SKELETON.
+   */
+  skeleton?: string[];
 }
+
+// --- Skeleton headings for an empty main file ------------------------------------
+
+const sec = (title: string) => `\\section{${title}}`;
+/** Unnumbered statement section (data availability, declarations…) */
+const stmt = (title: string) => `\\section*{${title}}`;
+
+export const DEFAULT_SKELETON = [sec('Introduction'), sec('Methods'), sec('Results'), sec('Discussion'), sec('Conclusions')];
+const APS_SKELETON = [...DEFAULT_SKELETON, stmt('Data Availability')];
+const AIP_SKELETON = [
+  sec('Introduction'),
+  sec('Methods'),
+  sec('Results and Discussion'),
+  sec('Conclusions'),
+  stmt('Author Declarations'),
+  stmt('Data Availability'),
+];
+/** ACS full articles with a labeled introduction and the experimental part before the results */
+const ACS_SKELETON = [sec('Introduction'), sec('Experimental Section'), sec('Results and Discussion'), sec('Conclusions')];
+/** ACS journals without an introduction heading: an unheaded opening, results, and the methods at the end */
+const unheadedIntroSkeleton = (journal: string, methods: string) => [
+  `% [SynTeX] Introduction: ${journal} starts the text without a heading`,
+  sec('Results and Discussion'),
+  sec('Conclusions'),
+  sec(methods),
+];
+const CHEM_SKELETON = [sec('Introduction'), sec('Experimental'), sec('Results and Discussion'), sec('Conclusions')];
+/** With RSC's statement headings in place, renderRsc adds no placeholder text under them. */
+const RSC_SKELETON = [...CHEM_SKELETON, stmt('Author contributions'), stmt('Conflicts of interest'), stmt('Data availability')];
+const ELSEVIER_SKELETON = [
+  ...CHEM_SKELETON,
+  stmt('CRediT authorship contribution statement'),
+  stmt('Declaration of competing interest'),
+  stmt('Data availability'),
+];
 
 // --- Shared pieces -----------------------------------------------------------
 
@@ -374,6 +414,7 @@ const prb: JournalProfile = {
   sources: PRB_SOURCES,
   options: [],
   render: (d, o) => renderRevtex(d, o, 'prb'),
+  skeleton: APS_SKELETON,
   check: (ctx) => [...commonChecks(ctx), ...apsChecks(ctx), { level: 'info', message: 'Regular Articles have no length limit.' }],
 };
 
@@ -522,6 +563,7 @@ const acsNano: JournalProfile = {
   options: ['tocImage'],
   render: (d, o) =>
     renderAchemso(d, o, 'ancac3', 'article', (b, n) => dropIntroHeading(b, n), lowercaseKeywords(d.keywords)),
+  skeleton: unheadedIntroSkeleton('ACS Nano', 'Methods'),
   check: (ctx) => {
     const out = [...commonChecks(ctx), limitCheck(ctx.abstractWords, 250, 'Abstract')];
     const k = ctx.draft.keywords.length;
@@ -564,6 +606,7 @@ const nanoLetters: JournalProfile = {
   options: ['tocImage', 'removeHeadings'],
   render: (d, o) =>
     renderAchemso(d, o, 'nalefd', 'letter', (b, n) => (o.removeHeadings ? commentOutHeadings(b, n) : b), d.keywords),
+  skeleton: unheadedIntroSkeleton('Nano Letters', 'Methods'),
   check: (ctx) => {
     const s = ctx.stats;
     const words = s.text + s.captions;
@@ -609,6 +652,7 @@ const prl: JournalProfile = {
   sources: ['https://journals.aps.org/prl/authors', 'https://journals.aps.org/authors/length-guide'],
   options: [],
   render: (d, o) => renderRevtex(d, o, 'prl'),
+  skeleton: APS_SKELETON,
   check: (ctx) => {
     const len = apsLength(ctx.stats);
     return [
@@ -656,6 +700,7 @@ const apl: JournalProfile = {
   sources: ['https://pubs.aip.org/pages/author-instructions'],
   options: ['removeHeadings'],
   render: (d, o) => renderRevtex(d, o, 'apl', 'aip', (b, n) => (o.removeHeadings ? commentOutHeadings(b, n, 'Applied Physics Letters') : b)),
+  skeleton: AIP_SKELETON,
   check: (ctx) => {
     const s = ctx.stats;
     const words = s.text + s.captions;
@@ -691,6 +736,7 @@ const apr: JournalProfile = {
 - AIP requires Author Declarations (conflict of interest, CRediT contributions) and a Data Availability statement.`,
   sources: ['https://pubs.aip.org/aip/apr/pages/about', 'https://pubs.aip.org/pages/author-instructions'],
   options: [],
+  skeleton: AIP_SKELETON,
   render: (d, o) => {
     const r = renderRevtex(d, o, 'jap', 'aip', undefined, {
       family: 'aip',
@@ -726,6 +772,7 @@ const jpcl: JournalProfile = {
 - Avoid "first", "novel", "facile", "one-pot" in the title; flag overstated or unsupported claims.`,
   sources: ['https://researcher-resources.acs.org/publish/author_guidelines?coden=jpclcd'],
   options: ['tocImage', 'removeHeadings'],
+  skeleton: unheadedIntroSkeleton('JPC Letters', 'Experimental Methods'),
   render: (d, o) =>
     renderAchemso(
       d,
@@ -781,6 +828,7 @@ const jpcc: JournalProfile = {
   sources: ['https://researcher-resources.acs.org/publish/author_guidelines?coden=jpccck'],
   options: ['tocImage'],
   render: (d, o) => renderAchemso(d, o, 'jpccck', 'article', (b) => b, d.keywords),
+  skeleton: [sec('Introduction'), sec('Methods'), sec('Results and Discussion'), sec('Conclusions')],
   check: (ctx) => {
     const out = [...commonChecks(ctx)];
     const a = ctx.abstractWords;
@@ -818,6 +866,7 @@ const acsAmi: JournalProfile = {
   sources: ['https://researcher-resources.acs.org/publish/author_guidelines?coden=aamick'],
   options: ['tocImage'],
   render: (d, o) => renderAchemso(d, o, 'aamick', 'article', (b) => b, d.keywords),
+  skeleton: ACS_SKELETON,
   check: (ctx) => {
     const out = [...commonChecks(ctx), limitCheck(ctx.abstractWords, 300, 'Abstract')];
     out.push(
@@ -847,6 +896,7 @@ const chemMater: JournalProfile = {
   sources: ['https://researcher-resources.acs.org/publish/author_guidelines?coden=cmatex'],
   options: ['tocImage'],
   render: (d, o) => renderAchemso(d, o, 'cmatex', 'article', (b) => b, d.keywords),
+  skeleton: ACS_SKELETON,
   check: (ctx) => {
     const out = [...commonChecks(ctx), { level: 'ok' as const, message: `Abstract is ${ctx.abstractWords} words.` }];
     const text = ctx.headings.filter((h) => !STATEMENT_HEADING.test(h));
@@ -984,6 +1034,7 @@ function rscProfile(id: string, name: string, suffix: string, guide: string, foc
     sources: [`https://www.rsc.org/publishing/publish-with-us/publish-a-journal-article/${guide}`],
     options: [],
     render: (d, o) => renderRsc(d, o, name),
+    skeleton: RSC_SKELETON,
     check: (ctx) => [...commonChecks(ctx), ...rscChecks(ctx), { level: 'info', message: 'Full papers have no length limit.' }],
   };
 }
@@ -1051,6 +1102,7 @@ const carbon: JournalProfile = {
 - Elsevier asks for Highlights, a Declaration of competing interest, a CRediT authorship statement and a data availability statement.`,
   sources: ['https://www.sciencedirect.com/journal/carbon/publish/guide-for-authors'],
   options: ['tocImage'],
+  skeleton: ELSEVIER_SKELETON,
   render: (d, o) => {
     const notes: string[] = [];
     const labels = d.affiliations.map((_, i) => String(i + 1));
@@ -1170,6 +1222,7 @@ const draftArticle: JournalProfile = {
   reviewFocus: `General physics/nanoscience journal article draft. Assess clarity of the abstract and introduction, whether the novelty is stated, whether claims are supported by the results, reproducibility of methods, and consistency of terminology, notation and figure references.`,
   sources: [],
   options: [...DRAFT_LAYOUT_OPTIONS],
+  skeleton: DEFAULT_SKELETON,
   render: (d, o) => {
     const notes: string[] = [];
     const two = o.columns === 'two';

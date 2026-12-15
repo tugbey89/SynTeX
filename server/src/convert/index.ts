@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { parseBib, type BibEntry } from '../../../shared/bibtex.ts';
@@ -9,6 +9,7 @@ import { HttpError, PROJECTS_DIR, checkNewPath, isInside, isValidProjectName, sa
 import { JOURNALS, introWordCount, sectionHeadings, type Check, type ConvertOptions, type JournalProfile } from './journals.ts';
 import { maskComments, wordStats } from './latex.ts';
 import { parseDraft, type Draft } from './parse.ts';
+import { SKELETON_BIB, SKELETON_BIB_TEXT, isBlank, skeletonDraft } from './skeleton.ts';
 
 export interface ConvertPreview {
   journal: { id: string; name: string; articleType: string; sources: string[] };
@@ -93,13 +94,30 @@ export function outputName(source: string, j: JournalProfile, look = false): str
   return `${source.replace(new RegExp(`-(${known.join('|')})(-look)?$`), '')}-${j.suffix}${look ? '-look' : ''}`;
 }
 
+/** Names of the .bib files next to the main file (without ".bib"), sorted. */
+async function bibsBesideMain(dir: string, mainFile: string): Promise<string[]> {
+  try {
+    const files = await readdir(dirname(safeJoin(dir, mainFile)));
+    return files.filter((f) => /\.bib$/i.test(f)).map((f) => f.replace(/\.bib$/i, '')).sort();
+  } catch {
+    return [];
+  }
+}
+
 export async function analyse(dir: string, mainFile: string, j: JournalProfile, options: ConvertOptions) {
   const text = await readFile(safeJoin(dir, mainFile), 'utf8');
+  // An empty main file (a new project) gets the journal's skeleton instead of a conversion.
+  const blank = isBlank(text);
   let draft: Draft;
-  try {
-    draft = parseDraft(text);
-  } catch (e) {
-    throw new HttpError(422, (e as Error).message);
+  if (blank) {
+    const bibs = await bibsBesideMain(dir, mainFile);
+    draft = skeletonDraft(j, bibs.length ? bibs : [SKELETON_BIB]);
+  } else {
+    try {
+      draft = parseDraft(text);
+    } catch (e) {
+      throw new HttpError(422, (e as Error).message);
+    }
   }
   const fullBody = await expandInputs(dir, mainFile, draft.body);
   const stats = wordStats(fullBody);
@@ -114,7 +132,19 @@ export async function analyse(dir: string, mainFile: string, j: JournalProfile, 
     introWords: introWordCount(fullBody),
     options,
   });
-  return { draft, stats, checks, fullBody };
+  return { draft, stats, checks, fullBody, blank };
+}
+
+/**
+ * A skeleton cites references.bib when the project had no .bib file: makes it (empty) in the
+ * folder that gets the main file, so the reference list compiles. An existing file is left alone.
+ */
+async function addSkeletonBib(dir: string, mainFile: string, draft: Draft) {
+  if (!draft.bibFiles.includes(SKELETON_BIB)) return;
+  const bib = safeJoin(dir, besideMain(mainFile, `${SKELETON_BIB}.bib`));
+  if (existsSync(bib)) return;
+  await mkdir(dirname(bib), { recursive: true });
+  await writeFile(bib, SKELETON_BIB_TEXT, 'utf8');
 }
 
 export async function previewConversion(
@@ -201,7 +231,7 @@ export async function convertProject(
   overwrite: boolean,
 ) {
   const j = getJournal(journalId);
-  const { draft, checks } = await analyse(dir, mainFile, j, options);
+  const { draft, checks, blank } = await analyse(dir, mainFile, j, options);
   const { tex, notes } = j.render(draft, options);
 
   const name = outputName(project, j, !!options.journalLook);
@@ -222,6 +252,7 @@ export async function convertProject(
   const mainOut = safeJoin(target, mainFile);
   await mkdir(dirname(mainOut), { recursive: true });
   await writeFile(mainOut, tex, 'utf8');
+  if (blank) await addSkeletonBib(target, mainFile, draft);
   await mkdir(join(target, '.syntex'), { recursive: true });
   await writeFile(
     join(target, '.syntex', 'config.json'),
@@ -250,7 +281,7 @@ export async function convertInPlace(
   overwrite: boolean,
 ) {
   const j = getJournal(journalId);
-  const { draft, checks } = await analyse(dir, mainFile, j, options);
+  const { draft, checks, blank } = await analyse(dir, mainFile, j, options);
   const { tex, notes } = j.render(draft, options);
 
   let rel = mainFile;
@@ -274,6 +305,7 @@ export async function convertInPlace(
     await recordVersion(dir, rel, await readFile(full, 'utf8'), 'convert').catch(() => {});
   }
   await writeFile(full, tex, 'utf8');
+  if (blank) await addSkeletonBib(dir, rel, draft);
   await recordVersion(dir, rel, tex).catch(() => {});
   return { file: rel, checks: sortChecks(checks), notes: [...draft.notes, ...notes] };
 }

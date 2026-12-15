@@ -3,8 +3,67 @@ import { test } from 'node:test';
 import { JOURNALS, type CheckContext } from './journals.ts';
 import { wordStats } from './latex.ts';
 import { parseDraft } from './parse.ts';
+import * as skeleton from './skeleton.ts';
 
 const wrap = (pre: string, body: string) => `\\documentclass{article}\n${pre}\n\\begin{document}\n${body}\n\\end{document}\n`;
+
+test('Empty main file: every journal gives a skeleton of headings, without text', () => {
+  const { isBlank, skeletonDraft } = skeleton;
+  assert.ok(isBlank(''));
+  assert.ok(isBlank(' \n\t\r\n'));
+  assert.ok(!isBlank('% a comment'));
+
+  for (const j of JOURNALS) {
+    for (const journalLook of j.options.includes('journalLook') ? [false, true] : [false]) {
+      const id = `${j.id}${journalLook ? ' (look)' : ''}`;
+      const { tex } = j.render(skeletonDraft(j), { journalLook });
+      assert.match(tex, /\\documentclass/, id);
+      assert.match(tex, /Title/, id);
+      assert.match(tex, /First Author/, id);
+      assert.match(tex, /\\begin\{abstract\}/, id);
+      assert.match(tex, /\\bibliography\{references\}/, id);
+      assert.match(tex, /\\section\*?\{(Results|Results and Discussion)\}/, id);
+      assert.match(tex, /\\section\*?\{Conclusions\}/, id);
+
+      // From the first skeleton entry to the reference list: only headings and comments, no text
+      const first = (j.skeleton ?? [])[0] ?? '\\section{Introduction}';
+      const start = tex.indexOf(first);
+      assert.ok(start > tex.indexOf('\\begin{document}'), id);
+      const text = tex
+        .slice(start, tex.search(/\\bibliography(style)?\{/))
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('%') && !/^\\section\*?\{[^}]*\}$/.test(l) && !/^\\(begin|end)\{[^}]*\}$/.test(l));
+      assert.deepEqual(text, [], id);
+    }
+  }
+
+  // Each journal's own order: ACS Nano's unheaded introduction and Methods at the end, the
+  // experimental part before the results at ACS AMI, AIP's statement sections, RSC's placeholders
+  const tex = (id: string) => {
+    const j = JOURNALS.find((x) => x.id === id)!;
+    return j.render(skeletonDraft(j), {}).tex;
+  };
+  const headings = (t: string) => [...t.matchAll(/^\\section\*?\{([^}]*)\}/gm)].map((m) => m[1]);
+  assert.deepEqual(headings(tex('draft')), ['Introduction', 'Methods', 'Results', 'Discussion', 'Conclusions', 'Acknowledgments']);
+  assert.deepEqual(headings(tex('acs-nano')), ['Results and Discussion', 'Conclusions', 'Methods']);
+  assert.match(tex('acs-nano'), /% \[SynTeX\] Introduction: ACS Nano starts the text without a heading/);
+  assert.deepEqual(headings(tex('acs-ami')), ['Introduction', 'Experimental Section', 'Results and Discussion', 'Conclusions']);
+  assert.deepEqual(headings(tex('jpcl')), ['Results and Discussion', 'Conclusions', 'Experimental Methods']);
+  assert.ok(headings(tex('apl')).includes('Author Declarations') && headings(tex('apl')).includes('Data Availability'));
+  assert.ok(headings(tex('prb')).includes('Data Availability'));
+  assert.ok(headings(tex('nanoscale')).includes('Conflicts of interest'));
+  assert.ok(headings(tex('carbon')).includes('Declaration of competing interest'));
+  // Nano Letters' "remove headings" option still applies
+  const nl = JOURNALS.find((x) => x.id === 'nano-letters')!;
+  assert.match(nl.render(skeletonDraft(nl), { removeHeadings: true }).tex, /% \[SynTeX\] Section heading removed: \\section\{Results and Discussion\}/);
+  // A .bib file the project already has is used instead of references.bib
+  assert.match(nl.render(skeletonDraft(nl, ['refs']), {}).tex, /\\bibliography\{refs\}/);
+});
+
+test('A main file with text but no document environment still stops with the old error', () => {
+  assert.throws(() => parseDraft('Some notes, no LaTeX yet.'), /No \\begin\{document\}/);
+});
 
 test('authblk authors and affiliations', () => {
   const d = parseDraft(

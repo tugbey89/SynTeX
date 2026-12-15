@@ -76,6 +76,51 @@ test('a new .tex file next to the main file, under the name given', async () => 
   await assert.rejects(convert.convertInPlace(dir, 'tex/paper.tex', 'draft', {}, '../outside.tex', false));
 });
 
+test('an empty main file gets the journal skeleton and an empty references.bib', async () => {
+  const dir = join(tmp, 'elsewhere', 'Empty');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'main.tex'), '  \n');
+
+  const preview = await convert.previewConversion('Empty', dir, 'main.tex', 'acs-nano', {});
+  assert.equal(preview.draft.title, 'Title');
+  assert.ok(preview.notes.some((n) => /main file was empty/.test(n)));
+  assert.ok(!existsSync(join(dir, 'references.bib')), 'the preview writes nothing');
+
+  await convert.convertInPlace(dir, 'main.tex', 'acs-nano', {}, undefined, false);
+  const tex = readFileSync(join(dir, 'main.tex'), 'utf8');
+  assert.match(tex, /\\documentclass\[journal=ancac3,manuscript=article\]\{achemso\}/);
+  assert.match(tex, /\\section\{Results and Discussion\}/);
+  assert.match(tex, /\\bibliography\{references\}/);
+  assert.ok(existsSync(join(dir, 'references.bib')));
+
+  // A project copy gets its own references.bib; a .bib already next to the main file is used instead
+  const withBib = join(tmp, 'elsewhere', 'EmptyBib');
+  mkdirSync(withBib, { recursive: true });
+  writeFileSync(join(withBib, 'main.tex'), '');
+  writeFileSync(join(withBib, 'refs.bib'), '@article{k, title={X}}\n');
+  await convert.convertProject('EmptyBib', withBib, 'main.tex', 'draft', {}, false);
+  const copy = join(tmp, 'elsewhere', 'EmptyBib-draft');
+  assert.match(readFileSync(join(copy, 'main.tex'), 'utf8'), /\\bibliography\{refs\}/);
+  assert.ok(!existsSync(join(copy, 'references.bib')));
+  assert.equal(readFileSync(join(withBib, 'main.tex'), 'utf8'), '', 'source unchanged');
+
+  const plain = join(tmp, 'elsewhere', 'EmptyCopy');
+  mkdirSync(plain, { recursive: true });
+  writeFileSync(join(plain, 'main.tex'), '');
+  await convert.convertProject('EmptyCopy', plain, 'main.tex', 'prb', {}, false);
+  assert.ok(existsSync(join(tmp, 'elsewhere', 'EmptyCopy-prb', 'references.bib')));
+  assert.ok(!existsSync(join(plain, 'references.bib')), 'nothing added to the source');
+});
+
+test('a main file with text but no document environment is still refused', async () => {
+  const dir = join(tmp, 'elsewhere', 'Notes');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'main.tex'), 'Some notes.\n');
+  await assert.rejects(convert.previewConversion('Notes', dir, 'main.tex', 'draft', {}), /No \\begin\{document\}/);
+  await assert.rejects(convert.convertInPlace(dir, 'main.tex', 'draft', {}, undefined, false), /No \\begin\{document\}/);
+  assert.equal(readFileSync(join(dir, 'main.tex'), 'utf8'), 'Some notes.\n');
+});
+
 test('overwriting the main file keeps the old text in its history', async () => {
   const dir = join(tmp, 'elsewhere', 'Over');
   mkdirSync(dir, { recursive: true });
