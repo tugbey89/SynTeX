@@ -171,10 +171,11 @@ export function agentEnv(choice: AgentChoice, prompt?: string): Record<string, s
  * arguments on its command line without escaping double quotes, so "say "hi"" reached the agent as
  * `say hi`. For a program (an .exe) the prompt is escaped for its command line here, in Legacy mode
  * on every version; a PowerShell script (an npm install's .ps1) gets it as it is. In a script block,
- * so the setting and variables don't stay in the user's shell.
+ * so the setting and variables don't stay in the user's shell; `exit`: end PowerShell with the
+ * agent's exit code (a script block's own result would hide it).
  */
-function psRunWithPrompt(command: string, parts: string[]): string {
-  return String.raw`& { $p = $env:SYNTEX_AGENT_PROMPT; $c = Get-Command ${command} -ErrorAction Ignore | Select-Object -First 1; if ($c.CommandType -eq 'Application' -and $c.Path -notmatch '\.(cmd|bat)$') { $PSNativeCommandArgumentPassing = 'Legacy'; $p = $p -replace '(\\*)"', '$1$1\"' -replace '(\\+)\z', '$1$1' }; & ${parts.join(' ')} $p }`;
+function psRunWithPrompt(command: string, parts: string[], exit = false): string {
+  return String.raw`& { $p = $env:SYNTEX_AGENT_PROMPT; $c = Get-Command ${command} -ErrorAction Ignore | Select-Object -First 1; if ($c.CommandType -eq 'Application' -and $c.Path -notmatch '\.(cmd|bat)$') { $PSNativeCommandArgumentPassing = 'Legacy'; $p = $p -replace '(\\*)"', '$1$1\"' -replace '(\\+)\z', '$1$1' }; & ${parts.join(' ')} $p }` + (exit ? '; exit $LASTEXITCODE' : '');
 }
 
 /**
@@ -217,7 +218,7 @@ export function agentPrintArgs(choice: AgentChoice, shell: { file: string; args:
     ...(choice.effort ? agent.effortArgs : []),
     ...agent.printArgs,
   ].map(arg);
-  if (win) return [...shell.args, '-NonInteractive', '-Command', psRunWithPrompt(agent.command, parts)];
+  if (win) return [...shell.args, '-NonInteractive', '-Command', psRunWithPrompt(agent.command, parts, true)];
   return ['-l', '-c', `${parts.join(' ')} "$SYNTEX_AGENT_PROMPT"`];
 }
 

@@ -127,5 +127,5 @@ test('Agents in print mode (AI options run through an agent)', () => {
   assert.equal(agentPrintArgs(agentChoice('gemini', undefined, undefined)!, bash, 'linux')[2], 'gemini -p "$SYNTEX_AGENT_PROMPT"');
   const pw = agentPrintArgs(agentChoice('claude', undefined, undefined)!, { file: 'powershell.exe', args: ['-NoLogo'] }, 'win32');
   assert.deepEqual(pw.slice(0, 3), ['-NoLogo', '-NonInteractive', '-Command']);
-  assert.match(pw[3], /; & claude --output-format text --no-session-persistence -p \$p \}$/);
+  assert.match(pw[3], /; & claude --output-format text --no-session-persistence -p \$p \}; exit \$LASTEXITCODE$/);
 });
