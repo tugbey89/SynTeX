@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type WordExplanation, type WordLookup } from '../api';
+import { FreeLimit } from './FreeLimit';
 import { Icon } from './Icon';
 
 interface Props {
@@ -165,6 +166,7 @@ export function WordPopup({ word, context, pos, onClose }: Props) {
             Cambridge
           </a>
         </div>
+        <FreeLimit />
       </div>
 
       <div className="cite-actions word-actions">

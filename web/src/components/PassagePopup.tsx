@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type PassageExplanation } from '../api';
+import { FreeLimit } from './FreeLimit';
 import { Icon } from './Icon';
 import { ALWAYS_AI, cached } from './WordPopup';
 
@@ -134,6 +135,7 @@ export function PassagePopup({ text, pos, onClose }: Props) {
             <div className="muted">{freeError ?? 'Translating…'}</div>
           )}
         </section>
+        <FreeLimit />
       </div>
 
       <div className="cite-actions word-actions">

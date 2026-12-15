@@ -4,13 +4,13 @@ import { createReadStream, existsSync } from 'node:fs';
 import { copyFile, cp, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
-import { AI_SLOTS, DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, getRoutes, normalizeApiKey, setApiKey, setModels, setRoute, settingsFile, type Provider } from './ai/client.ts';
+import { AI_SLOTS, DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, getRoutes, getTranslationEmail, normalizeApiKey, setApiKey, setModels, setRoute, setTranslationEmail, settingsFile, type Provider } from './ai/client.ts';
 import { checkApiKey } from './ai/llm.ts';
 import { explainPassage, explainWord, fixCompileError, reviewForJournal, rewrite, type FixInput, type RewriteEvent, type RewriteInput } from './ai/features.ts';
 import { compile, findTectonic, tectonicVersion } from './compiler.ts';
 import { analyse, convertInPlace, convertProject, getJournal, previewConversion } from './convert/index.ts';
 import { JOURNALS, type ConvertOptions } from './convert/journals.ts';
-import { lookupWord, translatePassage } from './dictionary.ts';
+import { FREE_LIMIT, lookupWord, translatePassage } from './dictionary.ts';
 import { fetchDoi } from './doi.ts';
 import { referenceDetails } from './references.ts';
 import {
@@ -185,6 +185,13 @@ app.get<{ Querystring: { doi?: string; title?: string } }>('/api/reference', asy
 app.get<{ Querystring: { word?: string } }>('/api/dictionary', async (req) => lookupWord(req.query.word ?? ''));
 
 /** Text selected in the PDF, in Turkish, from a free translation service */
+/** The email sent with free translations for the higher daily limit */
+app.get('/api/translate/settings', async () => ({ email: await getTranslationEmail(), limits: FREE_LIMIT }));
+app.put<{ Body: { email?: string | null } }>('/api/translate/settings', async (req) => ({
+  email: await setTranslationEmail(req.body?.email ?? null),
+  limits: FREE_LIMIT,
+}));
+
 app.post<{ Body: { text?: string } }>('/api/translate', async (req) => translatePassage(req.body?.text ?? ''));
 
 app.get('/api/projects', () => listProjectSummaries());

@@ -161,6 +161,12 @@ export interface WordExplanation {
   synonyms: string[];
 }
 
+/** The email sent with free translations, and the service's daily limits without and with it */
+export interface TranslateSettings {
+  email: string | null;
+  limits: { anonymous: number; withEmail: number };
+}
+
 /** Text selected in the PDF, explained by AI */
 export interface PassageExplanation {
   turkish: string;
@@ -399,6 +405,8 @@ export const api = {
     ),
   dictionary: (word: string) => req<WordLookup>(`/api/dictionary?${new URLSearchParams({ word })}`),
   aiWord: (word: string, context: string) => req<WordExplanation>('/api/ai/word', json('POST', { word, context })),
+  translateSettings: () => req<TranslateSettings>('/api/translate/settings'),
+  setTranslateEmail: (email: string | null) => req<TranslateSettings>('/api/translate/settings', json('PUT', { email })),
   translate: (text: string) => req<{ turkish: string }>('/api/translate', json('POST', { text })),
   aiPassage: (text: string) => req<PassageExplanation>('/api/ai/passage', json('POST', { text })),
   aiStatus: () => req<AiStatus>('/api/ai/status'),

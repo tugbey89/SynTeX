@@ -2,8 +2,15 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTranslationEmail } from './ai/client.ts';
 import { glyphNear, layoutGlyphs, selectRange, wordAt, type TextRun } from '../../shared/pdfWords.ts';
 import { chunkText, dictionaryEndpoints, lemmaCandidates, lookupWord, parseMyMemory, translatePassage } from './dictionary.ts';
+
+// Never touch the user's real settings file (read at each call)
+process.env.SYNTEX_SETTINGS = join(mkdtempSync(join(tmpdir(), 'syntex-dict-')), 'settings.json');
 
 const run = (str: string, x: number, y: number, eol = false): TextRun => ({ str, x, y, w: str.length * 5, h: 10, eol });
 
@@ -136,6 +143,30 @@ test('free translation: the pieces come back joined; a used-up quota is an error
     await assert.rejects(translatePassage('x'.repeat(4000)), /too long/);
     quota = false;
     await assert.rejects(translatePassage('Hello there.'), /daily limit/);
+  } finally {
+    Object.assign(dictionaryEndpoints, saved);
+    server.close();
+  }
+});
+
+test('free translation: a saved email goes along for the higher limit, and can be removed', async () => {
+  const seen: (string | null)[] = [];
+  const server = createServer((req, res) => {
+    seen.push(new URL(req.url ?? '', 'http://x').searchParams.get('de'));
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ responseStatus: 200, responseData: { translatedText: 'merhaba' } }));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const saved = { ...dictionaryEndpoints };
+  dictionaryEndpoints.translate = `http://127.0.0.1:${(server.address() as AddressInfo).port}/tr`;
+  try {
+    await translatePassage('Hello there.');
+    assert.equal(await setTranslationEmail('  me@example.org '), 'me@example.org');
+    await translatePassage('Hello again.');
+    await assert.rejects(setTranslationEmail('not an email'), /isn't an email/);
+    assert.equal(await setTranslationEmail(''), null);
+    await translatePassage('Hello once more.');
+    assert.deepEqual(seen, [null, 'me@example.org', null]);
   } finally {
     Object.assign(dictionaryEndpoints, saved);
     server.close();

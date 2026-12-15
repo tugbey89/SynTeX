@@ -1,5 +1,19 @@
 import { WORD_RE } from '../../shared/pdfWords.ts';
+import { getTranslationEmail } from './ai/client.ts';
 import { HttpError } from './paths.ts';
+
+/** MyMemory's daily limits: without an email address, and with one (the `de` parameter) */
+const QUOTA_MESSAGE = "The free translation service's daily limit is used up. Try Ask AI, or try again tomorrow.";
+
+export const FREE_LIMIT = { anonymous: 5000, withEmail: 50000 };
+
+/** A MyMemory request URL; with the user's email, if they saved one, for the higher limit. */
+async function myMemoryUrl(q: string): Promise<string> {
+  const params = new URLSearchParams({ q, langpair: 'en|tr' });
+  const email = await getTranslationEmail();
+  if (email) params.set('de', email);
+  return `${dictionaryEndpoints.translate}?${params}`;
+}
 
 /**
  * The word popup over the PDF (Alt+double-click): an English definition from the Free Dictionary
@@ -160,11 +174,10 @@ interface MyMemoryAnswer {
 }
 
 async function turkishFor(word: string): Promise<string[]> {
-  const url = `${dictionaryEndpoints.translate}?${new URLSearchParams({ q: word, langpair: 'en|tr' })}`;
-  const { status, body } = await getJson(url);
+  const { status, body } = await getJson(await myMemoryUrl(word));
   const a = (body ?? {}) as MyMemoryAnswer;
   if (a.quotaFinished || status === 429 || Number(a.responseStatus) === 429) {
-    throw new Error("The free translation service's daily limit is used up. Try Ask AI, or try again tomorrow.");
+    throw new Error(QUOTA_MESSAGE);
   }
   if (status !== 200 || Number(a.responseStatus) !== 200) throw new Error(`The translation service answered with HTTP ${status}.`);
   return parseMyMemory(word, a);
@@ -229,11 +242,10 @@ export async function translatePassage(raw: string): Promise<{ turkish: string }
   }
   const out: string[] = [];
   for (const piece of chunkText(text)) {
-    const url = `${dictionaryEndpoints.translate}?${new URLSearchParams({ q: piece, langpair: 'en|tr' })}`;
-    const { status, body } = await getJson(url);
+    const { status, body } = await getJson(await myMemoryUrl(piece));
     const a = (body ?? {}) as MyMemoryAnswer;
     if (a.quotaFinished || status === 429 || Number(a.responseStatus) === 429) {
-      throw new HttpError(429, "The free translation service's daily limit is used up. Try Ask AI, or try again tomorrow.");
+      throw new HttpError(429, QUOTA_MESSAGE);
     }
     const t = a.responseData?.translatedText?.trim();
     if (status !== 200 || Number(a.responseStatus) !== 200 || !t || /MYMEMORY WARNING/i.test(t)) {

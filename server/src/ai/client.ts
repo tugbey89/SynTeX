@@ -168,6 +168,8 @@ interface Settings {
   models?: Partial<Record<AiTask, string>>;
   /** API or agent per option; missing options use the API with their task's model */
   routes?: Partial<Record<AiSlot, AiRoute>>;
+  /** Sent to MyMemory with free translations, which raises its daily limit (see dictionary.ts) */
+  translationEmail?: string;
 }
 
 const KEY_FIELD = {
@@ -195,6 +197,21 @@ async function writeSettings(s: Settings) {
   await mkdir(dirname(settingsFile()), { recursive: true });
   await writeFile(settingsFile(), JSON.stringify(s, null, 2), { mode: 0o600 });
   await chmod(settingsFile(), 0o600);
+}
+
+export async function getTranslationEmail(): Promise<string | null> {
+  return (await readSettings()).translationEmail ?? null;
+}
+
+/** An empty or null email removes it. */
+export async function setTranslationEmail(email: string | null): Promise<string | null> {
+  const value = email?.trim() || null;
+  if (value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) throw new HttpError(400, "That isn't an email address.");
+  const s = await readSettings();
+  if (value) s.translationEmail = value;
+  else delete s.translationEmail;
+  await writeSettings(s);
+  return value;
 }
 
 export type CredentialSource = 'settings' | 'env' | 'profile' | null;
