@@ -2,12 +2,13 @@ import { memo, useCallback, useEffect, useImperativeHandle, useRef, useState, ty
 import { GlobalWorkerOptions, getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { CiteEntry } from '../lib/bibDisplay';
-import { wordAt, type Glyph } from '../../../shared/pdfWords.ts';
+import { WORD_RE, glyphNear, selectRange, sentenceAround, wordAt, type Box, type Glyph, type TextSelection, type WordHit } from '../../../shared/pdfWords.ts';
 import { addLinkLayer, bibliographyOrder, resolveDest } from '../lib/pdfLinks';
 import { pageGlyphs } from '../lib/pdfText';
 import { keys } from '../lib/platform';
 import { CitePopup, type CiteLinkInfo } from './CitePopup';
 import { Icon } from './Icon';
+import { PassagePopup } from './PassagePopup';
 import { WordPopup } from './WordPopup';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
@@ -39,10 +40,12 @@ interface Props {
   onShowInBib?: (entry: CiteEntry) => void;
 }
 
+type PopupPos = { left: number; top: number; above: boolean; width: number };
+
 interface OpenWord {
   word: string;
   context: string;
-  pos: { left: number; top: number; above: boolean; width: number };
+  pos: PopupPos;
 }
 
 interface OpenCite {
@@ -91,6 +94,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   const openTimer = useRef<number | undefined>(undefined);
   const closeTimer = useRef<number | undefined>(undefined);
   const [word, setWord] = useState<OpenWord | null>(null);
+  const [passage, setPassage] = useState<{ text: string; pos: PopupPos } | null>(null);
   /** Each page's characters, read once per PDF for the word popup */
   const glyphs = useRef<{ doc: PDFDocumentProxy; pages: Map<number, Promise<Glyph[]>> } | null>(null);
 
@@ -121,7 +125,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
       wrap.dataset.scale = String(viewport.scale);
       wrap.style.width = `${pw / dpr}px`;
       wrap.style.height = `${ph / dpr}px`;
-      wrap.title = `Double-click: jump to the source line\n${keys('Alt+double-click')}: translate the word`;
+      wrap.title = `Double-click: jump to the source line\nDrag over text: translate it\n${keys('Alt+double-click')}: translate the word`;
       const canvas = document.createElement('canvas');
       canvas.className = 'pdf-page';
       canvas.width = pw;
@@ -150,6 +154,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     host.replaceChildren(layer);
     setCite(null);
     setWord(null);
+    setPassage(null);
     sc.scrollTop = ratio * sc.scrollHeight;
     snapToPixels(layer);
   }, [zoom]);
@@ -302,28 +307,32 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     if (cite) scheduleClose();
   };
 
-  const closeWord = useCallback(() => {
+  const closeLookup = useCallback(() => {
     pagesHost.current?.querySelectorAll('.pdf-word-mark').forEach((el) => el.remove());
     setWord(null);
+    setPassage(null);
   }, []);
 
-  /** Alt+double-click: the word under the pointer, marked on the page, with its translation below it */
-  const openWord = async (wrap: HTMLElement, x: number, y: number) => {
+  /** A page's characters with their boxes, read once per PDF */
+  const glyphsOf = (n: number): Promise<Glyph[]> | null => {
     const doc = docRef.current;
-    const sc = scroller.current;
-    if (!doc || !sc) return;
+    if (!doc) return null;
     if (glyphs.current?.doc !== doc) glyphs.current = { doc, pages: new Map() };
-    const n = Number(wrap.dataset.page);
     let p = glyphs.current.pages.get(n);
     if (!p) {
-      p = doc.getPage(n).then(pageGlyphs);
+      p = doc.getPage(n).then(pageGlyphs).catch(() => []);
       glyphs.current.pages.set(n, p);
     }
-    const hit = wordAt(await p.catch(() => []), x, y);
-    closeWord();
-    if (!hit || !wrap.isConnected) return;
+    return p;
+  };
+
+  /** Marks the boxes (page points) on the page; returns where a popup below (or above) them goes */
+  const markAndPlace = (wrap: HTMLElement, boxes: Box[]): PopupPos | null => {
+    const sc = scroller.current;
+    if (!sc || !boxes.length) return null;
+    pagesHost.current?.querySelectorAll('.pdf-word-mark').forEach((el) => el.remove());
     const k = Number(wrap.dataset.scale);
-    const marks = hit.boxes.map((b) => {
+    const marks = boxes.map((b) => {
       const el = document.createElement('div');
       el.className = 'pdf-word-mark';
       el.style.left = `${b.x * k - 1}px`;
@@ -335,18 +344,100 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     });
     const s = sc.getBoundingClientRect();
     const r = marks[0].getBoundingClientRect();
-    const width = Math.min(420, sc.clientWidth - 16);
+    const width = Math.min(440, sc.clientWidth - 16);
     const left = Math.max(sc.scrollLeft + 8, Math.min(r.left - s.left + sc.scrollLeft - 12, sc.scrollLeft + sc.clientWidth - width - 8));
     const last = marks.at(-1)!.getBoundingClientRect();
     const below = s.bottom - last.bottom;
     const above = below < 300 && r.top - s.top > below;
     const top = (above ? r.top - s.top - 6 : last.bottom - s.top + 6) + sc.scrollTop;
+    return { left, top, above, width };
+  };
+
+  const showWord = (wrap: HTMLElement, hit: WordHit) => {
+    const pos = markAndPlace(wrap, hit.boxes);
+    if (!pos) return;
     setCite(null);
-    setWord({ word: hit.word, context: hit.context, pos: { left, top, above, width } });
+    setPassage(null);
+    setWord({ word: hit.word, context: hit.context, pos });
+  };
+
+  /** Alt+double-click: the word under the pointer, marked on the page, with its translation below it */
+  const openWord = async (wrap: HTMLElement, x: number, y: number) => {
+    const p = glyphsOf(Number(wrap.dataset.page));
+    if (!p) return;
+    const hit = wordAt(await p, x, y);
+    closeLookup();
+    if (hit && wrap.isConnected) showWord(wrap, hit);
+  };
+
+  /** Dragging over the text selects it (whole words); on release its translation opens. */
+  const drag = useRef<{ wrap: HTMLElement; startX: number; startY: number; glyphs: Glyph[] | null; a: number; moved: boolean; sel: TextSelection | null } | null>(null);
+  /** The click that ends a drag mustn't close the popup the drag opened */
+  const skipClick = useRef(false);
+
+  const pagePoint = (wrap: HTMLElement, clientX: number, clientY: number) => {
+    const rect = wrap.getBoundingClientRect();
+    const k = Number(wrap.dataset.scale);
+    const cx = Math.min(Math.max(clientX, rect.left), rect.right);
+    const cy = Math.min(Math.max(clientY, rect.top), rect.bottom);
+    return [(cx - rect.left) / k, (cy - rect.top) / k] as const;
+  };
+
+  const onMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if ((e.target as HTMLElement).closest('.pdf-link')) return;
+    const wrap = (e.target as HTMLElement).closest<HTMLElement>('.pdf-page-wrap');
+    const p = wrap && glyphsOf(Number(wrap.dataset.page));
+    if (!wrap || !p) return;
+    e.preventDefault(); // no browser text selection or focus change while dragging
+    const d = { wrap, startX: e.clientX, startY: e.clientY, glyphs: null as Glyph[] | null, a: -1, moved: false, sel: null as TextSelection | null };
+    drag.current = d;
+    const [x, y] = pagePoint(wrap, e.clientX, e.clientY);
+    void p.then((gs) => {
+      d.glyphs = gs;
+      d.a = glyphNear(gs, x, y);
+    });
+
+    const onMove = (ev: MouseEvent) => {
+      if (!d.moved && Math.hypot(ev.clientX - d.startX, ev.clientY - d.startY) < 5) return;
+      if (!d.moved) {
+        d.moved = true;
+        closeLookup();
+        setCite(null);
+      }
+      if (!d.glyphs || d.a < 0 || !d.wrap.isConnected) return;
+      const [px, py] = pagePoint(d.wrap, ev.clientX, ev.clientY);
+      d.sel = selectRange(d.glyphs, d.a, glyphNear(d.glyphs, px, py));
+      if (d.sel) markAndPlace(d.wrap, d.sel.boxes);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      drag.current = null;
+      if (!d.moved) return;
+      skipClick.current = true;
+      window.setTimeout(() => (skipClick.current = false), 0);
+      const sel = d.sel;
+      if (!sel || !d.glyphs || !d.wrap.isConnected) return closeLookup();
+      const one = sel.text.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
+      if (WORD_RE.test(one)) {
+        // One word: the word popup, with its sentence for the AI
+        return showWord(d.wrap, { word: one.replace(/['’]s$/i, ''), boxes: sel.boxes, context: sentenceAround(d.glyphs, sel.start, sel.end) });
+      }
+      if (!/\p{L}{2}/u.test(sel.text)) return closeLookup();
+      const pos = markAndPlace(d.wrap, sel.boxes);
+      if (pos) setPassage({ text: sel.text, pos });
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   };
 
   const onClick = (e: React.MouseEvent) => {
-    if (word) closeWord();
+    if (skipClick.current) {
+      skipClick.current = false;
+      return;
+    }
+    if (word || passage) closeLookup();
     const el = (e.target as HTMLElement).closest<HTMLElement>('.pdf-link[data-dest]');
     if (!el?.dataset.dest) return;
     e.preventDefault();
@@ -420,8 +511,16 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
       <div className="pdf-scroll" ref={scroller}>
         {!url && <div className="placeholder">No PDF yet. Press {keys('Ctrl+S')} to compile.</div>}
         {error && <div className="placeholder error">Couldn't load the PDF: {error}</div>}
-        <div ref={pagesHost} onDoubleClick={onDoubleClick} onMouseOver={onMouseOver} onMouseOut={onMouseOut} onClick={onClick} />
-        {word && <WordPopup word={word.word} context={word.context} pos={word.pos} onClose={closeWord} />}
+        <div
+          ref={pagesHost}
+          onMouseDown={onMouseDown}
+          onDoubleClick={onDoubleClick}
+          onMouseOver={onMouseOver}
+          onMouseOut={onMouseOut}
+          onClick={onClick}
+        />
+        {word && <WordPopup word={word.word} context={word.context} pos={word.pos} onClose={closeLookup} />}
+        {passage && <PassagePopup text={passage.text} pos={passage.pos} onClose={closeLookup} />}
         {cite && lookupCite && (
           <CitePopup
             links={cite.links}

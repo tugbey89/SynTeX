@@ -983,4 +983,10 @@ a.cite-title:hover { text-decoration: underline; }
 .word-error { color: var(--fail); font-size: 12px; }
 .word-actions { align-items: center; }
 .word-actions .cite-btn { color: var(--accent, #1a56db); }
+.passage-source { color: var(--muted); font-size: 12px; font-style: italic; display: -webkit-box; -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical; overflow: hidden; }
+.passage-tr { font-size: 13.5px; color: var(--text); }
+.word-ai .passage-tr + h4 { margin-top: 6px; }
+.word-ai h4 + .word-def + h4 { margin-top: 6px; }
+.passage-terms { margin: 2px 0 0; padding-left: 18px; color: var(--text-soft); font-size: 12.5px; }
 .word-always { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; margin-left: auto; }

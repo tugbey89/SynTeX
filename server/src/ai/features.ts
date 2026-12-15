@@ -258,3 +258,29 @@ export async function explainWord(input: { word?: string; context?: string }): P
     'translate',
   );
 }
+
+// --- 5. A passage selected in the PDF (drag) ---------------------------------
+
+const PassageSchema = z.object({
+  turkish: z.string().describe('The passage translated into natural, academic Turkish.'),
+  english: z
+    .string()
+    .describe('The passage explained in plain, simple English for a reader who finds it hard: what it says, 1-3 sentences.'),
+  terms: z
+    .array(z.object({ en: z.string(), tr: z.string() }))
+    .describe('The technical terms in the passage with the Turkish terms scientists use for them (at most 6); empty if none.'),
+});
+export type PassageExplanation = z.infer<typeof PassageSchema>;
+
+const PASSAGE_SYSTEM = `You translate and explain passages from English physics, chemistry and nanoscience papers for a Turkish scientist.
+The passage was selected in a PDF, so it may have broken hyphenation, missing math or stray symbols (superscripts, citation numbers); read past them.
+- Translate faithfully into the Turkish used in Turkish scientific writing; keep numbers, units, symbols and chemical formulas as they are.
+- Use the established Turkish terms (e.g. "annealing" → "tavlama", "bandgap" → "bant aralığı", "density functional theory" → "yoğunluk fonksiyoneli teorisi").
+- The plain-English explanation must not add claims the passage does not make.`;
+
+export async function explainPassage(input: { text?: string }): Promise<PassageExplanation> {
+  const text = (input.text ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) throw new HttpError(400, 'Select some text first.');
+  if (text.length > 8000) throw new HttpError(413, 'The selection is too long; select a paragraph or less.');
+  return generateJson('rewrite', { system: PASSAGE_SYSTEM, user: `<passage>\n${text}\n</passage>` }, PassageSchema, 'translate');
+}

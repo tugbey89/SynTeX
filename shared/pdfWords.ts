@@ -166,8 +166,13 @@ export function sentenceAround(glyphs: Glyph[], start: number, end: number): str
     const next = glyphs[e + 1]?.ch;
     if ((c === '.' || c === '!' || c === '?') && (next === ' ' || next === '\n')) break;
   }
+  return textOf(glyphs, s, e);
+}
+
+/** The text of glyphs start..end as one line: line breaks become spaces, line-break hyphens are dropped. */
+export function textOf(glyphs: Glyph[], start: number, end: number): string {
   let text = '';
-  for (let i = s; i <= e; i++) {
+  for (let i = start; i <= end; i++) {
     const g = glyphs[i];
     if (g.ch === '-' && glyphs[i + 1]?.ch === '\n' && isLetter(glyphs[i - 1]) && isLetter(glyphs[i + 2])) {
       i++; // drop the hyphen and the line break
@@ -176,4 +181,65 @@ export function sentenceAround(glyphs: Glyph[], start: number, end: number): str
     text += g.ch === '\n' ? ' ' : g.ch;
   }
   return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * The glyph a drag point stands for: on the line under the point the nearest character, and
+ * between lines or beside the text the nearest line's. -1 on a page without text.
+ */
+export function glyphNear(glyphs: Glyph[], px: number, py: number): number {
+  let best = -1;
+  let bestDy = Infinity;
+  let bestDx = Infinity;
+  glyphs.forEach((g, i) => {
+    if (g.ch === ' ' || g.ch === '\n') return;
+    const dy = py < g.top ? g.top - py : py > g.bottom ? py - g.bottom : 0;
+    const dx = px < g.x0 ? g.x0 - px : px > g.x1 ? px - g.x1 : 0;
+    if (dy < bestDy - 0.01 || (dy <= bestDy + 0.01 && dx < bestDx)) {
+      best = i;
+      bestDy = dy;
+      bestDx = dx;
+    }
+  });
+  return best;
+}
+
+export interface TextSelection {
+  /** The selected glyphs, widened to whole words */
+  start: number;
+  end: number;
+  text: string;
+  /** One box per line */
+  boxes: Box[];
+}
+
+/** The text from glyph a to glyph b (either order), widened to whole words at both ends. */
+export function selectRange(glyphs: Glyph[], a: number, b: number): TextSelection | null {
+  if (a < 0 || b < 0) return null;
+  let start = Math.min(a, b);
+  let end = Math.max(a, b);
+  // Letters and digits: a selection ending in "MoS2" or "300" takes all of it
+  const alnum = (i: number) => /[\p{L}\p{N}]/u.test(glyphs[i]?.ch ?? '');
+  const inWord = (i: number) => alnum(i) || (APOSTROPHE.test(glyphs[i]?.ch ?? '') && alnum(i - 1) && alnum(i + 1));
+  if (inWord(start)) while (inWord(start - 1)) start--;
+  if (inWord(end)) while (inWord(end + 1)) end++;
+  const text = textOf(glyphs, start, end);
+  if (!text) return null;
+
+  const boxes: Box[] = [];
+  let line: Glyph[] = [];
+  const flush = () => {
+    const gs = line.filter((g) => g.ch !== ' ');
+    line = [];
+    if (!gs.length) return;
+    const x = Math.min(...gs.map((g) => g.x0));
+    const y = Math.min(...gs.map((g) => g.top));
+    boxes.push({ x, y, w: Math.max(...gs.map((g) => g.x1)) - x, h: Math.max(...gs.map((g) => g.bottom)) - y });
+  };
+  for (let i = start; i <= end; i++) {
+    if (glyphs[i].ch === '\n') flush();
+    else line.push(glyphs[i]);
+  }
+  flush();
+  return { start, end, text, boxes };
 }

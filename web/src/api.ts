@@ -161,6 +161,13 @@ export interface WordExplanation {
   synonyms: string[];
 }
 
+/** Text selected in the PDF, explained by AI */
+export interface PassageExplanation {
+  turkish: string;
+  english: string;
+  terms: { en: string; tr: string }[];
+}
+
 export interface Journal {
   id: string;
   name: string;
@@ -392,6 +399,8 @@ export const api = {
     ),
   dictionary: (word: string) => req<WordLookup>(`/api/dictionary?${new URLSearchParams({ word })}`),
   aiWord: (word: string, context: string) => req<WordExplanation>('/api/ai/word', json('POST', { word, context })),
+  translate: (text: string) => req<{ turkish: string }>('/api/translate', json('POST', { text })),
+  aiPassage: (text: string) => req<PassageExplanation>('/api/ai/passage', json('POST', { text })),
   aiStatus: () => req<AiStatus>('/api/ai/status'),
   aiSetModels: (models: Partial<Record<AiTask, string>>) =>
     req<{ models: Record<AiTask, string> }>('/api/ai/models', json('PUT', models)),

@@ -15,7 +15,7 @@ interface Props {
 const lookups = new Map<string, Promise<WordLookup>>();
 const explanations = new Map<string, Promise<WordExplanation>>();
 
-function cached<T>(map: Map<string, Promise<T>>, id: string, load: () => Promise<T>): Promise<T> {
+export function cached<T>(map: Map<string, Promise<T>>, id: string, load: () => Promise<T>): Promise<T> {
   let p = map.get(id);
   if (!p) {
     p = load();
@@ -26,7 +26,7 @@ function cached<T>(map: Map<string, Promise<T>>, id: string, load: () => Promise
   return p;
 }
 
-const ALWAYS_AI = 'syntex.wordPopup.alwaysAi';
+export const ALWAYS_AI = 'syntex.wordPopup.alwaysAi';
 
 /**
  * Alt+double-click on a word in the PDF: its Turkish translations and English definitions from

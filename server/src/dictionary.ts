@@ -185,3 +185,61 @@ export function parseMyMemory(word: string, a: MyMemoryAnswer): string[] {
   for (const m of a.matches ?? []) if (m.segment && norm(m.segment) === norm(word)) add(m.translation);
   return out.slice(0, MAX_TRANSLATIONS);
 }
+
+/** Longest selection the free service translates; longer ones are for the AI. */
+export const MAX_FREE_TEXT = 3000;
+/** MyMemory takes at most 500 bytes a request */
+const CHUNK_BYTES = 450;
+
+/**
+ * Splits text into pieces of at most CHUNK_BYTES, at sentence ends where it can, else after a
+ * comma or a space.
+ */
+export function chunkText(text: string): string[] {
+  const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
+  const pieces: string[] = [];
+  for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+    let rest = sentence;
+    while (bytes(rest) > CHUNK_BYTES) {
+      let cut = rest.slice(0, CHUNK_BYTES);
+      while (bytes(cut) > CHUNK_BYTES) cut = cut.slice(0, -1);
+      const at = Math.max(cut.lastIndexOf(', ') + 1, cut.lastIndexOf(' '));
+      const piece = at > CHUNK_BYTES / 3 ? rest.slice(0, at) : cut;
+      pieces.push(piece.trim());
+      rest = rest.slice(piece.length).trim();
+    }
+    if (rest) pieces.push(rest);
+  }
+  // Put short sentences back together, so there are fewer requests
+  const out: string[] = [];
+  for (const p of pieces) {
+    const last = out.at(-1);
+    if (last !== undefined && bytes(`${last} ${p}`) <= CHUNK_BYTES) out[out.length - 1] = `${last} ${p}`;
+    else out.push(p);
+  }
+  return out;
+}
+
+/** A selected passage in Turkish, from MyMemory. */
+export async function translatePassage(raw: string): Promise<{ turkish: string }> {
+  const text = raw.replace(/\s+/g, ' ').trim();
+  if (!text) throw new HttpError(400, 'Select some text first.');
+  if (text.length > MAX_FREE_TEXT) {
+    throw new HttpError(413, 'The selection is too long for the free translation; select less, or use Ask AI.');
+  }
+  const out: string[] = [];
+  for (const piece of chunkText(text)) {
+    const url = `${dictionaryEndpoints.translate}?${new URLSearchParams({ q: piece, langpair: 'en|tr' })}`;
+    const { status, body } = await getJson(url);
+    const a = (body ?? {}) as MyMemoryAnswer;
+    if (a.quotaFinished || status === 429 || Number(a.responseStatus) === 429) {
+      throw new HttpError(429, "The free translation service's daily limit is used up. Try Ask AI, or try again tomorrow.");
+    }
+    const t = a.responseData?.translatedText?.trim();
+    if (status !== 200 || Number(a.responseStatus) !== 200 || !t || /MYMEMORY WARNING/i.test(t)) {
+      throw new HttpError(502, a.responseDetails || `The translation service answered with HTTP ${status}.`);
+    }
+    out.push(t);
+  }
+  return { turkish: out.join(' ') };
+}

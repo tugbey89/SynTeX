@@ -6,11 +6,11 @@ import { basename, dirname, extname, join, relative, resolve, sep } from 'node:p
 import { Readable } from 'node:stream';
 import { AI_SLOTS, DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, getRoutes, normalizeApiKey, setApiKey, setModels, setRoute, settingsFile, type Provider } from './ai/client.ts';
 import { checkApiKey } from './ai/llm.ts';
-import { explainWord, fixCompileError, reviewForJournal, rewrite, type FixInput, type RewriteEvent, type RewriteInput } from './ai/features.ts';
+import { explainPassage, explainWord, fixCompileError, reviewForJournal, rewrite, type FixInput, type RewriteEvent, type RewriteInput } from './ai/features.ts';
 import { compile, findTectonic, tectonicVersion } from './compiler.ts';
 import { analyse, convertInPlace, convertProject, getJournal, previewConversion } from './convert/index.ts';
 import { JOURNALS, type ConvertOptions } from './convert/journals.ts';
-import { lookupWord } from './dictionary.ts';
+import { lookupWord, translatePassage } from './dictionary.ts';
 import { fetchDoi } from './doi.ts';
 import { referenceDetails } from './references.ts';
 import {
@@ -183,6 +183,9 @@ app.get<{ Querystring: { doi?: string; title?: string } }>('/api/reference', asy
 
 /** A word clicked in the PDF: English definitions and Turkish translations from free dictionaries */
 app.get<{ Querystring: { word?: string } }>('/api/dictionary', async (req) => lookupWord(req.query.word ?? ''));
+
+/** Text selected in the PDF, in Turkish, from a free translation service */
+app.post<{ Body: { text?: string } }>('/api/translate', async (req) => translatePassage(req.body?.text ?? ''));
 
 app.get('/api/projects', () => listProjectSummaries());
 
@@ -533,6 +536,15 @@ app.post<{ Body: FixInput }>('/api/ai/fix', async (req) => {
 app.post<{ Body: { word?: string; context?: string } }>('/api/ai/word', async (req) => {
   try {
     return await explainWord(req.body ?? {});
+  } catch (e) {
+    throw aiError(e);
+  }
+});
+
+/** Text selected in the PDF, translated and explained */
+app.post<{ Body: { text?: string } }>('/api/ai/passage', async (req) => {
+  try {
+    return await explainPassage(req.body ?? {});
   } catch (e) {
     throw aiError(e);
   }

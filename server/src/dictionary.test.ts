@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { layoutGlyphs, wordAt, type TextRun } from '../../shared/pdfWords.ts';
-import { dictionaryEndpoints, lemmaCandidates, lookupWord, parseMyMemory } from './dictionary.ts';
+import { glyphNear, layoutGlyphs, selectRange, wordAt, type TextRun } from '../../shared/pdfWords.ts';
+import { chunkText, dictionaryEndpoints, lemmaCandidates, lookupWord, parseMyMemory, translatePassage } from './dictionary.ts';
 
 const run = (str: string, x: number, y: number, eol = false): TextRun => ({ str, x, y, w: str.length * 5, h: 10, eol });
 
@@ -86,6 +86,56 @@ test('dictionary: a lookup falls back to the dictionary form and reports a used-
     assert.deepEqual(r.turkish, []);
     assert.match(r.errors.turkish ?? '', /daily limit/);
     assert.throws(() => lookupWord('MoS2'), /Not an English word/);
+  } finally {
+    Object.assign(dictionaryEndpoints, saved);
+    server.close();
+  }
+});
+
+test('PDF selection: a drag selects whole words across lines, one box per line', () => {
+  const glyphs = layoutGlyphs([run('We report strong photolumi-', 0, 20, true), run('nescence in MoS2 layers.', 0, 34)]);
+  // From inside "report" to inside "MoS2" on the next line
+  const a = glyphNear(glyphs, 3 * 5 + 7, 16);
+  const b = glyphNear(glyphs, 13 * 5 + 2, 30);
+  const sel = selectRange(glyphs, b, a);
+  assert.equal(sel?.text, 'report strong photoluminescence in MoS2');
+  assert.equal(sel?.boxes.length, 2);
+  // Beside the text, the nearest character of the line counts
+  assert.equal(glyphs[glyphNear(glyphs, 500, 16)].ch, '-');
+  assert.equal(glyphs[glyphNear(glyphs, 3, 26)].ch, 'n', 'between two lines: the closer one');
+  assert.equal(selectRange(glyphs, -1, 3), null);
+});
+
+test('free translation: long text is sent in pieces of at most 450 bytes, at sentence ends', () => {
+  const sentence = 'The samples were annealed at three hundred kelvin for two hours. ';
+  const pieces = chunkText(sentence.repeat(20).trim());
+  assert.ok(pieces.length > 1);
+  assert.ok(pieces.every((p) => Buffer.byteLength(p) <= 450 && p.endsWith('hours.')));
+  assert.equal(pieces.join(' '), sentence.repeat(20).trim());
+  const long = Array.from({ length: 120 }, (_, i) => `word${i}`).join(' ');
+  assert.ok(chunkText(long).every((p) => Buffer.byteLength(p) <= 450));
+  assert.equal(chunkText(long).join(' '), long);
+});
+
+test('free translation: the pieces come back joined; a used-up quota is an error', async () => {
+  let quota = true;
+  const server = createServer((req, res) => {
+    const q = new URL(req.url ?? '', 'http://x').searchParams.get('q') ?? '';
+    res.setHeader('content-type', 'application/json');
+    if (!quota) return res.end(JSON.stringify({ responseStatus: 429, quotaFinished: true, responseData: { translatedText: 'MYMEMORY WARNING' } }));
+    res.end(JSON.stringify({ responseStatus: 200, responseData: { translatedText: `[${q.length}]` } }));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const saved = { ...dictionaryEndpoints };
+  dictionaryEndpoints.translate = `http://127.0.0.1:${(server.address() as AddressInfo).port}/tr`;
+  try {
+    const text = 'A short sentence. '.repeat(40);
+    const r = await translatePassage(text);
+    assert.match(r.turkish, /^\[\d+\] \[\d+\]$/);
+    await assert.rejects(translatePassage('   '), /Select some text/);
+    await assert.rejects(translatePassage('x'.repeat(4000)), /too long/);
+    quota = false;
+    await assert.rejects(translatePassage('Hello there.'), /daily limit/);
   } finally {
     Object.assign(dictionaryEndpoints, saved);
     server.close();
