@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { JOURNALS, type CheckContext } from './journals.ts';
+import { elsevierRunningAuthor } from './look.ts';
 import { wordStats } from './latex.ts';
 import { parseDraft } from './parse.ts';
 import * as skeleton from './skeleton.ts';
@@ -302,6 +303,13 @@ More.
   assert.match(colour('jpcc'), /\{HTML\}\{2250A9\}[\s\S]*pubs\.acs\.org\/JPCC/);
   assert.match(colour('nanoscale'), /\{HTML\}\{8B9CB0\}[\s\S]*PAPER/);
   assert.match(colour('prb'), /PHYSICAL REVIEW B[\s\S]*revtex4-2|revtex4-2[\s\S]*PHYSICAL REVIEW B/);
+  // Carbon: Charis SIL text, 210 × 280 mm page, ARTICLE INFO beside the abstract, author in the running head
+  const carbon = colour('carbon');
+  assert.match(carbon, /\\setmainfont\{CharisSIL\}/);
+  assert.match(carbon, /paperheight=280mm/);
+  assert.match(carbon, /ARTICLE INFO[\s\S]*ABSTRACT/);
+  assert.match(carbon, /\\fancyhead\[L\]\{\\scriptsize\\itshape A\. Yılmaz and B\. Lee\}/);
+  assert.match(carbon, /www\.elsevier\.com\/locate\/carbon/);
   // Without the option nothing changes
   assert.doesNotMatch(j('jpcc').render(d, {}).tex, /journal look/);
 
@@ -390,4 +398,13 @@ test('General draft layout options', () => {
   assert.match(one, /\\bibliographystyle\{plainnat\}/, 'author–year is always alphabetical');
   assert.match(one, /\\maketitle\s*\\begin\{abstract\}[\s\S]*\\textbf\{Keywords:\} k1; k2/);
   assert.doesNotMatch(one, /SynTeX\] layout/);
+});
+
+test('Elsevier running head: initials, particles kept with the surname, et al. from three authors', () => {
+  assert.equal(elsevierRunningAuthor(['Raphaela F. dos Santos', 'B', 'C']), 'R.F. dos Santos et al.');
+  assert.equal(elsevierRunningAuthor(['Jean-Pierre van der Berg']), 'J.-P. van der Berg');
+  assert.equal(elsevierRunningAuthor(['Ayşe Yılmaz', 'Bob Lee']), 'A. Yılmaz and B. Lee');
+  assert.equal(elsevierRunningAuthor(['Plato']), 'Plato');
+  assert.equal(elsevierRunningAuthor(['G{\\"o}del Kurt']), 'G{\\"o}del Kurt', 'names with TeX accents are left whole');
+  assert.equal(elsevierRunningAuthor([]), '');
 });

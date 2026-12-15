@@ -88,7 +88,8 @@ to different journal formats in one click.
   page, measured from published papers: two columns, Times-like text with sans-serif headings, and the publisher's
   masthead colours and running heads (AIP red band with the journal URL, ACS blue rules, "Article"/"Letter" tag and grey
   abstract box with "■ INTRODUCTION" headings, RSC grey-blue "PAPER" band, APS "PHYSICAL REVIEW B" running head on the
-  REVTeX reprint layout, Elsevier masthead box). Single-column figures sized with `\textwidth` get `\columnwidth`. It is
+  REVTeX reprint layout; Elsevier (Carbon) as on its 2026 pages: 210 × 280 mm, Charis SIL text, grey masthead box,
+  flush-left title with blue author marks, ARTICLE INFO column beside the abstract, "Fig. 1." captions). Single-column figures sized with `\textwidth` get `\columnwidth`. It is
   written under a `-<journal>-look` name so the submission version stays; logos, DOIs and volume
   details aren't reproduced. Use it to read or share a preprint, not to submit.
 - The dialog asks where the result goes:

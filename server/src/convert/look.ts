@@ -35,7 +35,8 @@ export const LOOK_COLORS = {
   rscBand: '8B9CB0', // RSC "PAPER" band
   rscText: '3D3D3D', // RSC journal name
   rscLink: '1F3B68',
-  elsevier: 'E9E9E9', // Elsevier masthead box
+  elsevier: 'E7E7E7', // Elsevier masthead box
+  elsevierLink: '2196D1', // Elsevier links, citations and author marks
 } as const;
 
 export function lookBlock(lines: string): string {
@@ -333,14 +334,139 @@ ${LINKS}
   \raisebox{-\dimexpr1in+\topmargin+\headheight\relax}[0pt][0pt]{\makebox[\textwidth][s]{\footnotesize\SynLookHead}}}}}`);
 }
 
-/** Elsevier: grey masthead box with the journal name above the title (elsarticle 5p layout). */
-export function elsevierLookBlock(look: Look): string {
+/**
+ * Running-head author as on Elsevier pages: "R.F. dos Santos et al." Given names become initials;
+ * lower-case particles (dos, van, de …) stay with the surname.
+ */
+export function elsevierRunningAuthor(names: string[]): string {
+  const short = (name: string) => {
+    const parts = name.replace(/\\[a-zA-Z]+\{[^}]*\}/g, '').trim().split(/\s+/).filter(Boolean);
+    if (parts.length < 2 || /[\\{}]/.test(name)) return name.trim();
+    let i = parts.length - 1;
+    while (i > 1 && /^\p{Ll}/u.test(parts[i - 1])) i--;
+    const initials = parts
+      .slice(0, i)
+      .map((p) => p.split('-').map((q) => `${[...q][0]}.`).join('-'))
+      .join('');
+    return `${initials} ${parts.slice(i).join(' ')}`;
+  };
+  if (!names.length) return '';
+  if (names.length === 1) return short(names[0]);
+  if (names.length === 2) return `${short(names[0])} and ${short(names[1])}`;
+  return `${short(names[0])} et al.`;
+}
+
+/**
+ * Elsevier (elsarticle 5p, restyled), measured from a 2026 Carbon article: 210 × 280 mm page,
+ * Charis SIL 8/10.5 pt text in two columns, grey masthead box between thin and thick rules,
+ * flush-left title, blue author marks, an ARTICLE INFO column (keywords) beside the ABSTRACT,
+ * "Fig. 1." captions and italic running heads.
+ */
+export function elsevierLookBlock(look: Look, runningAuthor: string): string {
+  const url = look.url ?? '';
   return lookBlock(String.raw`\usepackage{xcolor}
 \usepackage{etoolbox}
+\usepackage{fancyhdr}
+\usepackage{caption}
+\@ifpackageloaded{hyperref}{}{\usepackage{hyperref}}
 \definecolor{SynBox}{HTML}{${LOOK_COLORS.elsevier}}
-${LINKS}
-\newcommand{\SynLookMasthead}{{\fboxsep=0pt\colorbox{SynBox}{\parbox[c][62pt][c]{\textwidth}{\centering
-  {\fontsize{22}{26}\selectfont ${look.journal}\par}}}\par
-  \vspace{2pt}{\hrule height 2pt}\vspace{18pt}}}
-\pretocmd{\MaketitleBox}{\SynLookMasthead}{}{}`);
+\definecolor{SynLink}{HTML}{${LOOK_COLORS.elsevierLink}}
+\hypersetup{colorlinks=true}
+% URLs and DOIs in the text font
+\AtBeginDocument{\urlstyle{same}\@ifundefined{DeclareUrlCommand}{}{\DeclareUrlCommand\path{\urlstyle{same}}}}
+\AtBeginDocument{\hypersetup{linkcolor=SynLink,citecolor=SynLink,urlcolor=SynLink}}
+% Page: 210 x 280 mm, two 252 pt columns, 66 lines
+\geometry{paperwidth=210mm,paperheight=280mm,left=37.7pt,textwidth=522pt,top=51.1pt,textheight=692.5pt,
+  headheight=9pt,headsep=7.1pt,footskip=21.4pt,columnsep=18pt}
+% Type sizes (text 8 pt)
+\renewcommand\normalsize{\@setfontsize\normalsize{8}{10.5}%
+  \abovedisplayskip 6\p@ \@plus2\p@ \@minus2\p@ \belowdisplayskip\abovedisplayskip
+  \abovedisplayshortskip\z@ \@plus2\p@ \belowdisplayshortskip 4\p@ \@plus2\p@ \@minus2\p@
+  \let\@listi\@listI}
+\renewcommand\small{\@setfontsize\small{7.2}{9.58}}
+\renewcommand\footnotesize{\@setfontsize\footnotesize{7.2}{9.58}}
+\renewcommand\scriptsize{\@setfontsize\scriptsize{6.4}{8.6}}
+\renewcommand\tiny{\@setfontsize\tiny{5}{6}}
+\renewcommand\large{\@setfontsize\large{10.6}{12.9}}
+\renewcommand\Large{\@setfontsize\Large{13.5}{17.2}}
+\renewcommand\LARGE{\@setfontsize\LARGE{14}{17}}
+\normalsize
+\setlength{\topskip}{10pt}
+\setlength{\parindent}{12pt}
+\setlength{\footnotesep}{7pt}
+\skip\footins=14pt plus 4pt minus 2pt
+\renewcommand\footnoterule{\kern-3\p@\hrule width 36pt height .4pt\kern 2.6\p@}
+\long\def\@makefntext#1{\parindent 12pt\noindent\hb@xt@ 10pt{\hss\@makefnmark}\hspace{2pt}#1}
+% Headings: bold and italic text size, a line of space above and below
+\renewcommand\section{\@startsection{section}{1}{\z@}{10.5\p@ \@plus 3\p@ \@minus 2\p@}{10.5\p@ \@plus 2\p@ \@minus 1\p@}{\normalfont\normalsize\bfseries\boldmath}}
+\renewcommand\subsection{\@startsection{subsection}{2}{\z@}{10.5\p@ \@plus 3\p@ \@minus 2\p@}{10.5\p@ \@plus 2\p@ \@minus 1\p@}{\normalfont\normalsize\itshape}}
+\renewcommand\subsubsection{\@startsection{subsubsection}{3}{\z@}{10.5\p@ \@plus 3\p@ \@minus 2\p@}{10.5\p@ \@plus 2\p@ \@minus 1\p@}{\normalfont\normalsize\itshape}}
+% Captions: "Fig. 1." run in; "Table 1" on a line of its own; table text 6.4 pt
+\captionsetup{font=small,labelfont=bf,labelsep=period,justification=justified,singlelinecheck=true,skip=6pt}
+\captionsetup[table]{labelsep=newline,justification=raggedright,singlelinecheck=false,skip=4pt}
+\AtBeginEnvironment{table}{\scriptsize}
+\AtBeginEnvironment{table*}{\scriptsize}
+\AtBeginDocument{\renewcommand{\figurename}{Fig.}}
+% References 6.4 pt
+\def\bibfont{\fontsize{6.4}{8}\selectfont}
+\setlength{\bibsep}{\z@}
+% Running heads: author and journal in italics, page number centred below
+\pagestyle{fancy}\fancyhf{}\renewcommand{\headrulewidth}{0pt}
+\fancyhead[L]{\scriptsize\itshape ${runningAuthor}}
+\fancyhead[R]{\scriptsize\itshape ${look.journal}}
+\fancyfoot[C]{\scriptsize\thepage}
+\fancypagestyle{pprintTitle}{\fancyhf{}\renewcommand{\headrulewidth}{0pt}%
+  \fancyhead[C]{\small\color{SynLink}${look.journal}}}
+% E-mail footnote: "E-mail address:" with the address in link colour
+\patchcmd{\printFirstPageNotes}{Email address}{E-mail address}{}{}
+\patchcmd{\printFirstPageNotes}{Email addresses}{E-mail addresses}{}{}
+\gdef\emailauthor#1#2{\stepcounter{ead}%
+  \g@addto@macro\@elseads{\raggedright\let\corref\@gobble\def\@@tmp{#1}%
+    \eadsep{\color{SynLink}\expandafter\strip@prefix\meaning\@@tmp} (#2)\def\eadsep{\unskip,\space}}}
+% Abstract and keywords are kept and set side by side under the title
+\let\SynLookAbstract\@empty
+\let\SynLookKeywords\@empty
+\RenewDocumentEnvironment{abstract}{+b}{\gdef\SynLookAbstract{#1}}{}
+\RenewDocumentEnvironment{keyword}{+b}{\gdef\SynLookKeywords{#1}}{}
+\newcommand{\SynLookSpaced}[1]{{\fontsize{7}{22.05}\selectfont\ifdefined\addfontfeatures\addfontfeatures{LetterSpace=40}\fi#1}}
+\newcommand{\SynLookMasthead}{%
+  \vspace*{4.8pt}\hrule height .5pt\vskip 5.95pt
+  {\fboxsep\z@\colorbox{SynBox}{\vbox to 64.8pt{\hsize\textwidth\offinterlineskip
+    \vskip 7pt
+    \hbox to\hsize{\hss\smash{\fontsize{8}{8}\selectfont Contents lists available at {\color{SynLink}ScienceDirect}}\hss}
+    \vskip 27.8pt
+    \hbox to\hsize{\hss\smash{\fontsize{14}{14}\selectfont ${look.journal}}\hss}
+    \vskip 27.3pt
+    \hbox to\hsize{\hss\smash{\sffamily\fontsize{7.5}{7.5}\selectfont journal homepage: {\color{SynLink}${url}}}\hss}
+    \vss}}}\par
+  \vskip 6.3pt\hrule height 2.6pt}
+\newcommand{\SynLookRule}{\par\hrule height .5pt\prevdepth\z@}
+\long\def\MaketitleBox{%
+  \resetTitleCounters
+  \def\baselinestretch{1}%
+  \begingroup\parindent\z@\parskip\z@
+  \SynLookMasthead
+  \vskip 24.3pt\prevdepth\z@
+  {\raggedright\rightskip\dimexpr.14\textwidth\relax plus 1fil\Large\@title\par}%
+  \vskip 12.1pt
+  {\raggedright\rightskip\dimexpr.14\textwidth\relax plus 1fil\let\normalsize\relax\let\SynSup\textsuperscript
+   \def\textsuperscript##1{\,\SynSup{\color{SynLink}##1}}%
+   \large\elsauthors\par}%
+  \vskip 7.75pt
+  {\raggedright\let\SynSup\textsuperscript\def\textsuperscript##1{\SynSup{\upshape##1}\,}%
+   \scriptsize\itshape\elsaddress\par}%
+  \vskip 9.8pt\SynLookRule
+  {\fontsize{7}{22.05}\selectfont\noindent
+   \begin{minipage}[t]{134pt}\raggedright
+     \SynLookSpaced{ARTICLE INFO}\par\vskip 9.5pt\SynLookRule
+     \ifx\SynLookKeywords\@empty\else
+       {\scriptsize\def\sep{\par}\textit{Keywords:}\par\SynLookKeywords\par}\fi
+   \end{minipage}\hfill
+   \begin{minipage}[t]{357pt}
+     \SynLookSpaced{ABSTRACT}\par\vskip 9.5pt\SynLookRule
+     {\small\SynLookAbstract\strut\par}
+   \end{minipage}\par}%
+  \vskip 5.2pt\hrule height .5pt
+  \vskip 21.4pt
+  \endgroup}`);
 }

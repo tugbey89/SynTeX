@@ -1,6 +1,6 @@
 import type { BibEntry } from '../../../shared/bibtex.ts';
 import { findCommands, maskComments, tidy, wordStats, type WordStats } from './latex.ts';
-import { LAYOUT_BEGIN, LAYOUT_END, LOOK_DROP, apsLookBlock, columnFloats, elsevierLookBlock, renderArticleLook, type Look } from './look.ts';
+import { LAYOUT_BEGIN, LAYOUT_END, LOOK_DROP, apsLookBlock, columnFloats, elsevierLookBlock, elsevierRunningAuthor, renderArticleLook, type Look } from './look.ts';
 import type { Draft } from './parse.ts';
 
 export interface ConvertOptions {
@@ -135,6 +135,31 @@ const TIMES_BLOCK = String.raw`\usepackage{iftex}
   \usepackage{newtxtext,newtxmath}
 \fi`;
 
+/**
+ * Elsevier journal look: Charis SIL, the text face of Elsevier's journal pages (TeX Gyre Termes if
+ * the font isn't installed), with newtx math whose digits and operators come from the text font.
+ * One \ifXeTeX block, like the Times block, so the file parses back cleanly.
+ */
+const CHARIS_BLOCK = String.raw`\usepackage{iftex}
+\ifXeTeX
+  \usepackage{newtxmath}  % math (loads amsmath)
+  \usepackage[no-math]{fontspec}
+  \IfFontExistsTF{CharisSIL-Regular.ttf}
+    {\setmainfont{CharisSIL}[Extension=.ttf, UprightFont=*-Regular, BoldFont=*-Bold, ItalicFont=*-Italic, BoldItalicFont=*-BoldItalic]}
+    {\setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]}
+  \setsansfont{texgyreheros}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+  % Digits, \sin, \mathrm, \mathbf and \mathit in math: the text font
+  \DeclareSymbolFont{operators}{TU}{\rmdefault}{m}{n}
+  \SetSymbolFont{operators}{bold}{TU}{\rmdefault}{b}{n}
+  \SetMathAlphabet{\mathbf}{normal}{TU}{\rmdefault}{b}{n}
+  \SetMathAlphabet{\mathit}{normal}{TU}{\rmdefault}{m}{it}
+\else
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc} % pdfLaTeX (journal submission systems)
+  \IfFileExists{charissil.sty}{\usepackage{charissil}}{\usepackage{newtxtext}}
+  \usepackage{newtxmath}
+\fi`;
+
 /** Font packages that clash with the Times block (newtxmath already provides the amssymb symbols). */
 const TIMES_DROP = ['amssymb', 'mathptmx', 'times', 'txfonts', 'pxfonts', 'newtxtext', 'newtxmath', 'lmodern', 'helvet', 'mathpazo', 'libertine', 'unicode-math'];
 
@@ -159,16 +184,20 @@ function packageLines(d: Draft, drop: string[], notes: string[]): string {
   return lines.join('\n');
 }
 
-function preamble(d: Draft, drop: string[], notes: string[], o: ConvertOptions = {}): string {
+function preamble(d: Draft, drop: string[], notes: string[], o: ConvertOptions = {}, font: 'times' | 'charis' = 'times'): string {
   if (!o.timesFont) return [ENCODING_BLOCK, packageLines(d, drop, notes), d.extraPreamble].filter(Boolean).join('\n');
   const clashing = [...new Set(d.packages.map((p) => p.name).filter((n) => TIMES_DROP.includes(n)))];
   if (clashing.length) {
     notes.push(`Times font: removed ${clashing.map((n) => `\\usepackage{${n}}`).join(', ')} (newtx provides these symbols or they would override the font).`);
   }
-  notes.push('Times-like font: TeX Gyre Termes for text and newtx for math (newtxtext/newtxmath when the journal compiles with pdfLaTeX).');
+  notes.push(
+    font === 'charis'
+      ? 'Font: Charis SIL for text, as on the journal pages (TeX Gyre Termes if it isn\'t installed), and newtx for math.'
+      : 'Times-like font: TeX Gyre Termes for text and newtx for math (newtxtext/newtxmath when the journal compiles with pdfLaTeX).',
+  );
   // Dropped quietly: the note above already lists them
   const quiet = { ...d, packages: d.packages.filter((p) => !TIMES_DROP.includes(p.name)) };
-  return [TIMES_BLOCK, packageLines(quiet, drop, notes), d.extraPreamble].filter(Boolean).join('\n');
+  return [font === 'charis' ? CHARIS_BLOCK : TIMES_BLOCK, packageLines(quiet, drop, notes), d.extraPreamble].filter(Boolean).join('\n');
 }
 
 function bibliography(d: Draft): string {
@@ -1126,12 +1155,13 @@ const carbon: JournalProfile = {
       notes.push('Put the Supporting Information in an appendix; Elsevier also accepts it as a separate "Supplementary material" file.');
     }
     const draft = { ...d, packages: d.packages.filter((p) => p.name !== 'natbib' && p.name !== 'geometry' && p.name !== 'cite') };
-    const look: Look = { family: 'elsevier', journal: 'Carbon' };
+    const look: Look = { family: 'elsevier', journal: 'Carbon', url: 'www.elsevier.com/locate/carbon' };
+    const runningAuthor = elsevierRunningAuthor(d.authors.map((a) => a.name));
     const tex = `\\documentclass[${o.journalLook ? 'final,5p,twocolumn' : 'preprint,12pt'}]{elsarticle}
 
-${preamble(draft, ['authblk'], notes, o.journalLook ? { ...o, timesFont: true } : o)}
+${o.journalLook ? preamble(draft, ['authblk', 'caption', 'fancyhdr', 'titlesec'], notes, { ...o, timesFont: true }, 'charis') : preamble(draft, ['authblk'], notes, o)}
 \\biboptions{numbers,sort&compress}
-${o.journalLook ? `${elsevierLookBlock(look)}\n` : ''}
+${o.journalLook ? `${elsevierLookBlock(look, runningAuthor)}\n` : ''}
 \\journal{Carbon}
 
 \\begin{document}
