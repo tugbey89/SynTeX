@@ -315,6 +315,8 @@ export interface UpdateStatus {
   behind: number;
   latest?: string;
   url?: string;
+  /** A newer release exists, but not yet for this platform */
+  pending?: string;
   canApply: boolean;
   blockedBy?: string;
   error?: string;

@@ -32,6 +32,8 @@ export interface UpdateStatus {
   latest?: string;
   /** Where to download it (release) */
   url?: string;
+  /** A newer release exists, but not yet for this platform (release) */
+  pending?: string;
   /** SynTeX can install it itself */
   canApply: boolean;
   /** Why it can't, when an update is available */
@@ -149,6 +151,17 @@ function newer(latest: string, current: string): boolean {
   return false;
 }
 
+/**
+ * This platform's files in a release: the installer people download, and the update feed
+ * electron-updater reads before it downloads (latest.yml, latest-linux.yml). scripts/release.mjs
+ * publishes each platform from its own computer, so for a while a release can lack one of them.
+ */
+const PLATFORM_FILES: Partial<Record<NodeJS.Platform, { name: string; installer: RegExp; feed?: string }>> = {
+  win32: { name: 'Windows', installer: /\.exe$/i, feed: 'latest.yml' },
+  linux: { name: 'Linux', installer: /\.AppImage$/i, feed: 'latest-linux.yml' },
+  darwin: { name: 'macOS', installer: /\.(dmg|zip)$/i },
+};
+
 async function checkRelease(): Promise<UpdateStatus> {
   const current = process.env.SYNTEX_APP_VERSION ?? '0.0.0';
   const base = { kind: 'release' as const, current, available: false, commits: [], behind: 0, canApply: false, checkedAt: Date.now() };
@@ -159,10 +172,17 @@ async function checkRelease(): Promise<UpdateStatus> {
     });
     if (res.status === 404) return { ...base, error: 'No published release was found to compare with.' };
     if (!res.ok) return { ...base, error: `GitHub answered ${res.status}.` };
-    const r = (await res.json()) as { tag_name?: string; html_url?: string };
+    const r = (await res.json()) as { tag_name?: string; html_url?: string; assets?: { name?: string }[] };
     const latest = r.tag_name ?? '';
-    const available = !!latest && newer(latest, current);
-    return { ...base, latest, url: r.html_url, available, canApply: available && !!installer };
+    if (!latest || !newer(latest, current)) return { ...base, latest };
+    const names = (r.assets ?? []).map((a) => a.name ?? '');
+    const platform = PLATFORM_FILES[process.platform];
+    if (platform && !names.some((n) => platform.installer.test(n))) {
+      // Published for another platform first: this one's installer follows.
+      return { ...base, latest, url: r.html_url, pending: `SynTeX ${latest} is out, but not yet for ${platform.name}.` };
+    }
+    const hasFeed = !platform?.feed || names.includes(platform.feed);
+    return { ...base, latest, url: r.html_url, available: true, canApply: !!installer && hasFeed };
   } catch {
     return { ...base, error: 'Couldn\'t reach GitHub to check for a new version.' };
   }

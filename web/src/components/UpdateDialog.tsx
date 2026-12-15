@@ -98,7 +98,12 @@ export function UpdateDialog({ status: initial, recheck, beforeUpdate, onStatus,
           </p>
         )}
         {s?.error && <p className="form-error">{s.error}</p>}
-        {s && !s.error && !s.available && !done && <p>SynTeX is up to date.</p>}
+        {s && !s.error && !s.available && !done && (
+          <p>
+            SynTeX is up to date.
+            {s.pending && <span className="hint"> {s.pending}</span>}
+          </p>
+        )}
         {s?.available && s.kind === 'git' && !done && (
           <>
             <p>
