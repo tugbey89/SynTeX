@@ -1,4 +1,4 @@
-import { stat, readFile } from 'node:fs/promises';
+import { realpath, stat, readFile } from 'node:fs/promises';
 import { relative, sep } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
@@ -55,7 +55,20 @@ const isProjectFile = (rel: string) =>
 
 const REC_RE = /^([[(hvkg$xr])(\d+),(-?\d+):(-?\d+),(-?\d+)(?::(-?\d+)(?:,(-?\d+),(-?\d+))?)?/;
 
-export function parseSynctex(text: string, projectDir: string): SyncData {
+/**
+ * `projectDir`: the project folder, or several names for it. TeX records the paths it opened,
+ * which may be the folder's real path (macOS's /var is /private/var; a symlinked folder) while
+ * SynTeX knows it by another; a file counts if it's inside any of them.
+ */
+export function parseSynctex(text: string, projectDir: string | string[]): SyncData {
+  const roots = [...new Set(Array.isArray(projectDir) ? projectDir : [projectDir])];
+  const projectPath = (file: string) => {
+    for (const root of roots) {
+      const rel = relative(root, file).split(sep).join('/');
+      if (isProjectFile(rel)) return rel;
+    }
+    return null;
+  };
   const inputs = new Map<number, string>();
   const pages = new Map<number, Page>();
   let page: Page | null = null;
@@ -68,10 +81,8 @@ export function parseSynctex(text: string, projectDir: string): SyncData {
     if (!inContent) {
       if (line.startsWith('Input:')) {
         const m = /^Input:(\d+):(.*)$/.exec(line);
-        if (m && m[2]) {
-          const rel = relative(projectDir, m[2]).split(sep).join('/');
-          if (isProjectFile(rel)) inputs.set(Number(m[1]), rel);
-        }
+        const rel = m && m[2] ? projectPath(m[2]) : null;
+        if (rel) inputs.set(Number(m![1]), rel);
       } else if (line.startsWith('Unit:')) unit = Number(line.slice(5)) || 1;
       else if (line === 'Content:') inContent = true;
       continue;
@@ -79,10 +90,8 @@ export function parseSynctex(text: string, projectDir: string): SyncData {
     if (line.startsWith('Input:')) {
       // New inputs can also be declared in the content section
       const m = /^Input:(\d+):(.*)$/.exec(line);
-      if (m && m[2]) {
-        const rel = relative(projectDir, m[2]).split(sep).join('/');
-        if (isProjectFile(rel)) inputs.set(Number(m[1]), rel);
-      }
+      const rel = m && m[2] ? projectPath(m[2]) : null;
+      if (rel) inputs.set(Number(m![1]), rel);
       continue;
     }
     const c = line[0];
@@ -136,7 +145,7 @@ export async function loadSynctex(file: string, projectDir: string): Promise<Syn
   const hit = cache.get(file);
   if (hit && hit.mtime === mtime) return hit.data;
   const text = gunzipSync(await readFile(file)).toString('utf8');
-  const data = parseSynctex(text, projectDir);
+  const data = parseSynctex(text, [projectDir, await realpath(projectDir).catch(() => projectDir)]);
   cache.set(file, { mtime, data });
   return data;
 }

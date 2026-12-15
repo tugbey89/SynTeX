@@ -39,6 +39,12 @@ test('SyncTeX: inputs become paths relative to the project', () => {
   ]);
 });
 
+test('SyncTeX: inputs under the project folder\'s other name (its real path) count too', () => {
+  // macOS: SynTeX knows the folder as /var/…, TeX records /private/var/…
+  assert.equal(parseSynctex(sample, '/var/p').inputs.size, 0);
+  assert.deepEqual([...parseSynctex(sample, ['/var/p', '/p']).inputs.values()], ['main.tex', 'sections/a.tex']);
+});
+
 test('SyncTeX: PDF → source gives the line of the node left of the click', () => {
   const d = parseSynctex(sample, '/p');
   assert.deepEqual(inverseSearch(d, 1, 100, 97), { file: 'main.tex', line: 5 });
