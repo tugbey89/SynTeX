@@ -1,6 +1,7 @@
 // End-to-end check of the server on the current platform (used by CI on Linux, Windows and macOS):
-// creates a project with a subfolder, compiles it with Tectonic, and checks paths, SyncTeX,
-// renaming, linked folders and journal conversion. Needs Tectonic (TECTONIC, bin/ or PATH).
+// creates a project with a subfolder, runs a command in the built-in terminal, compiles it with
+// Tectonic, and checks paths, SyncTeX, renaming, linked folders and journal conversion. Needs
+// Tectonic (TECTONIC, bin/ or PATH).
 //
 //   npx tsx scripts/smoke.ts
 import assert from 'node:assert/strict';
@@ -46,6 +47,42 @@ try {
   const { files } = await api<{ files: { path: string }[] }>('GET', `${P}/files`);
   step(`files: ${files.map((f) => f.path).join(', ')}`);
   assert.ok(files.some((f) => f.path === 'sections/intro.tex'), 'file paths use "/" on every platform');
+
+  // The built-in terminal: a real shell in a pseudo-terminal (node-pty), started in the project's folder
+  const { default: WebSocket } = await import('ws');
+  const termUrl = `${base.replace(/^http/, 'ws')}${P}/terminal`;
+  const refused = await new Promise<number>((resolve) => {
+    const ws = new WebSocket(termUrl, { origin: 'https://example.com' });
+    ws.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+    ws.on('open', () => (ws.close(), resolve(101)));
+    ws.on('error', () => resolve(-1));
+  });
+  assert.equal(refused, 403, "another website can't open the terminal");
+  const win = process.platform === 'win32';
+  const termOut = await new Promise<string>((resolve, reject) => {
+    const ws = new WebSocket(termUrl, { origin: base });
+    let text = '';
+    let sent = false;
+    const timer = setTimeout(() => (ws.terminate(), reject(new Error(`terminal: no answer within 60 s. Output:\n${text}`))), 60_000);
+    ws.on('open', () => ws.send(JSON.stringify({ type: 'start', cols: 250, rows: 30 })));
+    ws.on('message', (d) => {
+      text += String(d);
+      // The shell is up once it prints something (its prompt); the answer is computed, so the
+      // echoed command line can't be mistaken for it
+      if (!sent) {
+        sent = true;
+        const cmd = win ? 'echo "term-$(40+2) [$((Get-Location).Path)]"; exit' : 'echo "term-$((40+2)) [$PWD]"; exit';
+        setTimeout(() => ws.send(JSON.stringify({ type: 'input', data: `${cmd}\r` })), 500);
+      }
+    });
+    ws.on('close', () => (clearTimeout(timer), resolve(text)));
+    ws.on('error', (e) => (clearTimeout(timer), reject(e)));
+  });
+  const plain = termOut.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[=>]|[\r\n]/g, '');
+  const answer = /term-42 \[([^\]]+)\]/.exec(plain);
+  step(`terminal: ${answer ? answer[0] : JSON.stringify(plain.slice(-300))}`);
+  assert.ok(answer, 'the shell runs commands');
+  assert.match(answer[1], /[/\\]smoke$/, "in the project's folder");
 
   const compiled = await api<{ ok: boolean; pdf: boolean; durationMs: number; diagnostics: unknown[]; output: string }>(
     'POST',

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { diffWords } from '../../../shared/diff.ts';
 import { compareLatex } from './features.ts';
@@ -217,42 +218,93 @@ test('AI options: API model or agent per option', async () => {
   assert.deepEqual(validRoute({ via: 'agent', agent: 'gemini', effort: 'high' }), { via: 'agent', agent: 'gemini' }, 'Gemini CLI takes no effort');
 });
 
-// The stand-in agent and login shell are POSIX shell scripts; Windows runs agents through PowerShell.
-test('AI options through an agent: answer streamed, runs in an empty folder, errors explained', { skip: process.platform === 'win32' && 'POSIX shell stand-ins' }, async () => {
-  process.env.SYNTEX_SETTINGS = join(mkdtempSync(join(tmpdir(), 'syntex-')), 'settings.json');
-  const { writeFileSync, chmodSync } = await import('node:fs');
-  const { z } = await import('zod');
-  // A stand-in "claude" on the PATH that prints where it runs, its model and the end of its prompt
-  const bin = mkdtempSync(join(tmpdir(), 'syntex-bin-'));
-  const script = join(bin, 'claude');
-  const write = (body: string) => {
-    writeFileSync(script, `#!/bin/sh\n${body}\n`);
+// A stand-in "claude" that records how it was run: a shell script on Linux and macOS, a small
+// program on Windows (built with PowerShell's Add-Type), so the prompt goes through the same
+// command line a real agent's does.
+function fakeClaude(bin: string): (mode: 'echo' | 'json' | 'fail') => void {
+  const setMode = (mode: string) => writeFileSync(join(bin, 'mode.txt'), mode);
+  if (process.platform === 'win32') {
+    const src = join(bin, 'claude.cs');
+    writeFileSync(
+      src,
+      `using System; using System.IO;
+public static class FakeClaude {
+  public static int Main(string[] a) {
+    string dir = AppDomain.CurrentDomain.BaseDirectory;
+    string mode = File.ReadAllText(Path.Combine(dir, "mode.txt")).Trim();
+    if (mode == "fail") { Console.Error.WriteLine("Error: not logged in"); return 1; }
+    if (mode == "json") { Console.WriteLine("Here it is:"); Console.WriteLine("\`\`\`json"); Console.WriteLine("{\\"explanation\\":\\"ok\\",\\"n\\":2}"); Console.WriteLine("\`\`\`"); return 0; }
+    File.WriteAllText(Path.Combine(dir, "args.txt"), string.Join("\\u0000", a));
+    Console.Write("cwd=" + Environment.CurrentDirectory + " model=" + Environment.GetEnvironmentVariable("SYNTEX_AGENT_MODEL") + " items=" + Directory.GetFileSystemEntries(".").Length + " ");
+    return 0;
+  }
+}`,
+    );
+    const exe = join(bin, 'claude.exe');
+    const r = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', `Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath '${src}') -OutputAssembly '${exe}' -OutputType ConsoleApplication`],
+      { encoding: 'utf8' },
+    );
+    assert.equal(r.status, 0, `building the stand-in agent: ${r.stderr}`);
+    // Found by "where" on the PATH, like an installed agent; PowerShell runs it from there
+    process.env.PATH = `${bin};${process.env.PATH}`;
+  } else {
+    const script = join(bin, 'claude');
+    writeFileSync(
+      script,
+      `#!/bin/sh
+dir=$(dirname "$0")
+case $(cat "$dir/mode.txt") in
+  fail) echo 'Error: not logged in' >&2; exit 1 ;;
+  json) echo 'Here it is:'; echo '\`\`\`json'; echo '{"explanation":"ok","n":2}'; echo '\`\`\`'; exit 0 ;;
+esac
+for a in "$@"; do printf '%s\\000' "$a"; done > "$dir/args.txt"
+printf 'cwd=%s model=%s items=%s ' "$PWD" "$SYNTEX_AGENT_MODEL" "$(ls -A | wc -l | tr -d ' ')"
+`,
+    );
     chmodSync(script, 0o755);
-  };
-  write(`eval last=\\\${$#}; printf 'cwd=%s model=%s ' "$PWD" "$SYNTEX_AGENT_MODEL"; printf '%s' "$last" | tail -c 40`);
-  // A stand-in login shell whose PATH has only the stand-in agent and the system tools, so a real
-  // agent installed on this computer can never run (a real login shell would reset the PATH)
-  const shell = join(bin, 'fake-shell');
-  writeFileSync(shell, `#!/bin/sh\nshift; shift\nPATH='${bin}:/usr/bin:/bin' exec /bin/sh -c "$1"\n`);
-  chmodSync(shell, 0o755);
-  process.env.SYNTEX_SHELL = shell;
+    // A stand-in login shell whose PATH has only the stand-in agent and the system tools, so a real
+    // agent installed on this computer can never run (a real login shell would reset the PATH)
+    const shell = join(bin, 'fake-shell');
+    writeFileSync(shell, `#!/bin/sh\nshift; shift\nPATH='${bin}:/usr/bin:/bin' exec /bin/sh -c "$1"\n`);
+    chmodSync(shell, 0o755);
+    process.env.SYNTEX_SHELL = shell;
+  }
+  return setMode;
+}
+
+test('AI options through an agent: answer streamed, runs in an empty folder, errors explained', async () => {
+  process.env.SYNTEX_SETTINGS = join(mkdtempSync(join(tmpdir(), 'syntex-')), 'settings.json');
+  const { z } = await import('zod');
+  const bin = mkdtempSync(join(tmpdir(), 'syntex-bin-'));
+  const mode = fakeClaude(bin);
   const { setRoute } = await import('./client.ts');
   const { streamText, generateJson } = await import('./llm.ts');
+  const { agentMessage } = await import('./agentRun.ts');
   await setRoute('polish', { via: 'agent', agent: 'claude', model: 'haiku' });
 
+  // Quotes, backslashes, a trailing backslash and new lines must reach the agent unchanged
+  const prompt = { system: 'SYS with "quotes" and C:\\path\\', user: 'USER: say "hi"\n\\"escaped\\" and a trailing backslash \\' };
+  mode('echo');
   let out = '';
-  for await (const d of streamText('rewrite', { system: 'SYS', user: 'USER' }, 'polish')) out += d;
-  // $PWD is the real path (macOS's temporary folder is behind a symlink)
-  const tmpReal = realpathSync(tmpdir()).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  assert.match(out, new RegExp(`cwd=${tmpReal}/syntex-ai-\\S+ model=haiku `), 'an empty temporary folder, the chosen model');
-  assert.match(out, /don't create or change any files\.$/, 'the whole prompt as one argument');
+  for await (const d of streamText('rewrite', prompt, 'polish')) out += d;
+  const m = /cwd=(.+) model=(\S+) items=(\d+) $/.exec(out);
+  assert.ok(m, `the agent ran: ${out}`);
+  assert.match(m[1], /[/\\]syntex-ai-[^/\\]+$/, 'in a temporary folder');
+  assert.equal(realpathSync.native(dirname(m[1])), realpathSync.native(tmpdir()), 'in the temporary folder');
+  assert.equal(m[2], 'haiku', 'the chosen model');
+  assert.equal(m[3], '0', 'an empty folder');
+  const args = readFileSync(join(bin, 'args.txt'), 'utf8').split('\0');
+  if (process.platform !== 'win32') args.pop(); // the shell script ends every argument with NUL
+  assert.deepEqual(args, ['--model', 'haiku', '--output-format', 'text', '--no-session-persistence', '-p', agentMessage(prompt, 'the revised passage')], 'the whole prompt as one argument, unchanged');
 
-  write(`echo 'Here it is:'; echo '\`\`\`json'; echo '{"explanation":"ok","n":2}'; echo '\`\`\`'`);
+  mode('json');
   await setRoute('fix', { via: 'agent', agent: 'claude' });
   const json = await generateJson('fix', { system: 's', user: 'u' }, z.object({ explanation: z.string(), n: z.number() }));
   assert.deepEqual(json, { explanation: 'ok', n: 2 });
 
-  write(`echo 'Error: not logged in' >&2; exit 1`);
+  mode('fail');
   await assert.rejects(
     (async () => {
       for await (const _ of streamText('rewrite', { system: 's', user: 'u' }, 'polish'));
