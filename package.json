@@ -1,7 +1,7 @@
 {
   "name": "syntex",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "AI-assisted LaTeX editor that runs locally",
   "license": "MIT",
   "workspaces": [
