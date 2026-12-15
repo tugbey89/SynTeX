@@ -303,9 +303,11 @@ More.
   assert.match(colour('jpcc'), /\{HTML\}\{2250A9\}[\s\S]*pubs\.acs\.org\/JPCC/);
   assert.match(colour('nanoscale'), /\{HTML\}\{8B9CB0\}[\s\S]*PAPER/);
   assert.match(colour('prb'), /PHYSICAL REVIEW B[\s\S]*revtex4-2|revtex4-2[\s\S]*PHYSICAL REVIEW B/);
-  // Carbon: Charis SIL text, 210 × 280 mm page, ARTICLE INFO beside the abstract, author in the running head
+  // Carbon: Charis SIL text, STIX Two math, 210 × 280 mm page, ARTICLE INFO beside the abstract, author in the running head
   const carbon = colour('carbon');
   assert.match(carbon, /\\setmainfont\{CharisSIL\}/);
+  assert.match(carbon, /\\usepackage\[notext\]\{stix2\}/);
+  assert.doesNotMatch(carbon, /newtxmath/);
   assert.match(carbon, /paperheight=280mm/);
   assert.match(carbon, /ARTICLE INFO[\s\S]*ABSTRACT/);
   assert.match(carbon, /\\fancyhead\[L\]\{\\scriptsize\\itshape A\. Yılmaz and B\. Lee\}/);

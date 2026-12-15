@@ -137,31 +137,30 @@ const TIMES_BLOCK = String.raw`\usepackage{iftex}
 
 /**
  * Elsevier journal look: Charis SIL, the text face of Elsevier's journal pages (TeX Gyre Termes if
- * the font isn't installed), with newtx math whose digits and operators come from the text font.
- * One \ifXeTeX block, like the Times block, so the file parses back cleanly.
+ * the font isn't installed), with STIX Two math as in the journals (stix2 without its text fonts,
+ * after amsmath as stix2 asks). One \ifXeTeX block, like the Times block, so the file parses back cleanly.
  */
 const CHARIS_BLOCK = String.raw`\usepackage{iftex}
 \ifXeTeX
-  \usepackage{newtxmath}  % math (loads amsmath)
+  \usepackage{amsmath}
+  \usepackage[notext]{stix2}  % STIX Two math
   \usepackage[no-math]{fontspec}
   \IfFontExistsTF{CharisSIL-Regular.ttf}
     {\setmainfont{CharisSIL}[Extension=.ttf, UprightFont=*-Regular, BoldFont=*-Bold, ItalicFont=*-Italic, BoldItalicFont=*-BoldItalic]}
     {\setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]}
   \setsansfont{texgyreheros}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
-  % Digits, \sin, \mathrm, \mathbf and \mathit in math: the text font
-  \DeclareSymbolFont{operators}{TU}{\rmdefault}{m}{n}
-  \SetSymbolFont{operators}{bold}{TU}{\rmdefault}{b}{n}
-  \SetMathAlphabet{\mathbf}{normal}{TU}{\rmdefault}{b}{n}
-  \SetMathAlphabet{\mathit}{normal}{TU}{\rmdefault}{m}{it}
 \else
   \usepackage[utf8]{inputenc}
   \usepackage[T1]{fontenc} % pdfLaTeX (journal submission systems)
+  \usepackage{amsmath}
+  \usepackage[notext]{stix2}  % STIX Two math
   \IfFileExists{charissil.sty}{\usepackage{charissil}}{\usepackage{newtxtext}}
-  \usepackage{newtxmath}
 \fi`;
 
 /** Font packages that clash with the Times block (newtxmath already provides the amssymb symbols). */
 const TIMES_DROP = ['amssymb', 'mathptmx', 'times', 'txfonts', 'pxfonts', 'newtxtext', 'newtxmath', 'lmodern', 'helvet', 'mathpazo', 'libertine', 'unicode-math'];
+/** The Charis/STIX block: also amsfonts and other STIX packages, whose symbols stix2 already defines. */
+const CHARIS_DROP = [...TIMES_DROP, 'amsfonts', 'stix', 'stix2'];
 
 const ALWAYS_DROP = new Set(['iftex', 'inputenc', 'fontenc', 'fontspec', 'authblk']);
 
@@ -186,17 +185,22 @@ function packageLines(d: Draft, drop: string[], notes: string[]): string {
 
 function preamble(d: Draft, drop: string[], notes: string[], o: ConvertOptions = {}, font: 'times' | 'charis' = 'times'): string {
   if (!o.timesFont) return [ENCODING_BLOCK, packageLines(d, drop, notes), d.extraPreamble].filter(Boolean).join('\n');
-  const clashing = [...new Set(d.packages.map((p) => p.name).filter((n) => TIMES_DROP.includes(n)))];
+  const fontDrop = font === 'charis' ? CHARIS_DROP : TIMES_DROP;
+  const clashing = [...new Set(d.packages.map((p) => p.name).filter((n) => fontDrop.includes(n)))];
   if (clashing.length) {
-    notes.push(`Times font: removed ${clashing.map((n) => `\\usepackage{${n}}`).join(', ')} (newtx provides these symbols or they would override the font).`);
+    notes.push(
+      font === 'charis'
+        ? `Fonts: removed ${clashing.map((n) => `\\usepackage{${n}}`).join(', ')} (STIX Two provides these symbols or they would override the fonts).`
+        : `Times font: removed ${clashing.map((n) => `\\usepackage{${n}}`).join(', ')} (newtx provides these symbols or they would override the font).`,
+    );
   }
   notes.push(
     font === 'charis'
-      ? 'Font: Charis SIL for text, as on the journal pages (TeX Gyre Termes if it isn\'t installed), and newtx for math.'
+      ? 'Fonts: Charis SIL for text and STIX Two for math, as on the journal pages (TeX Gyre Termes for text if Charis isn\'t installed).'
       : 'Times-like font: TeX Gyre Termes for text and newtx for math (newtxtext/newtxmath when the journal compiles with pdfLaTeX).',
   );
   // Dropped quietly: the note above already lists them
-  const quiet = { ...d, packages: d.packages.filter((p) => !TIMES_DROP.includes(p.name)) };
+  const quiet = { ...d, packages: d.packages.filter((p) => !fontDrop.includes(p.name)) };
   return [font === 'charis' ? CHARIS_BLOCK : TIMES_BLOCK, packageLines(quiet, drop, notes), d.extraPreamble].filter(Boolean).join('\n');
 }
 

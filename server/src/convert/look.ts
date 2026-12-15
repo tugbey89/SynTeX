@@ -358,7 +358,7 @@ export function elsevierRunningAuthor(names: string[]): string {
 
 /**
  * Elsevier (elsarticle 5p, restyled), measured from a 2026 Carbon article: 210 × 280 mm page,
- * Charis SIL 8/10.5 pt text in two columns, grey masthead box between thin and thick rules,
+ * Charis SIL 8/10.5 pt text (STIX Two math) in two columns, grey masthead box between thin and thick rules,
  * flush-left title, blue author marks, an ARTICLE INFO column (keywords) beside the ABSTRACT,
  * "Fig. 1." captions and italic running heads.
  */
