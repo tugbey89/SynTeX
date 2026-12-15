@@ -48,7 +48,9 @@ to different journal formats in one click.
   folder's full path.
 - Files added or changed by other programs (file manager, terminal, another editor) show up within a few seconds.
 - Create files (with folder paths such as `sections/intro.tex`), rename/move, delete (deleted files are moved to the
-  `.syntex/trash` folder, not removed permanently), and choose the main file
+  `.syntex/trash` folder, not removed permanently), and choose the main file. Compiling while a `.tex` file of its own
+  (one with `\documentclass`) is open compiles that file and shows its PDF, without making it the main file; parts
+  such as `sections/intro.tex` compile the main file. **Save PDF** saves the PDF shown.
 - Upload files with the button or by drag and drop; figures go to `figures/` with LaTeX-safe names
   (`Şekil 1.PNG` → `figures/Sekil-1.png`)
 - Image preview and one-click insertion of a `figure` environment

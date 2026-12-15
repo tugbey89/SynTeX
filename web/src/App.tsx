@@ -68,6 +68,11 @@ const initials = (name: string) =>
     .map((w) => w[0]!.toLocaleUpperCase())
     .join('') || '?';
 
+/** A .tex file that compiles on its own: \documentclass outside a comment */
+function isDocument(text: string): boolean {
+  return /^(?:[^%\n\\]|\\.)*\\documentclass\b/m.test(text);
+}
+
 function ago(t: number | null | undefined): string {
   if (!t) return '';
   const s = Math.round((Date.now() - t) / 1000);
@@ -107,6 +112,10 @@ export function App() {
   const [result, setResult] = useState<CompileResult | null>(null);
   const [compiling, setCompiling] = useState(false);
   const [pdfVersion, setPdfVersion] = useState(0);
+  /** The .tex file whose PDF is shown on the right (and saved by "Save PDF"): the last one compiled */
+  const [pdfFile, setPdfFile] = useState<string | null>(null);
+  /** The .tex file of the last compile, whose diagnostics the log shows */
+  const compiledFile = useRef<string | null>(null);
   const [fileVersion, setFileVersion] = useState(0);
   const [reveal, setReveal] = useState<{ line: number; nonce: number } | null>(null);
   const [autoCompile, setAutoCompile] = useState(() => localStorage.getItem('syntex.auto') === '1');
@@ -192,9 +201,13 @@ export function App() {
     setCompiling(true);
     try {
       const r = await api.compile(proj, mainFile);
+      compiledFile.current = mainFile;
       setResult(r);
       if (r.syncWarning) setMessage(r.syncWarning);
-      if (r.pdf) setPdfVersion((v) => v + 1);
+      if (r.pdf) {
+        setPdfFile(mainFile);
+        setPdfVersion((v) => v + 1);
+      }
     } catch (e) {
       setMessage((e as Error).message);
     } finally {
@@ -237,6 +250,8 @@ export function App() {
     setDirty(new Set());
     setResult(null);
     setPdfVersion(0);
+    setPdfFile(null);
+    compiledFile.current = null;
     setSelected(null);
     setEditorDoc(null);
     let cancelled = false;
@@ -244,6 +259,7 @@ export function App() {
       const { files, main } = await refreshFiles(project);
       if (cancelled) return;
       if (main) {
+        setPdfFile(main);
         // Show the last build's PDF right away; the compile started below replaces it.
         fetch(api.pdfUrl(project, main, 0), { method: 'HEAD' })
           .then((r) => {
@@ -313,8 +329,19 @@ export function App() {
     return next;
   }, [project, writeFile]);
 
+  /**
+   * What Compile builds: the .tex file being edited when it's a document of its own (it has
+   * \documentclass), so its PDF is shown without making it the main file; else the main file.
+   */
+  const compileTarget = useCallback((): string | null => {
+    const tex = lastTex.current;
+    if (tex && tex !== main && isDocument(buffers.current.get(tex) ?? '')) return tex;
+    return main;
+  }, [main]);
+
   const saveAndCompile = useCallback(async () => {
-    if (!project || !main) return;
+    const target = compileTarget();
+    if (!project || !target) return;
     clearTimeout(autoTimer.current);
     try {
       await saveAll();
@@ -322,8 +349,8 @@ export function App() {
       setMessage(`Couldn't save: ${(e as Error).message}`);
       return;
     }
-    await compileNow(project, main);
-  }, [project, main, compileNow, saveAll]);
+    await compileNow(project, target);
+  }, [project, compileTarget, compileNow, saveAll]);
 
   const toggleComments = useCallback((hide: boolean) => {
     localStorage.setItem('syntex.hideComments', hide ? '1' : '0');
@@ -346,12 +373,13 @@ export function App() {
           buffers.current.set(path, text);
           await writeFile(project, path, text);
           markClean([path]);
-          if (main) compileNow(project, main);
+          const target = compileTarget();
+          if (target) compileNow(project, target);
         }}
         onClose={closeDialog}
       />,
     );
-  }, [project, main, editorPath, docId, closeDialog, compileNow, writeFile]);
+  }, [project, compileTarget, editorPath, docId, closeDialog, compileNow, writeFile]);
 
   const saveTimer = useRef<number | undefined>(undefined);
 
@@ -1004,11 +1032,11 @@ export function App() {
     // Compile once the changes have settled (no new change at the next check). In a Drive
     // project co-authors' typing arrives all the time, so only with auto-compile on.
     if (reloaded.length) changedOutside.current = !driveLinked || autoCompile;
-    else if (changedOutside.current && main) {
+    else if (changedOutside.current && compileTarget()) {
       changedOutside.current = false;
-      compileNow(project, main);
+      compileNow(project, compileTarget()!);
     }
-  }, [project, main, docId, compileNow, driveLinked, autoCompile]);
+  }, [project, compileTarget, docId, compileNow, driveLinked, autoCompile]);
   syncFromDiskRef.current = syncFromDisk;
 
   // Files are added and edited outside SynTeX too (file manager, terminal, other editors), and in a
@@ -1380,9 +1408,9 @@ export function App() {
 
   /** "Save PDF": the compiled PDF into the project folder, without asking where */
   const savePdf = useCallback(async () => {
-    if (!project || !main) return;
+    if (!project || !pdfFile) return;
     try {
-      const r = await api.savePdf(project, main);
+      const r = await api.savePdf(project, pdfFile);
       await refreshFiles(project);
       const text = `PDF saved in the project folder: ${r.path}`;
       setMessage(text);
@@ -1393,16 +1421,16 @@ export function App() {
     } catch (e) {
       setMessage(`Couldn't save the PDF: ${(e as Error).message}`);
     }
-  }, [project, main, refreshFiles]);
+  }, [project, pdfFile, refreshFiles]);
 
   // --- SyncTeX ---------------------------------------------------------------
 
   /** Open the source of the spot double-clicked in the PDF. */
   const syncFromPdf = useCallback(
     async (page: number, x: number, y: number) => {
-      if (!project || !main) return;
+      if (!project || !pdfFile) return;
       try {
-        const { result } = await api.synctexInverse(project, main, page, x, y);
+        const { result } = await api.synctexInverse(project, pdfFile, page, x, y);
         if (!result) return setMessage('No source line found for this spot in the PDF.');
         const f = files.find((x) => x.path === result.file);
         if (!f) return setMessage(`The source file isn't in the project: ${result.file}`);
@@ -1412,16 +1440,16 @@ export function App() {
         setMessage((e as Error).message);
       }
     },
-    [project, main, files, editorPath, selected, openFile],
+    [project, pdfFile, files, editorPath, selected, openFile],
   );
 
   /** Show the cursor's line in the PDF. */
   const syncToPdf = useCallback(async () => {
-    if (!project || !main || !editorPath) return;
+    if (!project || !pdfFile || !editorPath) return;
     const cur = editor.current?.getCursorLine();
     if (!cur) return;
     try {
-      const { boxes } = await api.synctexForward(project, main, editorPath, cur.line);
+      const { boxes } = await api.synctexForward(project, pdfFile, editorPath, cur.line);
       if (!boxes.length) {
         setMessage(
           dirtyRef.current.size
@@ -1434,12 +1462,12 @@ export function App() {
     } catch (e) {
       setMessage((e as Error).message);
     }
-  }, [project, main, editorPath]);
+  }, [project, pdfFile, editorPath]);
 
   const jumpTo = useCallback(
     async (d: Diagnostic) => {
       if (!project || d.line === null) return;
-      const target = d.file ?? main;
+      const target = d.file ?? compiledFile.current ?? main;
       const f = files.find((x) => x.path === target);
       if (f && (f.path !== editorPath || selected !== f.path)) await openFile(project, f);
       setReveal({ line: d.line, nonce: Date.now() });
@@ -1470,7 +1498,7 @@ export function App() {
   const selectedFile = files.find((f) => f.path === selected);
   const previewing = selectedFile?.type === 'binary';
   const fileDiagnostics = result?.diagnostics.filter((d) => d.file === editorPath) ?? [];
-  const pdfUrl = project && main && pdfVersion > 0 ? api.pdfUrl(project, main, pdfVersion) : null;
+  const pdfUrl = project && pdfFile && pdfVersion > 0 ? api.pdfUrl(project, pdfFile, pdfVersion) : null;
 
   return (
     <div className="app">
