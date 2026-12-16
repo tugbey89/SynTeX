@@ -3,6 +3,7 @@ import type { Check } from '../convert/journals.ts';
 import type { Draft } from '../convert/parse.ts';
 import { HttpError } from '../paths.ts';
 import { generateJson, streamText } from './llm.ts';
+import type { ProjectContext } from './projectContext.ts';
 
 const MAX_SOURCE_CHARS = 400_000;
 
@@ -103,7 +104,12 @@ export interface RewriteInput {
   instruction?: string;
   before?: string;
   after?: string;
+  /** The project's files (used with a custom instruction only), from projectContext() */
+  context?: ProjectContext;
 }
+
+/** How the AI says the task can't be done, so its reason isn't offered as the new text */
+export const CANNOT_PREFIX = 'SYNTEX-CANNOT:';
 
 const REWRITE_SYSTEM = `You are a copy editor for physics and nanoscience manuscripts written in LaTeX.
 Rewrite the passage inside <passage> according to the task.
@@ -111,14 +117,19 @@ Rewrite the passage inside <passage> according to the task.
 - Keep every LaTeX command, environment, math expression, \\cite{...} key, \\ref{...} and \\label{...} exactly as written unless the task explicitly requires changing them.
 - Do not add citations, numbers, results or claims that are not in the original passage.
 - Keep the original language unless the task asks for a translation.
-- The surrounding text (<before>, <after>) is context only; never repeat it in your output.`;
+- The surrounding text (<before>, <after>) is context only; never repeat it in your output.
+- <project>, when present, holds other files of the same LaTeX project. Use them when the task refers to them (for example, copy the authors and affiliations from another file). They are read-only: your output replaces only the passage.
+- If the task can't be done with what you were given (for example, it needs a file whose contents aren't included), output a single line starting with ${CANNOT_PREFIX} followed by the reason, in the language of the task, and nothing else.`;
 
 export type RewriteEvent =
+  | { t: 'context'; included: string[]; omitted: string[] }
   | { t: 'delta'; text: string }
   | { t: 'done'; text: string; warnings: string[] }
+  | { t: 'cannot'; message: string }
   | { t: 'error'; message: string };
 
-export async function* rewrite(input: RewriteInput): AsyncGenerator<RewriteEvent> {
+/** The prompt for a rewrite, and the project context it carries (custom instructions only). */
+export function rewritePrompt(input: RewriteInput): { prompt: { system: string; user: string }; context: ProjectContext | null } {
   if (!input.text.trim()) throw new HttpError(400, 'Select the text to edit first.');
   if (input.text.length > 40_000) throw new HttpError(413, 'The selection is too long; select one or a few paragraphs.');
   const task =
@@ -128,18 +139,35 @@ export async function* rewrite(input: RewriteInput): AsyncGenerator<RewriteEvent
   if (!task) throw new HttpError(400, 'Describe what to do.');
 
   const ctx = (tag: string, s?: string) => (s?.trim() ? `<${tag}>\n${s.slice(-3000)}\n</${tag}>\n\n` : '');
-  const stream = streamText('rewrite', {
-    system: REWRITE_SYSTEM,
-    user: `${ctx('before', input.before)}<passage>\n${input.text}\n</passage>\n\n${ctx('after', input.after?.slice(0, 3000))}<task>\n${task}\n</task>`,
-  }, input.action);
+  const context = input.action === 'custom' && input.context?.block ? input.context : null;
+  return {
+    context,
+    prompt: {
+      system: REWRITE_SYSTEM,
+      user: `${context ? `${context.block}\n\n` : ''}${ctx('before', input.before)}<passage>\n${input.text}\n</passage>\n\n${ctx('after', input.after?.slice(0, 3000))}<task>\n${task}\n</task>`,
+    },
+  };
+}
 
+/** The final event for the AI's whole answer: the new text, or its reason for not changing anything. */
+export function rewriteResult(original: string, answer: string): RewriteEvent {
+  const cleaned = stripFences(answer);
+  if (cleaned.trimStart().startsWith(CANNOT_PREFIX)) {
+    return { t: 'cannot', message: cleaned.trimStart().slice(CANNOT_PREFIX.length).trim() || "The AI couldn't do this." };
+  }
+  return { t: 'done', text: cleaned, warnings: compareLatex(original, cleaned) };
+}
+
+export async function* rewrite(input: RewriteInput): AsyncGenerator<RewriteEvent> {
+  const { prompt, context } = rewritePrompt(input);
+  if (context) yield { t: 'context', included: context.included, omitted: context.omitted };
+  const stream = streamText('rewrite', prompt, input.action);
   let text = '';
   for await (const delta of stream) {
     text += delta;
     yield { t: 'delta', text: delta };
   }
-  const cleaned = stripFences(text);
-  yield { t: 'done', text: cleaned, warnings: compareLatex(input.text, cleaned) };
+  yield rewriteResult(input.text, text);
 }
 
 function stripFences(s: string): string {

@@ -1353,6 +1353,8 @@ export function App() {
       setDialog(
         <AssistDialog
           selection={sel}
+          project={project ?? undefined}
+          file={project && sel.docId.startsWith(`${project}/`) ? sel.docId.slice(project.length + 1) : undefined}
           initialAction={opts?.action}
           focusInstruction={opts?.focusInstruction}
           onOpenSettings={openAiSettings}
@@ -1361,7 +1363,7 @@ export function App() {
         />,
       );
     },
-    [openAiSettings, closeDialog],
+    [openAiSettings, closeDialog, project],
   );
   const assist = useCallback(() => openAssist(), [openAssist]);
 

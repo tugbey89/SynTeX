@@ -482,6 +482,9 @@ const ACTIONS: { id: RewriteAction; label: string; title: string }[] = [
 
 interface AssistProps {
   selection: TextSelection;
+  /** The project and file of the selection: a custom instruction can then refer to other files */
+  project?: string;
+  file?: string;
   /** Start this action right away (from the editor's right-click menu) */
   initialAction?: RewriteAction;
   /** Put the cursor in the "describe what you want" box */
@@ -491,12 +494,16 @@ interface AssistProps {
   onClose: () => void;
 }
 
-export function AssistDialog({ selection, initialAction, focusInstruction, onReplace, onOpenSettings, onClose }: AssistProps) {
+export function AssistDialog({ selection, project, file, initialAction, focusInstruction, onReplace, onOpenSettings, onClose }: AssistProps) {
   const [action, setAction] = useState<RewriteAction | null>(null);
   const [instruction, setInstruction] = useState('');
   const [streamed, setStreamed] = useState('');
   const [final, setFinal] = useState<{ text: string; warnings: string[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The AI's reason when it says the task can't be done */
+  const [cannot, setCannot] = useState<string | null>(null);
+  /** Project files the AI was given */
+  const [context, setContext] = useState<{ included: string[]; omitted: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const abort = useRef<AbortController | null>(null);
   // What each action uses (API model or agent), to say so while it works
@@ -519,15 +526,30 @@ export function AssistDialog({ selection, initialAction, focusInstruction, onRep
     setStreamed('');
     setFinal(null);
     setError(null);
+    setCannot(null);
+    setContext(null);
     setBusy(true);
     try {
       const events = api.aiRewrite(
-        { text: selection.text, action: a, instruction: a === 'custom' ? instruction : undefined, before: selection.before, after: selection.after },
+        {
+          text: selection.text,
+          action: a,
+          instruction: a === 'custom' ? instruction : undefined,
+          before: selection.before,
+          after: selection.after,
+          project,
+          file,
+        },
         ctrl.signal,
       );
       for await (const ev of events) {
         if (ev.t === 'delta') setStreamed((s) => s + ev.text);
+        else if (ev.t === 'context') setContext({ included: ev.included, omitted: ev.omitted });
         else if (ev.t === 'done') setFinal({ text: ev.text, warnings: ev.warnings });
+        else if (ev.t === 'cannot') {
+          setStreamed('');
+          setCannot(ev.message);
+        }
         else if (ev.t === 'error') setError(ev.message);
       }
     } catch (e) {
@@ -594,10 +616,21 @@ export function AssistDialog({ selection, initialAction, focusInstruction, onRep
           </button>
         </p>
       )}
+      {context && context.included.length > 0 && (
+        <p className="assist-context" title={context.omitted.length ? `Not included: ${context.omitted.join(', ')}` : undefined}>
+          The AI also read: {context.included.join(', ')}
+          {context.omitted.length > 0 && <span className="muted"> (+{context.omitted.length} other {context.omitted.length === 1 ? 'file' : 'files'} by name only)</span>}
+        </p>
+      )}
       {error && <AiError message={error} onOpenSettings={onOpenSettings} />}
+      {cannot && (
+        <p className="assist-cannot">
+          <b>The AI didn't make a change:</b> {cannot}
+        </p>
+      )}
 
       {!action && <pre className="diff original">{selection.text}</pre>}
-      {action && !final && (
+      {action && !final && !cannot && (
         <pre className="diff streaming">{streamed || <span className="muted">{via ? `${via} is working…` : 'AI is thinking…'}</span>}</pre>
       )}
       {final && (
@@ -613,8 +646,9 @@ export function AssistDialog({ selection, initialAction, focusInstruction, onRep
         </>
       )}
       <p className="hint">
-        Shortcut: select text and press <kbd>{keys('Ctrl+Shift+A')}</kbd>. With no selection, the paragraph at the cursor is used. The AI is
-        told not to add new findings or citations; still, read the changes before accepting them.
+        Shortcut: select text and press <kbd>{keys('Ctrl+Shift+A')}</kbd>. With no selection, the paragraph at the cursor is used. With your
+        own instruction, the AI also reads the project's .tex files and any file you name (e.g. “add the authors from CxNy.tex”); it only
+        changes the selected text. It is told not to add new findings or citations; still, read the changes before accepting them.
       </p>
     </Dialog>
   );

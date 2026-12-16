@@ -274,8 +274,12 @@ export interface FixEdit {
 export type RewriteAction = 'polish' | 'grammar' | 'shorten' | 'translate' | 'custom';
 
 export type RewriteEvent =
+  /** The project files the AI was given (with a custom instruction) */
+  | { t: 'context'; included: string[]; omitted: string[] }
   | { t: 'delta'; text: string }
   | { t: 'done'; text: string; warnings: string[] }
+  /** The AI says it can't do the task, and why */
+  | { t: 'cannot'; message: string }
   | { t: 'error'; message: string };
 
 export interface AiReview {
@@ -421,7 +425,17 @@ export const api = {
   aiFix: (body: { path: string; content: string; diagnostics: Diagnostic[]; log?: string }) =>
     req<{ explanation: string; edits: FixEdit[] }>('/api/ai/fix', json('POST', body)),
   aiRewrite: (
-    body: { text: string; action: RewriteAction; instruction?: string; before?: string; after?: string },
+    body: {
+      text: string;
+      action: RewriteAction;
+      instruction?: string;
+      before?: string;
+      after?: string;
+      /** With a custom instruction, the AI also reads this project's text files */
+      project?: string;
+      /** The file the selection is in */
+      file?: string;
+    },
     signal?: AbortSignal,
   ) => ndjson<RewriteEvent>('/api/ai/rewrite', json('POST', body), signal),
   aiReview: (project: string, main: string, journal: string) =>

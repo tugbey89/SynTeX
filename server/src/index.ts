@@ -7,6 +7,7 @@ import { Readable } from 'node:stream';
 import { AI_SLOTS, DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, getRoutes, getTranslationEmail, normalizeApiKey, setApiKey, setModels, setRoute, setTranslationEmail, settingsFile, type Provider } from './ai/client.ts';
 import { checkApiKey } from './ai/llm.ts';
 import { explainPassage, explainWord, fixCompileError, reviewForJournal, rewrite, type FixInput, type RewriteEvent, type RewriteInput } from './ai/features.ts';
+import { projectContext, type ProjectContext, type ProjectFile } from './ai/projectContext.ts';
 import { compile, findTectonic, stopCompiles, tectonicVersion, whenCompiled } from './compiler.ts';
 import { analyse, convertInPlace, convertProject, getJournal, previewConversion } from './convert/index.ts';
 import { JOURNALS, type ConvertOptions } from './convert/journals.ts';
@@ -568,8 +569,27 @@ app.post<{ Body: { text?: string } }>('/api/ai/passage', async (req) => {
 });
 
 /** Stream: each line is a JSON event (delta / done / error). */
-app.post<{ Body: RewriteInput }>('/api/ai/rewrite', async (req, reply) => {
-  const gen = rewrite(req.body ?? ({} as RewriteInput));
+/** The project's text files for a writing-assistant instruction that may refer to them. */
+async function rewriteContext(project: string, file: string | undefined, instruction: string) {
+  const dir = projectDir(project);
+  const text = (await listFiles(dir)).filter((f) => f.type === 'text' && f.size < 2_000_000);
+  const files = (
+    await Promise.all(text.map(async (f) => ({ path: f.path, text: await readFile(join(dir, f.path), 'utf8').catch(() => null) })))
+  ).filter((f): f is ProjectFile => f.text !== null);
+  return projectContext(files, { current: file, instruction });
+}
+
+app.post<{ Body: Omit<RewriteInput, 'context'> & { project?: string; file?: string } }>('/api/ai/rewrite', async (req, reply) => {
+  const { project, file, ...body } = req.body ?? ({} as RewriteInput);
+  let context: ProjectContext | undefined;
+  if (project && body.action === 'custom' && body.instruction?.trim()) {
+    try {
+      context = await rewriteContext(project, file, body.instruction);
+    } catch {
+      context = undefined; // the instruction still works on the selection alone
+    }
+  }
+  const gen = rewrite({ ...body, context });
   let first: IteratorResult<RewriteEvent>;
   try {
     first = await gen.next(); // validation and connection errors come back as HTTP errors
