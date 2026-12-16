@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
-import { GlobalWorkerOptions, getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist';
+import { GlobalWorkerOptions, getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { CiteEntry } from '../lib/bibDisplay';
 import { WORD_RE, glyphNear, selectRange, sentenceAround, wordAt, type Box, type Glyph, type TextSelection, type WordHit } from '../../../shared/pdfWords.ts';
@@ -65,9 +65,8 @@ const HIGHLIGHT_MS = 2500;
  * percent and the pages are centered, so a canvas often lands half a pixel off; the browser then
  * resamples it and smears thin strokes (such as the bar of an "e") across two pixels.
  */
-function snapToPixels(root: HTMLElement) {
+function snapCanvases(canvases: HTMLCanvasElement[]) {
   const dpr = window.devicePixelRatio || 1;
-  const canvases = [...root.querySelectorAll<HTMLCanvasElement>('canvas.pdf-page')];
   // Read all positions before writing any, so the layout is computed once.
   for (const c of canvases) c.style.transform = '';
   const rects = canvases.map((c) => c.getBoundingClientRect());
@@ -77,6 +76,82 @@ function snapToPixels(root: HTMLElement) {
     const dy = (Math.round(r.top * dpr) - r.top * dpr) / dpr;
     if (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001) c.style.transform = `translate(${dx}px, ${dy}px)`;
   });
+}
+
+const snapToPixels = (root: HTMLElement) => snapCanvases([...root.querySelectorAll<HTMLCanvasElement>('canvas.pdf-page')]);
+
+/**
+ * A page of the PDF shown. Only pages near the visible part are drawn; a page scrolled far away
+ * gives its canvas back. Drawing every page (tens of MB each on a sharp screen) took hundreds of
+ * MB for a long paper, twice over while the new PDF replaced the old one.
+ */
+interface PageSlot {
+  wrap: HTMLDivElement;
+  page: PDFPageProxy;
+  viewport: ReturnType<PDFPageProxy['getViewport']>;
+  /** Canvas size in device pixels */
+  pw: number;
+  ph: number;
+  canvas: HTMLCanvasElement | null;
+  task: RenderTask | null;
+  drawing: Promise<void> | null;
+}
+
+/** Pages within this much of the visible part (one and a half screens above and below) are drawn. */
+const DRAW_MARGIN = '150% 0px';
+
+/** Draws a page that isn't drawn yet. */
+function drawPage(slot: PageSlot, current: () => boolean): Promise<void> {
+  if (slot.canvas) return Promise.resolve();
+  if (slot.drawing) return slot.drawing;
+  const dpr = window.devicePixelRatio || 1;
+  const { wrap, page, viewport, pw, ph } = slot;
+  const canvas = document.createElement('canvas');
+  canvas.className = 'pdf-page';
+  canvas.width = pw;
+  canvas.height = ph;
+  // The canvas's CSS size is exactly its pixel size / dpr, so one canvas pixel is one screen pixel.
+  canvas.style.width = `${pw / dpr}px`;
+  canvas.style.height = `${ph / dpr}px`;
+  const task = page.render({ canvas, viewport, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined });
+  slot.task = task;
+  const drawing = task.promise
+    .then(async () => {
+      if (slot.task !== task || !current()) return;
+      slot.task = null;
+      wrap.prepend(canvas);
+      wrap.classList.remove('pending');
+      slot.canvas = canvas;
+      if (wrap.isConnected) snapCanvases([canvas]);
+      // Links are a nicety: a page whose annotations can't be read still shows.
+      await addLinkLayer(wrap, page, viewport).catch(() => {});
+      // Released meanwhile: the links go with the canvas.
+      if (slot.canvas !== canvas) wrap.querySelectorAll('.pdf-link').forEach((el) => el.remove());
+    })
+    .catch(() => {
+      /* cancelled: the page was released or a newer PDF came */
+    })
+    .finally(() => {
+      if (slot.drawing === drawing) slot.drawing = null;
+    });
+  slot.drawing = drawing;
+  return drawing;
+}
+
+/** Gives a page's canvas back; it's drawn again when it comes near the visible part. */
+function releasePage(slot: PageSlot) {
+  slot.task?.cancel();
+  slot.task = null;
+  slot.drawing = null;
+  if (slot.canvas) {
+    // A zero-size canvas frees its memory at once, without waiting for garbage collection.
+    slot.canvas.width = slot.canvas.height = 0;
+    slot.canvas.remove();
+    slot.canvas = null;
+    slot.wrap.querySelectorAll('.pdf-link').forEach((el) => el.remove());
+    slot.wrap.classList.add('pending');
+    slot.page.cleanup();
+  }
 }
 
 export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, lookupCite, onShowInBib }: Props) {
@@ -98,66 +173,96 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   /** Each page's characters, read once per PDF for the word popup */
   const glyphs = useRef<{ doc: PDFDocumentProxy; pages: Map<number, Promise<Glyph[]>> } | null>(null);
 
-  /** Renders all pages into a new layer and swaps it in when done (no flicker). */
+  /** The pages on screen, and what draws them as they come into view */
+  const shown = useRef<{ slots: PageSlot[]; observer: IntersectionObserver } | null>(null);
+
+  const releaseShown = useCallback(() => {
+    shown.current?.observer.disconnect();
+    shown.current?.slots.forEach(releasePage);
+    shown.current = null;
+  }, []);
+
+  /**
+   * Lays out all pages in a new layer, draws the ones that will be in view, and swaps the layer in
+   * then (no flicker). The other pages are drawn as they're scrolled near.
+   */
   const render = useCallback(async () => {
     const doc = docRef.current;
     const host = pagesHost.current;
     const sc = scroller.current;
     if (!doc || !host || !sc) return;
     const gen = ++generation.current;
+    const current = () => gen === generation.current;
     const available = sc.clientWidth - 32;
     const dpr = window.devicePixelRatio || 1;
     const layer = document.createElement('div');
     layer.className = 'pdf-pages';
+    const slots: PageSlot[] = [];
+    const ratio = sc.scrollHeight > 0 ? sc.scrollTop / sc.scrollHeight : 0;
 
     try {
-    for (let i = 1; i <= doc.numPages; i++) {
-      const page = await doc.getPage(i);
-      if (gen !== generation.current) return;
-      const base = page.getViewport({ scale: 1 });
-      const viewport = page.getViewport({ scale: (available / base.width) * zoom });
-      // The canvas's CSS size is exactly its pixel size / dpr, so one canvas pixel is one screen pixel.
-      const pw = Math.floor(viewport.width * dpr);
-      const ph = Math.floor(viewport.height * dpr);
-      const wrap = document.createElement('div');
-      wrap.className = 'pdf-page-wrap';
-      wrap.dataset.page = String(i);
-      wrap.dataset.scale = String(viewport.scale);
-      wrap.style.width = `${pw / dpr}px`;
-      wrap.style.height = `${ph / dpr}px`;
-      wrap.title = `Double-click: jump to the source line\nDrag over text: translate it\n${keys('Alt+double-click')}: translate the word`;
-      const canvas = document.createElement('canvas');
-      canvas.className = 'pdf-page';
-      canvas.width = pw;
-      canvas.height = ph;
-      canvas.style.width = `${pw / dpr}px`;
-      canvas.style.height = `${ph / dpr}px`;
-      wrap.appendChild(canvas);
-      layer.appendChild(wrap);
-      await page.render({
-        canvas,
-        viewport,
-        transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-      }).promise;
-      if (gen !== generation.current) return;
-      // Links are a nicety: a page whose annotations can't be read still shows.
-      await addLinkLayer(wrap, page, viewport).catch(() => {});
-      if (gen !== generation.current) return;
-    }
+      for (let i = 1; i <= doc.numPages; i++) {
+        const page = await doc.getPage(i);
+        if (!current()) return;
+        const base = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: (available / base.width) * zoom });
+        const pw = Math.floor(viewport.width * dpr);
+        const ph = Math.floor(viewport.height * dpr);
+        const wrap = document.createElement('div');
+        wrap.className = 'pdf-page-wrap pending';
+        wrap.dataset.page = String(i);
+        wrap.dataset.scale = String(viewport.scale);
+        wrap.style.width = `${pw / dpr}px`;
+        wrap.style.height = `${ph / dpr}px`;
+        wrap.title = `Double-click: jump to the source line\nDrag over text: translate it\n${keys('Alt+double-click')}: translate the word`;
+        layer.appendChild(wrap);
+        slots.push({ wrap, page, viewport, pw, ph, canvas: null, task: null, drawing: null });
+      }
+      // Laid out unseen (and without changing the scroll height) to find the pages that will be in view.
+      layer.classList.add('staging');
+      host.appendChild(layer);
+      const top = ratio * layer.scrollHeight;
+      const inView = slots.filter((s) => s.wrap.offsetTop < top + sc.clientHeight && s.wrap.offsetTop + s.wrap.offsetHeight > top);
+      await Promise.all(inView.map((s) => drawPage(s, current)));
+      if (!current()) {
+        layer.remove();
+        slots.forEach(releasePage);
+        return;
+      }
     } catch (e) {
+      layer.remove();
+      slots.forEach(releasePage);
       // If a newer render started, the old one's error doesn't matter.
-      if (gen === generation.current) setError((e as Error).message);
+      if (current()) setError((e as Error).message);
       return;
     }
 
-    const ratio = sc.scrollHeight > 0 ? sc.scrollTop / sc.scrollHeight : 0;
+    releaseShown();
+    layer.classList.remove('staging');
     host.replaceChildren(layer);
     setCite(null);
     setWord(null);
     setPassage(null);
     sc.scrollTop = ratio * sc.scrollHeight;
     snapToPixels(layer);
-  }, [zoom]);
+
+    const byWrap = new Map(slots.map((s) => [s.wrap as Element, s]));
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          const slot = byWrap.get(e.target);
+          if (!slot || !current()) continue;
+          if (e.isIntersecting) void drawPage(slot, current);
+          else releasePage(slot);
+        }
+      },
+      { root: sc, rootMargin: DRAW_MARGIN },
+    );
+    slots.forEach((s) => observer.observe(s.wrap));
+    shown.current = { slots, observer };
+  }, [zoom, releaseShown]);
+
+  useEffect(() => releaseShown, [releaseShown]);
 
   useEffect(() => {
     if (!url) return;

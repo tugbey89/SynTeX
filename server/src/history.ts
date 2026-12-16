@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, renameSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HttpError } from './paths.ts';
@@ -32,22 +32,42 @@ const ID_RE = /^(\d{13})-(auto|manual|original|restore|conflict|convert)$/;
 /** Text files with history. */
 export const HISTORY_EXT = /\.(tex|bib|cls|sty|bst|txt|md)$/i;
 
+/**
+ * One flat folder per file: "chapters/intro.tex" → "chapters%2Fintro.tex" ("%" itself is "%25"),
+ * so no two files share a folder. Folders named the earlier way ("chapters__intro.tex", which a
+ * file of that name in the project's top folder would also have had) are renamed on first use.
+ */
 function historyDir(projectDir: string, rel: string): string {
-  // "chapters/intro.tex" → "chapters__intro.tex": one flat folder per file
-  return join(projectDir, '.syntex', 'history', rel.replace(/[\\/]/g, '__'));
+  const root = join(projectDir, '.syntex', 'history');
+  const path = rel.replace(/\\/g, '/');
+  const dir = join(root, path.replace(/%/g, '%25').replace(/\//g, '%2F'));
+  const legacyName = path.replace(/\//g, '__');
+  const legacy = join(root, legacyName);
+  if (legacy !== dir && !existsSync(dir) && existsSync(legacy) && !existsSync(join(projectDir, legacyName))) {
+    try {
+      renameSync(legacy, dir);
+    } catch {
+      /* in use: the old folder is used again next time */
+    }
+  }
+  return dir;
 }
 
 async function entries(dir: string): Promise<{ id: string; kind: VersionKind; start: number; time: number; size: number }[]> {
   if (!existsSync(dir)) return [];
-  const out = [];
-  for (const name of await readdir(dir)) {
-    const m = ID_RE.exec(name);
-    if (!m) continue;
-    const s = await stat(join(dir, name));
-    out.push({ id: name, kind: m[2] as VersionKind, start: Number(m[1]), time: s.mtimeMs, size: s.size });
-  }
+  const found = (await readdir(dir)).map((name) => [name, ID_RE.exec(name)] as const).filter(([, m]) => m);
+  const out = await Promise.all(
+    found.map(async ([name, m]) => {
+      const s = await stat(join(dir, name));
+      return { id: name, kind: m![2] as VersionKind, start: Number(m![1]), time: s.mtimeMs, size: s.size };
+    }),
+  );
   return out.sort((a, b) => b.time - a.time || b.start - a.start);
 }
+
+/** Line counts of versions already read (path → size, time, lines), so the list doesn't reread them all. */
+const lineCounts = new Map<string, { size: number; time: number; lines: number }>();
+const MAX_LINE_COUNTS = 5000;
 
 /** A unique id for a new version. */
 function newId(existing: Set<string>, kind: VersionKind, now: number): string {
@@ -97,7 +117,9 @@ export async function recordVersion(
  */
 export async function keepOriginal(projectDir: string, rel: string, fullPath: string, now = Date.now()) {
   if (!HISTORY_EXT.test(rel) || !existsSync(fullPath)) return;
-  if ((await entries(historyDir(projectDir, rel))).length) return;
+  const dir = historyDir(projectDir, rel);
+  // Any version at all means the original was taken already (names are enough; no need to stat them).
+  if (existsSync(dir) && (await readdir(dir)).some((n) => ID_RE.test(n))) return;
   const old = await readFile(fullPath, 'utf8');
   await recordVersion(projectDir, rel, old, 'original', now - 1);
 }
@@ -107,10 +129,24 @@ export async function listVersions(projectDir: string, rel: string): Promise<Ver
   const list = await entries(dir);
   return Promise.all(
     list.map(async (e) => {
-      const text = await readFile(join(dir, e.id), 'utf8');
-      return { id: e.id, kind: e.kind, time: e.time, size: e.size, lines: text.split('\n').length };
+      const full = join(dir, e.id);
+      const known = lineCounts.get(full);
+      let lines = known && known.size === e.size && known.time === e.time ? known.lines : -1;
+      if (lines < 0) {
+        lines = countLines(await readFile(full));
+        if (lineCounts.size >= MAX_LINE_COUNTS) lineCounts.clear();
+        lineCounts.set(full, { size: e.size, time: e.time, lines });
+      }
+      return { id: e.id, kind: e.kind, time: e.time, size: e.size, lines };
     }),
   );
+}
+
+/** Lines in a UTF-8 text, counted on its bytes ("\n" is never part of another character). */
+function countLines(buf: Buffer): number {
+  let n = 1;
+  for (let i = buf.indexOf(10); i >= 0; i = buf.indexOf(10, i + 1)) n++;
+  return n;
 }
 
 export async function readVersion(projectDir: string, rel: string, id: string): Promise<string> {

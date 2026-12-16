@@ -44,6 +44,15 @@ export function readLinks(): Record<string, string> {
 /** Hidden folder holding build output (PDF, log, synctex). */
 export const BUILD_SUBDIR = '.syntex/build';
 
+/**
+ * A compile output of the main file `main` ("main.tex" → .syntex/build/main.pdf). One in a folder
+ * keeps that folder ("a/main.tex" → .syntex/build/a/main.pdf), so two main files of the same name
+ * don't overwrite each other's PDF.
+ */
+export function buildOutput(dir: string, main: string, ext: string): string {
+  return safeJoin(join(dir, BUILD_SUBDIR), main.replace(/\\/g, '/').replace(/\.tex$/, ext));
+}
+
 const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u;
 /** Names Windows reserves for devices, with or without an extension (CON, nul.txt, COM1…). */
 const RESERVED_RE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i;

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -35,7 +35,27 @@ test('file history: original kept, saves merged within the gap, manual and resto
 
     await moveHistory(dir, 'main.tex', 'sec/paper.tex');
     assert.equal((await listVersions(dir, 'sec/paper.tex')).length, 5);
-    assert.deepEqual(await readdir(join(dir, '.syntex', 'history')), ['sec__paper.tex']);
+    assert.deepEqual(await readdir(join(dir, '.syntex', 'history')), ['sec%2Fpaper.tex']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('file history: "a/b.tex" and "a__b.tex" keep separate histories; old folder names are renamed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'syntex-history-'));
+  try {
+    await recordVersion(dir, 'a/b.tex', 'nested', 'manual', 1_800_000_000_000);
+    await recordVersion(dir, 'a__b.tex', 'flat', 'manual', 1_800_000_000_000);
+    const read = async (rel: string) => Promise.all((await listVersions(dir, rel)).map((v) => readVersion(dir, rel, v.id)));
+    assert.deepEqual(await read('a/b.tex'), ['nested']);
+    assert.deepEqual(await read('a__b.tex'), ['flat']);
+
+    // A history folder named the earlier way ("sec__intro.tex") is found and renamed
+    const old = join(dir, '.syntex', 'history', 'sec__intro.tex');
+    await mkdir(old, { recursive: true });
+    await writeFile(join(old, '1800000000000-manual'), 'kept');
+    assert.deepEqual(await read('sec/intro.tex'), ['kept']);
+    assert.ok((await readdir(join(dir, '.syntex', 'history'))).includes('sec%2Fintro.tex'));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

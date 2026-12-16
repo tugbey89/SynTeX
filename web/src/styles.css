@@ -408,6 +408,10 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 /* --- Step 5: SyncTeX --- */
 .pdf-page-wrap { position: relative; flex-shrink: 0; cursor: default; }
 .pdf-page-wrap canvas { display: block; }
+/* A page not drawn yet (far from the visible part): a blank sheet of its size */
+.pdf-page-wrap.pending { background: #fff; border-radius: 2px; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.18); }
+/* A new layer of pages, laid out unseen until the pages in view are drawn */
+.pdf-pages.staging { position: absolute; top: 0; left: 0; right: 0; height: 0; overflow: hidden; visibility: hidden; }
 .pdf-highlight { position: absolute; pointer-events: none; background: rgba(255, 213, 0, 0.35);
   outline: 2px solid rgba(230, 160, 0, 0.8); border-radius: 2px; animation: pdf-flash 2.5s ease-out forwards; }
 @keyframes pdf-flash { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }

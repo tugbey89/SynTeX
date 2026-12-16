@@ -1,21 +1,21 @@
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
-import { createReadStream, existsSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { copyFile, cp, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { AI_SLOTS, DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, getRoutes, getTranslationEmail, normalizeApiKey, setApiKey, setModels, setRoute, setTranslationEmail, settingsFile, type Provider } from './ai/client.ts';
 import { checkApiKey } from './ai/llm.ts';
 import { explainPassage, explainWord, fixCompileError, reviewForJournal, rewrite, type FixInput, type RewriteEvent, type RewriteInput } from './ai/features.ts';
-import { compile, findTectonic, tectonicVersion } from './compiler.ts';
+import { compile, findTectonic, stopCompiles, tectonicVersion, whenCompiled } from './compiler.ts';
 import { analyse, convertInPlace, convertProject, getJournal, previewConversion } from './convert/index.ts';
 import { JOURNALS, type ConvertOptions } from './convert/journals.ts';
 import { FREE_LIMIT, lookupWord, translatePassage } from './dictionary.ts';
 import { fetchDoi } from './doi.ts';
 import { referenceDetails } from './references.ts';
 import {
-  BUILD_SUBDIR,
   HttpError,
+  buildOutput,
   PROJECTS_DIR,
   WEB_DIST,
   checkNewPath,
@@ -86,40 +86,48 @@ interface FileEntry {
 const MAX_FILES = 5000;
 const SKIP_DIRS = new Set(['node_modules', '__pycache__']);
 
-async function listFiles(dir: string, base = dir, budget = { left: MAX_FILES }): Promise<FileEntry[]> {
-  const entries = await readdir(dir, { withFileTypes: true });
-  const out: FileEntry[] = [];
-  for (const e of entries) {
-    if (e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue; // .syntex, .keep, .git vb.
-    const full = join(dir, e.name);
-    if (e.isDirectory()) out.push(...(await listFiles(full, base, budget)));
-    else if (e.isFile()) {
-      if (--budget.left < 0) {
-        throw new HttpError(400, `This folder has more than ${MAX_FILES} files; open the paper's own folder instead.`);
-      }
-      const s = await stat(full);
-      out.push({
-        path: relative(base, full).split(sep).join('/'),
-        type: TEXT_EXT.has(extname(e.name).toLowerCase()) ? 'text' : 'binary',
+/**
+ * Files and folders (empty ones too, such as "figures" or "sections/appendix", so the tree can show
+ * them) in one walk. The interface asks every few seconds to notice changes made outside SynTeX, so
+ * each folder's entries are looked at in parallel rather than one after another.
+ */
+async function scanProject(dir: string): Promise<{ files: FileEntry[]; folders: string[] }> {
+  const files: FileEntry[] = [];
+  const folders: string[] = [];
+  let left = MAX_FILES;
+  const walk = async (d: string): Promise<void> => {
+    const entries = (await readdir(d, { withFileTypes: true })).filter((e) => !e.name.startsWith('.') && !SKIP_DIRS.has(e.name)); // .syntex, .keep, .git vb.
+    const subdirs: string[] = [];
+    const found: string[] = [];
+    for (const e of entries) {
+      const full = join(d, e.name);
+      if (e.isDirectory()) subdirs.push(full);
+      else if (e.isFile()) found.push(full);
+    }
+    left -= found.length;
+    if (left < 0) throw new HttpError(400, `This folder has more than ${MAX_FILES} files; open the paper's own folder instead.`);
+    const rel = (full: string) => relative(dir, full).split(sep).join('/');
+    const stats = await Promise.all(found.map((full) => stat(full).catch(() => null)));
+    found.forEach((full, i) => {
+      const s = stats[i];
+      if (!s) return; // removed meanwhile
+      files.push({
+        path: rel(full),
+        type: TEXT_EXT.has(extname(full).toLowerCase()) ? 'text' : 'binary',
         size: s.size,
         mtime: Math.round(s.mtimeMs),
       });
-    }
-  }
-  return out.sort((a, b) => a.path.localeCompare(b.path));
+    });
+    folders.push(...subdirs.map(rel));
+    await Promise.all(subdirs.map(walk));
+  };
+  await walk(dir);
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  folders.sort((a, b) => a.localeCompare(b));
+  return { files, folders };
 }
 
-/** Every folder in the project, empty ones too ("figures", "sections/appendix"), so the tree can show them. */
-async function listFolders(dir: string, base = dir, budget = { left: MAX_FILES }): Promise<string[]> {
-  const out: string[] = [];
-  for (const e of await readdir(dir, { withFileTypes: true })) {
-    if (!e.isDirectory() || e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue;
-    if (--budget.left < 0) break;
-    const full = join(dir, e.name);
-    out.push(relative(base, full).split(sep).join('/'), ...(await listFolders(full, base, budget)));
-  }
-  return out;
-}
+const listFiles = async (dir: string) => (await scanProject(dir)).files;
 
 // --- Project settings (.syntex/config.json) --------------------------------
 
@@ -268,9 +276,9 @@ registerGoogle(app, (dir) => mainFile(dir));
 
 app.get<P>('/api/projects/:project/files', async (req) => {
   const dir = projectDir(req.params.project);
-  const files = await listFiles(dir);
+  const { files, folders } = await scanProject(dir);
   // dir: where the project is on disk ("Show in file manager")
-  return { files, folders: await listFolders(dir), main: await mainFile(dir, files), dir };
+  return { files, folders, main: await mainFile(dir, files), dir };
 });
 
 app.put<P & { Body: ProjectConfig }>('/api/projects/:project/config', async (req) => {
@@ -309,15 +317,17 @@ app.put<PF & { Body: { content: string; create?: boolean; ifMatch?: string } }>(
   const rel = requirePath(req.query.path);
   const full = safeJoin(dir, rel);
   if (req.body.create && existsSync(full)) throw new HttpError(409, 'A file with this name already exists');
-  // Only overwrite the text the editor last saw (Google Drive sync may have written a newer one).
-  if (typeof req.body.ifMatch === 'string' && existsSync(full)) {
-    const now = createHash('sha1').update(await readFile(full, 'utf8')).digest('hex');
-    if (now !== req.body.ifMatch) return reply.code(409).send({ error: 'The file changed on disk', changed: true });
-  }
   if (!existsSync(full)) checkNewPath(rel);
   await mkdir(dirname(full), { recursive: true });
   await history(() => keepOriginal(dir, rel, full));
-  await writeFile(full, req.body.content, 'utf8');
+  // Only overwrite the text the editor last saw (Google Drive sync may have written a newer one).
+  // Checking and writing happen without a pause in between, so a write from Drive sync (in this
+  // same process) can't land after the check and then be overwritten.
+  if (typeof req.body.ifMatch === 'string' && existsSync(full)) {
+    const now = createHash('sha1').update(readFileSync(full, 'utf8')).digest('hex');
+    if (now !== req.body.ifMatch) return reply.code(409).send({ error: 'The file changed on disk', changed: true });
+  }
+  writeFileSync(full, req.body.content, 'utf8');
   await history(() => recordVersion(dir, rel, req.body.content));
   return { ok: true };
 });
@@ -603,7 +613,7 @@ app.post<P & { Body: { main?: string } }>('/api/projects/:project/compile', asyn
 app.get<P & { Querystring: { main?: string; download?: string } }>('/api/projects/:project/pdf', async (req, reply) => {
   const dir = projectDir(req.params.project);
   const pdfName = basename(req.query.main ?? 'main.tex').replace(/\.tex$/, '.pdf');
-  const full = safeJoin(join(dir, BUILD_SUBDIR), pdfName);
+  const full = buildOutput(dir, req.query.main ?? 'main.tex', '.pdf');
   if (!existsSync(full)) throw new HttpError(404, 'No PDF yet; compile first');
   reply.header('Content-Type', 'application/pdf').header('Cache-Control', 'no-store');
   if (req.query.download) {
@@ -618,7 +628,7 @@ app.get<P & { Querystring: { main?: string; download?: string } }>('/api/project
 app.post<P & { Body: { main?: string } }>('/api/projects/:project/pdf/save', async (req) => {
   const dir = projectDir(req.params.project);
   const pdfName = basename(req.body?.main ?? 'main.tex').replace(/\.tex$/, '.pdf');
-  const built = safeJoin(join(dir, BUILD_SUBDIR), pdfName);
+  const built = buildOutput(dir, req.body?.main ?? 'main.tex', '.pdf');
   if (!existsSync(built)) throw new HttpError(404, 'No PDF yet; compile first');
   // "main.pdf" says little once it's shared; name it after the project instead
   const name = pdfName === 'main.pdf' ? `${req.params.project}.pdf` : pdfName;
@@ -631,8 +641,9 @@ app.post<P & { Body: { main?: string } }>('/api/projects/:project/pdf/save', asy
 
 async function syncData(project: string, main = 'main.tex') {
   const dir = projectDir(project);
-  const name = basename(main).replace(/\.tex$/, '.synctex.gz');
-  const data = await loadSynctex(safeJoin(join(dir, BUILD_SUBDIR), name), dir);
+  // Tectonic writes the file while it compiles: read it once the compile is done.
+  await whenCompiled(dir);
+  const data = await loadSynctex(buildOutput(dir, main, '.synctex.gz'), dir);
   if (!data) throw new HttpError(404, 'No SyncTeX data; compile first.');
   return data;
 }
@@ -693,6 +704,7 @@ export async function stopServer() {
   await flushAllEngines();
   stopAllEngines();
   stopBackup();
+  stopCompiles();
   await app.close();
 }
 

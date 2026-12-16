@@ -332,9 +332,12 @@ export class SyncEngine {
       .finally(() => (this.busy = false));
   }
 
-  /** Sends every local change now and fetches others' changes (before compiling). */
-  flush(): Promise<void> {
-    return this.run(() => this.pass(true));
+  /**
+   * Sends every local change now and fetches others' changes. `remoteMaxAge`: others' changes
+   * fetched this recently (ms) are recent enough, and Drive isn't asked again.
+   */
+  flush(remoteMaxAge = 0): Promise<void> {
+    return this.run(() => this.pass(true, remoteMaxAge));
   }
 
   touch() {
@@ -367,7 +370,7 @@ export class SyncEngine {
     };
   }
 
-  private async pass(force: boolean) {
+  private async pass(force: boolean, remoteMaxAge = 0) {
     try {
       const acct = await account();
       if (!acct) throw new NotConnected();
@@ -375,7 +378,7 @@ export class SyncEngine {
       this.me = { sub: acct.sub, name: acct.name || acct.email };
       const local = await scanLocal(this.dir);
       await this.localPass(local, force);
-      if (force || Date.now() - this.lastPoll >= POLL_MS) {
+      if (force ? Date.now() - this.lastPoll >= remoteMaxAge : Date.now() - this.lastPoll >= POLL_MS) {
         await this.remotePass();
         this.lastPoll = Date.now();
       }
@@ -410,14 +413,28 @@ export class SyncEngine {
     }
   }
 
+  /** Whether each text file differs from its base, kept while neither the file nor the base changes */
+  private pendingCache = new Map<string, { mtime: number; size: number; base: string | undefined; pending: boolean }>();
+
+  /** Files not yet the same here and on Drive. Runs every pass, so files are only reread when they change. */
   private countPending(local: Map<string, LocalFile>): number {
     let n = this.newSince.size + this.missingSince.size;
+    const seen = new Set<string>();
     for (const [p, f] of Object.entries(this.state.files)) {
       const l = local.get(p);
       if (!l || f.kind === 'bin') continue;
-      const t = readText(l.full);
-      if (t && t.text !== f.base) n++;
+      seen.add(p);
+      const c = this.pendingCache.get(p);
+      let pending: boolean;
+      if (c && c.mtime === l.mtime && c.size === l.size && c.base === f.base) pending = c.pending;
+      else {
+        const t = readText(l.full);
+        pending = !!t && t.text !== f.base;
+        this.pendingCache.set(p, { mtime: l.mtime, size: l.size, base: f.base, pending });
+      }
+      if (pending) n++;
     }
+    for (const p of this.pendingCache.keys()) if (!seen.has(p)) this.pendingCache.delete(p);
     return n;
   }
 
@@ -995,7 +1012,12 @@ export async function syncInBackground(dir: string): Promise<void> {
     e.presenceOn = false;
     engines.set(dir, e);
   }
-  await e.flush();
+  try {
+    await e.flush();
+  } finally {
+    // Not opened meanwhile: nothing keeps it, so it doesn't stay in memory (or get flushed at quit).
+    if (!e.running && engines.get(dir) === e) engines.delete(dir);
+  }
 }
 
 /** Sends every project's pending changes (before quitting); gives up after `timeoutMs`. */
@@ -1030,7 +1052,9 @@ export async function flushBeforeCompile(dir: string, timeoutMs = 10_000): Promi
   let timer: NodeJS.Timeout | undefined;
   try {
     await Promise.race([
-      e.flush(),
+      // Others' changes fetched in the last few seconds (the engine checks every POLL_MS) are as
+      // recent as what the editor shows; asking Drive again only delays the compile.
+      e.flush(POLL_MS),
       new Promise((_, reject) => (timer = setTimeout(() => reject(new Error('Google Drive didn\'t answer in time')), timeoutMs))),
     ]);
     return null;

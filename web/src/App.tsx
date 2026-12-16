@@ -96,6 +96,12 @@ export function App() {
   const [templates, setTemplates] = useState<{ id: string; label: string }[]>([]);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [project, setProject] = useState<string | null>(null);
+  /**
+   * The open project, for async work started earlier: a reply for another project (the user
+   * switched meanwhile) must not land in this one's buffers, file list or log.
+   */
+  const currentProject = useRef(project);
+  currentProject.current = project;
   const [files, setFiles] = useState<FileEntry[]>([]);
   /** All folders, empty ones too */
   const [folders, setFolders] = useState<string[]>([]);
@@ -197,10 +203,11 @@ export function App() {
     });
   }, []);
 
-  const compileNow = useCallback(async (proj: string, mainFile: string) => {
-    setCompiling(true);
+  const compileOnce = useCallback(async (proj: string, mainFile: string) => {
+    if (proj !== currentProject.current) return; // asked for a project that's no longer open
     try {
       const r = await api.compile(proj, mainFile);
+      if (proj !== currentProject.current) return;
       compiledFile.current = mainFile;
       setResult(r);
       if (r.syncWarning) setMessage(r.syncWarning);
@@ -209,14 +216,54 @@ export function App() {
         setPdfVersion((v) => v + 1);
       }
     } catch (e) {
-      setMessage((e as Error).message);
-    } finally {
-      setCompiling(false);
+      if (proj === currentProject.current) setMessage((e as Error).message);
     }
   }, []);
 
+  /**
+   * One compile at a time. Requests made while one runs are merged into a single compile of the
+   * newest request once it ends, so pauses in typing with auto-compile don't pile up compiles.
+   */
+  const compileQueue = useRef<{ busy: boolean; next: { proj: string; main: string; done: Promise<void>; resolve: () => void } | null }>({
+    busy: false,
+    next: null,
+  });
+  const compileNow = useCallback(
+    (proj: string, mainFile: string): Promise<void> => {
+      const q = compileQueue.current;
+      if (q.busy) {
+        if (!q.next) {
+          let resolve!: () => void;
+          const done = new Promise<void>((r) => (resolve = r));
+          q.next = { proj, main: mainFile, done, resolve };
+        } else Object.assign(q.next, { proj, main: mainFile });
+        return q.next.done;
+      }
+      q.busy = true;
+      setCompiling(true);
+      return (async () => {
+        try {
+          await compileOnce(proj, mainFile);
+        } finally {
+          // Runs the merged request, if any, and lets the first caller go on meanwhile.
+          void (async () => {
+            for (let job = q.next; job; job = q.next) {
+              q.next = null;
+              await compileOnce(job.proj, job.main);
+              job.resolve();
+            }
+            q.busy = false;
+            setCompiling(false);
+          })();
+        }
+      })();
+    },
+    [compileOnce],
+  );
+
   const refreshFiles = useCallback(async (proj: string) => {
     const r = await api.files(proj);
+    if (proj !== currentProject.current) return r; // another project was opened meanwhile
     mtimes.current = new Map(r.files.map((f) => [f.path, f.mtime]));
     setFiles(r.files);
     setFolders(r.folders ?? []);
@@ -231,6 +278,7 @@ export function App() {
     let text = buffers.current.get(f.path);
     if (text === undefined) {
       text = await api.read(proj, f.path);
+      if (proj !== currentProject.current) return;
       buffers.current.set(f.path, text);
       onDisk.current.set(f.path, text);
     }
@@ -274,6 +322,8 @@ export function App() {
           .filter((f) => f.type === 'text' && f.size < 2_000_000)
           .map(async (f) => {
             const text = await api.read(project, f.path);
+            // Switched to another project meanwhile: its buffers were cleared, keep them clean.
+            if (cancelled) return;
             buffers.current.set(f.path, text);
             onDisk.current.set(f.path, text);
           }),
@@ -405,31 +455,36 @@ export function App() {
     [editorPath, autoCompile, saveAndCompile, driveLinked, saveAll],
   );
 
-  const getCompletionData = useCallback((): CompletionData => {
+  /** Entries of every .bib file, each file parsed again only when its text changed. */
+  const getBibData = useCallback((): CompletionData['bib'] => {
     const bib: CompletionData['bib'] = [];
-    const labels: CompletionData['labels'] = [];
     for (const [path, text] of buffers.current) {
-      if (path.endsWith('.bib')) {
-        let cached = bibCache.current.get(path);
-        if (!cached || cached.text !== text) {
-          cached = { text, entries: parseBib(text) };
-          bibCache.current.set(path, cached);
-        }
-        cached.entries.forEach((entry) => bib.push({ file: path, entry }));
-      } else if (path.endsWith('.tex')) {
-        extractLabels(text).forEach((label) => labels.push({ label, file: path }));
+      if (!path.endsWith('.bib')) continue;
+      let cached = bibCache.current.get(path);
+      if (!cached || cached.text !== text) {
+        cached = { text, entries: parseBib(text) };
+        bibCache.current.set(path, cached);
       }
+      cached.entries.forEach((entry) => bib.push({ file: path, entry }));
     }
-    return { bib, labels };
+    return bib;
   }, []);
 
-  /** A citation's .bib entry, for the popup over the PDF's citations. */
+  const getCompletionData = useCallback((): CompletionData => {
+    const labels: CompletionData['labels'] = [];
+    for (const [path, text] of buffers.current) {
+      if (path.endsWith('.tex')) extractLabels(text).forEach((label) => labels.push({ label, file: path }));
+    }
+    return { bib: getBibData(), labels };
+  }, [getBibData]);
+
+  /** A citation's .bib entry, for the popup over the PDF's citations (no need to collect labels). */
   const lookupCite = useCallback(
     (key: string): CiteEntry | null => {
-      const hit = getCompletionData().bib.find((b) => b.entry.key === key);
+      const hit = getBibData().find((b) => b.entry.key === key);
       return hit ? toCiteEntry(hit.file, hit.entry) : null;
     },
-    [getCompletionData],
+    [getBibData],
   );
 
   /** Opens the .bib file at an entry. */
@@ -908,7 +963,7 @@ export function App() {
     setDialog(
       <DoiDialog
         bibFiles={bibFiles}
-        entries={getCompletionData().bib}
+        entries={getBibData()}
         canCite={!!(lastTex.current ?? main)}
         onClose={closeDialog}
         onCite={(key) => insertIntoTex(`\\cite{${key}}`)}
@@ -974,7 +1029,8 @@ export function App() {
   const syncFromDisk = useCallback(async () => {
     if (!project) return;
     const r = await api.files(project).catch(() => null);
-    if (!r) return;
+    // Another project was opened meanwhile: this listing and its texts belong to the old one.
+    if (!r || project !== currentProject.current) return;
     const candidates = r.files.filter(
       (f) => f.type === 'text' && f.size < 2_000_000 && mtimes.current.has(f.path) && mtimes.current.get(f.path) !== f.mtime,
     );
@@ -985,6 +1041,7 @@ export function App() {
     const merged: string[] = [];
     for (const f of candidates) {
       const text = await api.read(project, f.path).catch(() => null);
+      if (project !== currentProject.current) return;
       const old = onDisk.current.get(f.path);
       if (text === null || text === old) continue; // our own save
       onDisk.current.set(f.path, text);

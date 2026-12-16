@@ -1,8 +1,8 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, stat } from 'node:fs/promises';
-import path, { basename, isAbsolute, join, resolve, sep } from 'node:path';
-import { BUILD_SUBDIR, ROOT } from './paths.ts';
+import path, { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { ROOT, buildOutput } from './paths.ts';
 
 export type Severity = 'error' | 'warning';
 
@@ -23,21 +23,56 @@ export interface CompileResult {
 
 const EXE = process.platform === 'win32' ? 'tectonic.exe' : 'tectonic';
 
+const isPathLike = (c: string) => isAbsolute(c) || c.includes('/') || c.includes(sep);
+
+/**
+ * The Tectonic found last, with its version: running it to check blocks the server (and costs
+ * more on Windows), so it's done again only when TECTONIC changes or the file is gone. Not finding
+ * it isn't remembered, so a Tectonic installed while SynTeX runs is picked up.
+ */
+let found: { env: string | undefined; bin: string; version: string } | null = null;
+
 /** Looks for Tectonic in order: the TECTONIC environment variable, ./bin/tectonic(.exe), PATH. */
 export function findTectonic(): string | null {
+  if (found && found.env === process.env.TECTONIC && (!isPathLike(found.bin) || existsSync(found.bin))) return found.bin;
+  found = null;
   const candidates = [process.env.TECTONIC, resolve(ROOT, 'bin', EXE), 'tectonic'];
   for (const c of candidates) {
     if (!c) continue;
-    if ((isAbsolute(c) || c.includes('/') || c.includes(sep)) && !existsSync(c)) continue;
+    if (isPathLike(c) && !existsSync(c)) continue;
     const r = spawnSync(c, ['--version'], { encoding: 'utf8' });
-    if (r.status === 0) return c;
+    if (r.status === 0) {
+      found = { env: process.env.TECTONIC, bin: c, version: (r.stdout ?? '').trim() };
+      return c;
+    }
   }
   return null;
 }
 
 export function tectonicVersion(bin: string): string {
+  if (found?.bin === bin) return found.version;
   return spawnSync(bin, ['--version'], { encoding: 'utf8' }).stdout.trim();
 }
+
+/**
+ * A compile that prints nothing for this long is stopped: TeX caught in an endless loop
+ * (\def\a{\a}\a) would otherwise run forever and hold up every later compile of the project.
+ * Tectonic prints while it downloads packages and between TeX passes, so a slow first compile
+ * isn't cut short.
+ */
+const IDLE_LIMIT_MS = Number(process.env.SYNTEX_COMPILE_IDLE_MS) || 120_000;
+/** Longest compile, however much it prints. */
+const TIME_LIMIT_MS = Number(process.env.SYNTEX_COMPILE_TIME_MS) || 20 * 60_000;
+/** Output kept from one compile; a loop printing \message endlessly is stopped there. */
+const MAX_OUTPUT = 8 * 1024 * 1024;
+
+/** Compiles running now, stopped when SynTeX quits so no Tectonic is left behind using the CPU. */
+const running = new Set<ChildProcess>();
+export function stopCompiles() {
+  for (const child of running) child.kill();
+  running.clear();
+}
+process.once('exit', stopCompiles);
 
 // Queues compiles per project; two compiles never run at once.
 const queues = new Map<string, Promise<unknown>>();
@@ -46,7 +81,16 @@ export function compile(projectPath: string, mainFile: string): Promise<CompileR
   const prev = queues.get(projectPath) ?? Promise.resolve();
   const next = prev.catch(() => {}).then(() => runTectonic(projectPath, mainFile));
   queues.set(projectPath, next);
+  // Forget the project once its last compile is done.
+  void next.catch(() => {}).then(() => {
+    if (queues.get(projectPath) === next) queues.delete(projectPath);
+  });
   return next;
+}
+
+/** Resolves once the project's queued compiles are done (their output files are complete). */
+export async function whenCompiled(projectPath: string): Promise<void> {
+  await queues.get(projectPath)?.catch(() => {});
 }
 
 async function runTectonic(projectPath: string, mainFile: string): Promise<CompileResult> {
@@ -69,26 +113,56 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
     };
   }
 
-  const outDir = join(projectPath, BUILD_SUBDIR);
+  const out = (ext: string) => buildOutput(projectPath, mainFile, ext);
+  const outDir = dirname(out('.pdf'));
   await mkdir(outDir, { recursive: true });
   const started = Date.now();
 
   const args = ['--outdir', outDir, '--synctex', '--keep-logs', '--keep-intermediates', mainFile];
+  let stopped: string | null = null;
   const output = await new Promise<{ code: number | null; text: string }>((res) => {
     const child = spawn(bin, args, { cwd: projectPath });
+    running.add(child);
     let text = '';
-    child.stdout.on('data', (d) => (text += d));
-    child.stderr.on('data', (d) => (text += d));
-    // Windows builds of Tectonic end lines with \r\n.
-    child.on('close', (code) => res({ code, text: text.replace(/\r\n/g, '\n') }));
-    child.on('error', (err) => res({ code: -1, text: String(err) }));
+    const stop = (why: string) => {
+      if (stopped) return;
+      stopped = why;
+      child.kill();
+    };
+    let idle = setTimeout(() => stop(`Tectonic printed nothing for ${Math.round(IDLE_LIMIT_MS / 1000)} seconds`), IDLE_LIMIT_MS);
+    const limit = setTimeout(() => stop(`the compile took longer than ${Math.round(TIME_LIMIT_MS / 60_000)} minutes`), TIME_LIMIT_MS);
+    const onData = (d: Buffer) => {
+      clearTimeout(idle);
+      idle = setTimeout(() => stop(`Tectonic printed nothing for ${Math.round(IDLE_LIMIT_MS / 1000)} seconds`), IDLE_LIMIT_MS);
+      if (text.length < MAX_OUTPUT) text += d;
+      else stop('Tectonic printed more than 8 MB of messages');
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    const done = (code: number | null, out: string) => {
+      clearTimeout(idle);
+      clearTimeout(limit);
+      running.delete(child);
+      // Windows builds of Tectonic end lines with \r\n.
+      res({ code, text: out.replace(/\r\n/g, '\n') });
+    };
+    child.on('close', (code) => done(code, text));
+    child.on('error', (err) => done(-1, String(err)));
   });
 
-  const pdfPath = join(outDir, basename(mainFile).replace(/\.tex$/, '.pdf'));
-  const logPath = join(outDir, basename(mainFile).replace(/\.tex$/, '.log'));
+  const pdfPath = out('.pdf');
+  const logPath = out('.log');
   const pdfExists = existsSync(pdfPath) && (await stat(pdfPath)).mtimeMs >= started - 1000;
 
   const diagnostics = parseTectonicOutput(output.text);
+  if (stopped) {
+    diagnostics.unshift({
+      file: null,
+      line: null,
+      severity: 'error',
+      message: `Compilation stopped: ${stopped}. A macro that calls itself without end (an endless loop) is the usual cause; the last change made is the place to look.`,
+    });
+  }
   if (output.code !== 0 && !diagnostics.some((d) => d.severity === 'error')) {
     // If Tectonic didn't print the error, look at the TeX log file.
     const log = existsSync(logPath) ? (await readFile(logPath, 'utf8')).replace(/\r\n/g, '\n') : '';
@@ -96,7 +170,7 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
   }
   // BibTeX's own messages (repeated entries, syntax errors, missing entries) are in the .blg
   // file; Tectonic only says that BibTeX had errors.
-  const blgPath = join(outDir, basename(mainFile).replace(/\.tex$/, '.blg'));
+  const blgPath = out('.blg');
   if (existsSync(blgPath) && (await stat(blgPath)).mtimeMs >= started - 1000) {
     const bib = parseBibtexLog((await readFile(blgPath, 'utf8')).replace(/\r\n/g, '\n'));
     if (bib.length) {
@@ -108,7 +182,7 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
   for (const d of diagnostics) if (d.file) d.file = resolveSourceFile(projectPath, mainFile, projectRelative(projectPath, d.file));
 
   return {
-    ok: output.code === 0,
+    ok: output.code === 0 && !stopped,
     durationMs: Date.now() - started,
     pdf: pdfExists,
     diagnostics: dedupe(diagnostics),

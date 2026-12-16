@@ -1,6 +1,9 @@
 import { realpath, stat, readFile } from 'node:fs/promises';
 import { relative, sep } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gunzip } from 'node:zlib';
+
+const gunzipAsync = promisify(gunzip);
 
 /**
  * SyncTeX (.synctex.gz) parser: PDF position ↔ source line.
@@ -133,20 +136,35 @@ export function parseSynctex(text: string, projectDir: string | string[]): SyncD
 
 // --- Cache -------------------------------------------------------------------------
 
-const cache = new Map<string, { mtime: number; data: SyncData }>();
+/** The most recently used files' data; a long document's can take tens of MB, so only a few are kept. */
+const cache = new Map<string, { mtime: number; size: number; data: SyncData }>();
+const CACHE_FILES = 4;
 
+/** null: no SyncTeX file, or an unreadable one (as from a compile that was stopped). */
 export async function loadSynctex(file: string, projectDir: string): Promise<SyncData | null> {
-  let mtime: number;
+  let s: { mtimeMs: number; size: number };
   try {
-    mtime = (await stat(file)).mtimeMs;
+    s = await stat(file);
   } catch {
     return null;
   }
   const hit = cache.get(file);
-  if (hit && hit.mtime === mtime) return hit.data;
-  const text = gunzipSync(await readFile(file)).toString('utf8');
+  if (hit && hit.mtime === s.mtimeMs && hit.size === s.size) {
+    cache.delete(file); // most recently used last
+    cache.set(file, hit);
+    return hit.data;
+  }
+  let text: string;
+  try {
+    // Unzipped off the main thread: a long document's file would hold up the server.
+    text = (await gunzipAsync(await readFile(file))).toString('utf8');
+  } catch {
+    return null;
+  }
   const data = parseSynctex(text, [projectDir, await realpath(projectDir).catch(() => projectDir)]);
-  cache.set(file, { mtime, data });
+  cache.delete(file);
+  cache.set(file, { mtime: s.mtimeMs, size: s.size, data });
+  while (cache.size > CACHE_FILES) cache.delete(cache.keys().next().value!);
   return data;
 }
 
