@@ -86,7 +86,13 @@ export function UpdateDialog({ status: initial, recheck, beforeUpdate, onStatus,
         {!s && check.busy && <p className="hint">Checking for a new version…</p>}
         {s && (
           <p className="hint">
-            This copy: {s.kind === 'git' ? <code>{s.current}</code> : s.current}
+            This copy: {s.version ? <>SynTeX <b>{s.version}</b></> : s.kind === 'git' ? null : s.current}
+            {s.kind === 'git' && (
+              <>
+                {s.version ? ' · ' : ''}
+                <code>{s.current}</code>
+              </>
+            )}
             {s.branch && (
               <>
                 {' '}

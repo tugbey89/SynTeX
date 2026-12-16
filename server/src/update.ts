@@ -8,7 +8,7 @@
 //   desktop/src/updater.ts), SynTeX downloads the new version and installs it when it restarts;
 //   elsewhere (macOS, unsigned) it links to the download.
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpError, ROOT } from './paths.ts';
 
@@ -22,6 +22,8 @@ export interface UpdateStatus {
   kind: 'git' | 'release' | 'none';
   /** The running version: a short commit id (git) or the version number */
   current: string;
+  /** SynTeX's version number (package.json), also in a git checkout */
+  version?: string;
   branch?: string;
   /** A newer version exists */
   available: boolean;
@@ -101,8 +103,17 @@ function run(cmd: string, args: string[], timeout: number): Promise<string> {
 
 const git = (args: string[], timeout = 20_000) => run('git', args, timeout);
 
+/** The version in the checkout's package.json, read anew so it follows an update. */
+function checkoutVersion(): string | undefined {
+  try {
+    return (JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version?: string }).version;
+  } catch {
+    return undefined;
+  }
+}
+
 async function checkGit(): Promise<UpdateStatus> {
-  const base = { kind: 'git' as const, available: false, commits: [], behind: 0, canApply: false, checkedAt: Date.now() };
+  const base = { kind: 'git' as const, version: checkoutVersion(), available: false, commits: [], behind: 0, canApply: false, checkedAt: Date.now() };
   const current = await git(['rev-parse', '--short', 'HEAD']);
   const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
   if (branch === 'HEAD') return { ...base, current, error: 'This copy of SynTeX isn\'t on a branch, so there\'s nothing to compare with.' };
@@ -164,7 +175,7 @@ const PLATFORM_FILES: Partial<Record<NodeJS.Platform, { name: string; installer:
 
 async function checkRelease(): Promise<UpdateStatus> {
   const current = process.env.SYNTEX_APP_VERSION ?? '0.0.0';
-  const base = { kind: 'release' as const, current, available: false, commits: [], behind: 0, canApply: false, checkedAt: Date.now() };
+  const base = { kind: 'release' as const, current, version: current, available: false, commits: [], behind: 0, canApply: false, checkedAt: Date.now() };
   try {
     const res = await fetch(`https://api.github.com/repos/${RELEASE_REPO}/releases/latest`, {
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'SynTeX' },
@@ -192,7 +203,7 @@ export async function checkForUpdates(force = false): Promise<UpdateStatus> {
   if (!force && cached && Date.now() - cached.checkedAt < CACHE_MS) return cached;
   if (isGitCheckout()) cached = await checkGit();
   else if (process.env.SYNTEX_PACKAGED === '1') cached = await checkRelease();
-  else cached = { kind: 'none', current: process.env.SYNTEX_APP_VERSION ?? '', available: false, commits: [], behind: 0, canApply: false, checkedAt: Date.now(), error: 'This copy of SynTeX can\'t check for updates.' };
+  else cached = { kind: 'none', current: process.env.SYNTEX_APP_VERSION ?? '', version: process.env.SYNTEX_APP_VERSION, available: false, commits: [], behind: 0, canApply: false, checkedAt: Date.now(), error: 'This copy of SynTeX can\'t check for updates.' };
   return cached;
 }
 

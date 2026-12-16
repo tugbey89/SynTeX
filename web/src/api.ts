@@ -312,7 +312,10 @@ async function* ndjson<T>(url: string, init: RequestInit, signal?: AbortSignal):
 export interface UpdateStatus {
   /** git: run from the repository; release: the installed app; none: can't check */
   kind: 'git' | 'release' | 'none';
+  /** A short commit id (git) or the version number */
   current: string;
+  /** SynTeX's version number, also in a git checkout */
+  version?: string;
   branch?: string;
   available: boolean;
   commits: { sha: string; subject: string }[];
