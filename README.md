@@ -377,7 +377,7 @@ npm run dist:mac
 ```
 
 Produces `desktop/release/SynTeX-<version>-<arch>.dmg` for the Mac's own processor (`arm64` on Apple silicon, `x64` on
-Intel). Open it and drag SynTeX to Applications. The app has no Apple Developer ID signature (only an ad-hoc one) and
+Intel); CI builds both. Open it and drag SynTeX to Applications. The app has no Apple Developer ID signature (only an ad-hoc one) and
 isn't notarized, so the first time macOS refuses to open it: right-click SynTeX in Applications → **Open** → **Open**,
 or **System Settings → Privacy & Security → Open Anyway**. If macOS says the app "is damaged" (a copy downloaded from
 the internet), run `xattr -cr /Applications/SynTeX.app` once.
@@ -398,9 +398,39 @@ the notes (by default the commit subjects since the last `v*` tag). Push the com
 (`git push --follow-tags`). Google client settings are embedded only if the `SYNTEX_GOOGLE_*` variables are set when
 building (see above).
 
+*From CI, without a Windows computer or a Mac:* every CI run on `master` uploads, as artifacts, all a release needs from
+Windows (`SynTeX-Setup-<version>-x64.exe`, its `.blockmap`, `latest.yml`) and from macOS (`SynTeX-<version>-arm64.dmg`
+and `SynTeX-<version>-x64.dmg`, each with its `.blockmap`). To publish them:
+
+```bash
+npm run release -- 0.2.0 --prepare
+```
+
+```bash
+git push --follow-tags
+```
+
+```bash
+npm run release -- --from-ci <run-id> --dry-run
+```
+
+```bash
+npm run release -- --from-ci <run-id>
+```
+
+`--prepare` only sets the version, commits `Release 0.2.0` and tags `v0.2.0`. Once the CI run for that push has passed
+(its id is the number at the end of its URL, or see `gh run list --workflow ci.yml`), `--from-ci` downloads its
+artifacts with `gh run download`, checks that the run succeeded and built the commit tagged `v<version>` here, and that each
+`latest*.yml` names this version and only installers being published, then creates the `v<version>` release in
+SynTeX-releases, or adds the files to it (`gh release upload --clobber`) if it exists. `--dry-run` downloads and checks
+without publishing. CI builds no AppImage, so add the Linux one with `npm run release` on Linux, before or after. CI
+doesn't set the `SYNTEX_GOOGLE_*` variables, so these installers have no built-in Google client settings. Artifacts are
+kept for 90 days.
+
 **CI:** `.github/workflows/ci.yml` runs type checks, tests and an end-to-end smoke test (`server/scripts/smoke.ts`:
 compile, SyncTeX, paths) on Linux, Windows and macOS for every push and pull request, and builds the Windows installer
-and the macOS `.dmg` as downloadable artifacts. It can also be started by hand (**Actions → CI → Run workflow**).
+and the macOS `.dmg`s (Apple silicon on `macos-latest`, Intel on `macos-15-intel`) as downloadable artifacts, with the
+blockmaps and update feed a release needs (see *From CI* above). It can also be started by hand (**Actions → CI → Run workflow**).
 
 ### In the browser (development)
 

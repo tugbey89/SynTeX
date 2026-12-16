@@ -16,7 +16,9 @@ jobs:
       fail-fast: false
       matrix:
         # Every change is checked on all three platforms; Windows and macOS also build their installers.
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS runs twice: Apple silicon (macos-latest, arm64) and Intel (macos-15-intel, x64), each
+        # building its own .dmg with its own Tectonic. Standard runners cost nothing for a public repository.
+        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -62,20 +64,45 @@ jobs:
         if: runner.os == 'Windows'
         run: npm run dist:win
 
+      # Everything a release needs from this platform: the installer, its blockmap (updates download only
+      # what changed) and the update feed electron-updater reads. `npm run release -- --from-ci <run-id>`
+      # publishes them as they are.
+      - name: Check the Windows release files
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cd desktop/release
+          ls -l *.exe *.exe.blockmap latest.yml
+          tr -d '\r' < latest.yml | grep -q "^version: $(node -p "require('../package.json').version")$"
+
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
           name: SynTeX-Windows-installer
-          path: desktop/release/*.exe
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.exe.blockmap
+            desktop/release/latest.yml
           if-no-files-found: error
 
       - name: Build the macOS app
         if: runner.os == 'macOS'
         run: npm run dist:mac
 
+      - name: Check the macOS release files
+        if: runner.os == 'macOS'
+        run: |
+          cd desktop/release
+          ls -l *.dmg *.dmg.blockmap
+          arch=$([ "$(uname -m)" = arm64 ] && echo arm64 || echo x64)
+          ls "SynTeX-$(node -p "require('../package.json').version")-$arch.dmg"
+
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: SynTeX-macOS
-          path: desktop/release/*.dmg
+          name: SynTeX-macOS-${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.dmg.blockmap
+            desktop/release/latest-mac.yml
           if-no-files-found: error
