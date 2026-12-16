@@ -15,12 +15,12 @@ extraResources:
   - from: ../THIRD_PARTY_NOTICES.md
     to: THIRD_PARTY_NOTICES.md
 # Update feed: the installed app (electron-updater, desktop/src/updater.ts) looks for new versions
-# among this public repository's releases; scripts/release.mjs uploads them there. The source
-# repository holds only the code. Keep in step with RELEASE_REPO in server/src/update.ts.
+# among this repository's own releases; scripts/release.mjs uploads them there. Keep in step with
+# RELEASE_REPO in server/src/update.ts.
 publish:
   provider: github
   owner: tugbey89
-  repo: SynTeX-releases
+  repo: SynTeX
   releaseType: release
 # The terminal's native module and its helper programs (spawn-helper on macOS, conpty/winpty on
 # Windows) must be real files on disk, not inside app.asar; node-pty looks in app.asar.unpacked.

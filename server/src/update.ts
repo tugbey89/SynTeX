@@ -3,7 +3,7 @@
 //   branch's upstream and compares. Updating is a fast-forward merge, `npm install` when a
 //   package file changed, and a rebuild of the interface and the desktop bundle; the desktop app
 //   then restarts itself.
-// - The installed app: compares its version with the latest release in the public SynTeX-releases
+// - The installed app: compares its version with the latest release in the public SynTeX
 //   repository. Where the desktop app registered an installer (Windows installer, AppImage: see
 //   desktop/src/updater.ts), SynTeX downloads the new version and installs it when it restarts;
 //   elsewhere (macOS, unsigned) it links to the download.
@@ -44,10 +44,10 @@ export interface UpdateStatus {
 }
 
 /**
- * Public GitHub repository whose releases the installed app compares with (installers live apart
- * from the source repository). Keep in step with `publish` in desktop/electron-builder.yml.
+ * Public GitHub repository whose releases the installed app compares with: the source repository
+ * itself. Keep in step with `publish` in desktop/electron-builder.yml.
  */
-const RELEASE_REPO = process.env.SYNTEX_UPDATE_REPO ?? 'tugbey89/SynTeX-releases';
+const RELEASE_REPO = process.env.SYNTEX_UPDATE_REPO ?? 'tugbey89/SynTeX';
 const CACHE_MS = 10 * 60_000;
 
 /** Downloads and installs a release; provided by the desktop app where it can update itself. */

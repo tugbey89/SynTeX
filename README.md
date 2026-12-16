@@ -311,8 +311,8 @@ Builds the interface and opens SynTeX in its own window. The server runs inside 
   (this build, the dock launcher), it compares the branch with its remote branch (`git fetch`); **Update and restart**
   saves open files, fast-forwards the branch, runs `npm install` if a package file changed, rebuilds and restarts. It
   won't update over uncommitted changes to SynTeX's own files or over local commits; use git then. The installed app
-  compares its version with the latest release in the public
-  [SynTeX-releases](https://github.com/tugbey89/SynTeX-releases/releases) repository. On Windows and as an AppImage,
+  compares its version with the latest [release](https://github.com/tugbey89/SynTeX/releases) of this
+  repository. On Windows and as an AppImage,
   **Update and restart** saves open files, downloads the new version (electron-updater), installs it and restarts; on
   macOS (not signed, so it can't replace itself) it links to the download.
 - When started from the app menu, the app doesn't see shell environment variables (such as `ANTHROPIC_API_KEY` in
@@ -382,9 +382,9 @@ isn't notarized, so the first time macOS refuses to open it: right-click SynTeX 
 or **System Settings → Privacy & Security → Open Anyway**. If macOS says the app "is damaged" (a copy downloaded from
 the internet), run `xattr -cr /Applications/SynTeX.app` once.
 
-**Publishing a release:** installers are published to the public
-[tugbey89/SynTeX-releases](https://github.com/tugbey89/SynTeX-releases) repository (this one holds the source); installed
-copies look for new versions there. With the GitHub CLI signed in (`gh auth login`) and a clean working tree:
+**Publishing a release:** installers are published as [releases](https://github.com/tugbey89/SynTeX/releases) of this
+repository, made from the `v<version>` tag (the script pushes the tag if GitHub doesn't have it yet); installed copies
+look for new versions there. With the GitHub CLI signed in (`gh auth login`) and a clean working tree:
 
 ```bash
 npm run release -- 0.2.0
@@ -422,8 +422,8 @@ npm run release -- --from-ci <run-id>
 `--prepare` only sets the version, commits `Release 0.2.0` and tags `v0.2.0`. Once the CI run for that push has passed
 (its id is the number at the end of its URL, or see `gh run list --workflow ci.yml`), `--from-ci` downloads its
 artifacts with `gh run download`, checks that the run succeeded and built the commit tagged `v<version>` here, and that each
-`latest*.yml` names this version and only installers being published, then creates the `v<version>` release in
-SynTeX-releases, or adds the files to it (`gh release upload --clobber`) if it exists. `--dry-run` downloads and checks
+`latest*.yml` names this version and only installers being published, then creates the `v<version>` release,
+or adds the files to it (`gh release upload --clobber`) if it exists. `--dry-run` downloads and checks
 without publishing. The AppImage is built from a clean checkout on Ubuntu 22.04, so it also starts on Linux systems older than
 the one it was published from. CI doesn't set the `SYNTEX_GOOGLE_*` variables, so these installers have no built-in Google client settings. Artifacts are
 kept for 90 days.

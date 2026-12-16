@@ -1,5 +1,5 @@
 // Updating the installed app with electron-updater. New versions come from the releases of the
-// public SynTeX-releases repository (the `publish` setting in electron-builder.yml, which the
+// public SynTeX repository (the `publish` setting in electron-builder.yml, which the
 // packaged app carries as resources/app-update.yml); scripts/release.mjs publishes them.
 //
 // The server decides when to check and shows what's new (server/src/update.ts); this only

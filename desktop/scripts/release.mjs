@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Publishes a version of the desktop app to the public SynTeX-releases repository, where installed
+// Publishes a version of the desktop app as a release of this repository (tugbey89/SynTeX), where installed
 // copies find it (electron-updater: desktop/src/updater.ts) and people download it.
 //
 //   npm run release                    builds and publishes the version in desktop/package.json
@@ -17,7 +17,8 @@
 //
 // Builds for the platform it runs on: run it on Windows and on Linux for the same version and both
 // installers land in the same release (an existing release gets the new files added). Needs the
-// GitHub CLI (gh), signed in with access to the releases repository, and Tectonic in bin/.
+// GitHub CLI (gh), signed in with access to the repository, and Tectonic in bin/. The release is
+// made from the tag v<version>, which it pushes first if GitHub doesn't have it yet.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -207,6 +208,12 @@ if (dryRun) {
 // --- Publish ------------------------------------------------------------------
 
 const paths = files.map((f) => source.at(f));
+// The release belongs to the tag v<version> of this repository: push it if GitHub lacks it, so gh
+// doesn't make a new tag from the default branch instead.
+if (!run('git', ['ls-remote', '--exit-code', '--tags', 'origin', `refs/tags/${tag}`], { capture: true, allowFail: true }).ok) {
+  console.log(`Pushing tag ${tag} (push its commit to master too: git push --follow-tags).`);
+  run('git', ['push', 'origin', `refs/tags/${tag}`]);
+}
 if (existing) {
   run('gh', ['release', 'upload', tag, ...paths, '--repo', repo, '--clobber']);
 } else {
@@ -219,7 +226,7 @@ if (existing) {
   notes += '\n\n**Windows:** run `SynTeX-Setup-*.exe` (no admin rights needed). **Linux:** make the `.AppImage` executable and run it. '
     + '**macOS:** open the `.dmg` (`arm64` for Apple silicon, `x64` for Intel) and drag SynTeX to Applications; the first time, right-click it → Open.\n'
     + 'Installed Windows and Linux copies update themselves: Help → Check for Updates…';
-  run('gh', ['release', 'create', tag, ...paths, '--repo', repo, '--title', `SynTeX ${version}`, '--notes', notes, '--latest']);
+  run('gh', ['release', 'create', tag, ...paths, '--repo', repo, '--title', `SynTeX ${version}`, '--notes', notes, '--latest', '--verify-tag']);
 }
 const url = run('gh', ['release', 'view', tag, '--repo', repo, '--json', 'url', '--jq', '.url'], { capture: true }).out;
 console.log(`\nPublished: ${url}`);
