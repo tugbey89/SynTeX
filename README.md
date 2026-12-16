@@ -398,9 +398,10 @@ the notes (by default the commit subjects since the last `v*` tag). Push the com
 (`git push --follow-tags`). Google client settings are embedded only if the `SYNTEX_GOOGLE_*` variables are set when
 building (see above).
 
-*From CI, without a Windows computer or a Mac:* every CI run on `master` uploads, as artifacts, all a release needs from
-Windows (`SynTeX-Setup-<version>-x64.exe`, its `.blockmap`, `latest.yml`) and from macOS (`SynTeX-<version>-arm64.dmg`
-and `SynTeX-<version>-x64.dmg`, each with its `.blockmap`). To publish them:
+*From CI, without building anything here:* every CI run on `master` uploads, as artifacts, all a release needs from
+Linux (`SynTeX-<version>-x86_64.AppImage`, which carries its own blockmap, and `latest-linux.yml`), Windows
+(`SynTeX-Setup-<version>-x64.exe`, its `.blockmap`, `latest.yml`) and macOS (`SynTeX-<version>-arm64.dmg` and
+`SynTeX-<version>-x64.dmg`, each with its `.blockmap`). To publish them:
 
 ```bash
 npm run release -- 0.2.0 --prepare
@@ -423,12 +424,11 @@ npm run release -- --from-ci <run-id>
 artifacts with `gh run download`, checks that the run succeeded and built the commit tagged `v<version>` here, and that each
 `latest*.yml` names this version and only installers being published, then creates the `v<version>` release in
 SynTeX-releases, or adds the files to it (`gh release upload --clobber`) if it exists. `--dry-run` downloads and checks
-without publishing. CI builds no AppImage, so add the Linux one with `npm run release` on Linux, before or after. CI
-doesn't set the `SYNTEX_GOOGLE_*` variables, so these installers have no built-in Google client settings. Artifacts are
+without publishing. The AppImage is built from a clean checkout on GitHub's Ubuntu runner. CI doesn't set the `SYNTEX_GOOGLE_*` variables, so these installers have no built-in Google client settings. Artifacts are
 kept for 90 days.
 
 **CI:** `.github/workflows/ci.yml` runs type checks, tests and an end-to-end smoke test (`server/scripts/smoke.ts`:
-compile, SyncTeX, paths) on Linux, Windows and macOS for every push and pull request, and builds the Windows installer
+compile, SyncTeX, paths) on Linux, Windows and macOS for every push and pull request, and builds the Linux AppImage, the Windows installer
 and the macOS `.dmg`s (Apple silicon on `macos-latest`, Intel on `macos-15-intel`) as downloadable artifacts, with the
 blockmaps and update feed a release needs (see *From CI* above). It can also be started by hand (**Actions → CI → Run workflow**).
 

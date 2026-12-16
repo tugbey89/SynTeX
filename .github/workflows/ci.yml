@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every change is checked on all three platforms; Windows and macOS also build their installers.
+        # Every change is checked on all three platforms, and each builds its installers.
         # macOS runs twice: Apple silicon (macos-latest, arm64) and Intel (macos-15-intel, x64), each
         # building its own .dmg with its own Tectonic. Standard runners cost nothing for a public repository.
         os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
@@ -59,6 +59,28 @@ jobs:
       - name: End-to-end smoke test (compile, SyncTeX, paths)
         working-directory: server
         run: npx tsx scripts/smoke.ts
+
+      - name: Build the Linux AppImage
+        if: runner.os == 'Linux'
+        run: npm run dist:linux
+
+      # The AppImage carries its own blockmap (blockMapSize in latest-linux.yml).
+      - name: Check the Linux release files
+        if: runner.os == 'Linux'
+        run: |
+          cd desktop/release
+          v=$(node -p "require('../package.json').version")
+          ls -l "SynTeX-$v-x86_64.AppImage" latest-linux.yml
+          grep -q "^version: $v$" latest-linux.yml
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: SynTeX-Linux
+          path: |
+            desktop/release/*.AppImage
+            desktop/release/latest-linux.yml
+          if-no-files-found: error
 
       - name: Build the Windows installer
         if: runner.os == 'Windows'

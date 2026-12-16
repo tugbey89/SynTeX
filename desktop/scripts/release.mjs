@@ -11,9 +11,9 @@
 //   npm run release -- 0.2.0 --prepare
 //                                      only sets the version, commits and tags it; builds nothing
 //   npm run release -- --from-ci <run-id>
-//                                      publishes the installers a CI run built (Windows, macOS arm64
-//                                      and x64) for the version in desktop/package.json, instead of
-//                                      building here; --dry-run lists them
+//                                      publishes the installers a CI run built (Linux, Windows, macOS
+//                                      arm64 and x64) for the version in desktop/package.json, instead
+//                                      of building here; --dry-run lists them
 //
 // Builds for the platform it runs on: run it on Windows and on Linux for the same version and both
 // installers land in the same release (an existing release gets the new files added). Needs the
