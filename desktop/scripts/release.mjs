@@ -189,7 +189,8 @@ for (const feed of feeds) {
 // Windows and Linux installers update themselves from their feed; macOS links to the download.
 for (const [installer, feed] of [[/\.exe$/, 'latest.yml'], [/\.AppImage$/, 'latest-linux.yml']]) {
   if (installers.some((i) => installer.test(i)) && !feeds.includes(feed)) {
-    fail(`No ${feed} for ${installers.find((i) => installer.test(i))}: is \`publish\` set in electron-builder.yml?`);
+    const why = fromCi !== undefined ? 'the run didn\'t upload it (CI keeps it since commit 457287a)' : 'is `publish` set in electron-builder.yml?';
+    fail(`No ${feed} for ${installers.find((i) => installer.test(i))}: ${why}`);
   }
 }
 for (const i of installers) {
