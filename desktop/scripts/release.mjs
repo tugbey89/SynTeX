@@ -155,6 +155,9 @@ function downloadRun(id) {
     const sub = join(dir, artifact);
     if (!statSync(sub).isDirectory()) continue;
     for (const name of readdirSync(sub)) {
+      // macOS links to the download instead of updating itself, so its feed isn't published (older
+      // runs uploaded one per Mac artifact).
+      if (name === 'latest-mac.yml') continue;
       if (seen.has(name)) fail(`${name} is in both the ${seen.get(name)} and ${artifact} artifacts.`);
       seen.set(name, artifact);
     }
