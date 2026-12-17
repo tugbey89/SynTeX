@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const PROJECTS_DIR = process.env.SYNTEX_PROJECTS ?? resolve(ROOT, 'projects');
 export const WEB_DIST = process.env.SYNTEX_WEB_DIST ?? resolve(ROOT, 'web', 'dist');
+/** Folder-based project templates (server/templates; next to the app's resources when installed). */
+export const TEMPLATES_DIR = process.env.SYNTEX_TEMPLATES ?? resolve(ROOT, 'server', 'templates');
 
 const IS_WINDOWS = process.platform === 'win32';
 /** Windows and macOS (APFS, HFS+) file systems ignore case by default; Linux file systems don't. */

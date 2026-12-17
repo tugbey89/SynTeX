@@ -36,6 +36,14 @@ PDF.js and the Anthropic TypeScript SDK are licensed under the Apache License, V
 (<https://www.apache.org/licenses/LICENSE-2.0>). They are distributed unmodified, with their own `LICENSE` and `NOTICE`
 files where present.
 
+## Project templates
+
+The IUCr journals template (`server/templates/iucr`) is the International Union of Crystallography's own submission
+template. `iucrjournals.cls`, `main.tex` (the IUCr `template.tex`) and the sample files are dedicated to the public
+domain under CC0 1.0. `iucr.bst` is © International Union of Crystallography (generated with Patrick W. Daly's
+`custom-bib`), and `harvard.sty` is © Peter Williams; both are distributed unmodified, as IUCr provides them to
+authors.
+
 ## Trademarks
 
 LaTeX, TeX, Claude, Google Drive and Google Docs are trademarks of their respective owners. SynTeX is an independent

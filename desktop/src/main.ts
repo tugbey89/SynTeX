@@ -104,6 +104,7 @@ function configureEnvironment(): string {
 
   const resources = app.isPackaged ? process.resourcesPath : null;
   process.env.SYNTEX_WEB_DIST ??= resources ? join(resources, 'web') : join(REPO_ROOT, 'web', 'dist');
+  process.env.SYNTEX_TEMPLATES ??= resources ? join(resources, 'templates') : join(REPO_ROOT, 'server', 'templates');
 
   const exe = process.platform === 'win32' ? 'tectonic.exe' : 'tectonic';
   const bundled = resources ? join(resources, 'bin', exe) : join(REPO_ROOT, 'bin', exe);

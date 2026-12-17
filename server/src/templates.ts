@@ -1,5 +1,8 @@
-/** Starter files for new projects. */
-export const TEMPLATES: Record<string, { label: string; files: Record<string, string> }> = {
+/**
+ * Starter files for new projects: written out from `files`, or copied from a folder under
+ * server/templates (`dir`), for templates that ship class files, styles and figures.
+ */
+export const TEMPLATES: Record<string, { label: string; files?: Record<string, string>; dir?: string }> = {
   article: {
     label: 'Blank paper (convertible to journal formats)',
     files: {
@@ -66,5 +69,9 @@ The data that support the findings of this study are available from the correspo
       'refs.bib': '',
       'figures/.keep': '',
     },
+  },
+  iucr: {
+    label: 'IUCr journals (Acta Cryst., J. Appl. Cryst., IUCrJ…)',
+    dir: 'iucr',
   },
 };

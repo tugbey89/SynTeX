@@ -18,6 +18,7 @@ import {
   HttpError,
   buildOutput,
   PROJECTS_DIR,
+  TEMPLATES_DIR,
   WEB_DIST,
   checkNewPath,
   isPortableProjectName,
@@ -253,7 +254,8 @@ app.post<{ Body: { name?: string; template?: string } }>('/api/projects', async 
   if (existsSync(dir)) throw new HttpError(409, `A project named "${name}" already exists`);
   const tpl = TEMPLATES[req.body?.template ?? 'article'];
   if (!tpl) throw new HttpError(400, 'Unknown template');
-  for (const [path, content] of Object.entries(tpl.files)) {
+  if (tpl.dir) await cp(join(TEMPLATES_DIR, tpl.dir), dir, { recursive: true, errorOnExist: true, force: false });
+  for (const [path, content] of Object.entries(tpl.files ?? {})) {
     const full = safeJoin(dir, path);
     await mkdir(dirname(full), { recursive: true });
     await writeFile(full, content, 'utf8');

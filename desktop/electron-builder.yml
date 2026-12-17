@@ -9,6 +9,9 @@ files:
 extraResources:
   - from: ../web/dist
     to: web
+  # Project templates that ship files of their own (server/src/templates.ts)
+  - from: ../server/templates
+    to: templates
   # SynTeX's license and the third-party notices travel with the installed app.
   - from: ../LICENSE
     to: LICENSE
