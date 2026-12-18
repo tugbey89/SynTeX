@@ -11,9 +11,10 @@ import { HttpError } from './paths.ts';
  * The first save of a file also keeps what was on disk before ("original"). "manual" versions are
  * saved with the History dialog's button, and "restore" versions hold the text that was replaced
  * by a restore. "conflict" versions keep a text that Google Drive sync couldn't merge, and "convert"
- * versions the text that a journal conversion wrote over. Only auto versions are merged.
+ * versions the text that a journal conversion wrote over, "agent" versions the text that an agent
+ * working from the AI assistant changed. Only auto versions are merged.
  */
-export type VersionKind = 'auto' | 'manual' | 'original' | 'restore' | 'conflict' | 'convert';
+export type VersionKind = 'auto' | 'manual' | 'original' | 'restore' | 'conflict' | 'convert' | 'agent';
 
 export interface Version {
   id: string;
@@ -27,7 +28,7 @@ export interface Version {
 export const GAP_MS = 5 * 60 * 1000;
 const MAX_AUTO = 150;
 const MAX_SIZE = 2_000_000;
-const ID_RE = /^(\d{13})-(auto|manual|original|restore|conflict|convert)$/;
+const ID_RE = /^(\d{13})-(auto|manual|original|restore|conflict|convert|agent)$/;
 
 /** Text files with history. */
 export const HISTORY_EXT = /\.(tex|bib|cls|sty|bst|txt|md)$/i;

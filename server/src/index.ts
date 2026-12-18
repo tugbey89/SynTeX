@@ -1,4 +1,4 @@
-import Fastify from 'fastify';
+import Fastify, { type FastifyReply } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { copyFile, cp, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from 'node:fs/promises';
@@ -6,7 +6,8 @@ import { basename, dirname, extname, join, relative, resolve, sep } from 'node:p
 import { Readable } from 'node:stream';
 import { AI_SLOTS, DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, getRoutes, getTranslationEmail, normalizeApiKey, setApiKey, setModels, setRoute, setTranslationEmail, settingsFile, type Provider } from './ai/client.ts';
 import { checkApiKey } from './ai/llm.ts';
-import { explainPassage, explainWord, fixCompileError, reviewForJournal, rewrite, type FixInput, type RewriteEvent, type RewriteInput } from './ai/features.ts';
+import { ask, explainPassage, explainWord, fixCompileError, recentTurns, reviewForJournal, rewrite, type AskInput, type FixInput, type RewriteInput } from './ai/features.ts';
+import { agentChat, noteSave, stopChat, undoChat, type ChatInput, type Snapshot } from './ai/agentChat.ts';
 import { projectContext, type ProjectContext, type ProjectFile } from './ai/projectContext.ts';
 import { compile, findTectonic, stopCompiles, tectonicVersion, whenCompiled } from './compiler.ts';
 import { analyse, convertInPlace, convertProject, getJournal, previewConversion } from './convert/index.ts';
@@ -331,6 +332,7 @@ app.put<PF & { Body: { content: string; create?: boolean; ifMatch?: string } }>(
     if (now !== req.body.ifMatch) return reply.code(409).send({ error: 'The file changed on disk', changed: true });
   }
   writeFileSync(full, req.body.content, 'utf8');
+  noteSave(dir, rel);
   await history(() => recordVersion(dir, rel, req.body.content));
   return { ok: true };
 });
@@ -570,29 +572,21 @@ app.post<{ Body: { text?: string } }>('/api/ai/passage', async (req) => {
   }
 });
 
-/** Stream: each line is a JSON event (delta / done / error). */
-/** The project's text files for a writing-assistant instruction that may refer to them. */
-async function rewriteContext(project: string, file: string | undefined, instruction: string) {
+/** The project's text files, for a writing-assistant instruction that may refer to them or a question about them. */
+async function aiContext(project: string, file: string | undefined, instruction: string, question = false) {
   const dir = projectDir(project);
-  const text = (await listFiles(dir)).filter((f) => f.type === 'text' && f.size < 2_000_000);
+  const all = await listFiles(dir);
+  const text = all.filter((f) => f.type === 'text' && f.size < 2_000_000);
   const files = (
     await Promise.all(text.map(async (f) => ({ path: f.path, text: await readFile(join(dir, f.path), 'utf8').catch(() => null) })))
   ).filter((f): f is ProjectFile => f.text !== null);
-  return projectContext(files, { current: file, instruction });
+  const binaries = question ? all.filter((f) => f.type !== 'text').map((f) => f.path) : undefined;
+  return projectContext(files, { current: file, instruction, question, binaries });
 }
 
-app.post<{ Body: Omit<RewriteInput, 'context'> & { project?: string; file?: string } }>('/api/ai/rewrite', async (req, reply) => {
-  const { project, file, ...body } = req.body ?? ({} as RewriteInput);
-  let context: ProjectContext | undefined;
-  if (project && body.action === 'custom' && body.instruction?.trim()) {
-    try {
-      context = await rewriteContext(project, file, body.instruction);
-    } catch {
-      context = undefined; // the instruction still works on the selection alone
-    }
-  }
-  const gen = rewrite({ ...body, context });
-  let first: IteratorResult<RewriteEvent>;
+/** Sends events as they come, one JSON object per line (… delta / done / error). */
+async function sendEvents(reply: FastifyReply, gen: AsyncGenerator<{ t: string }>) {
+  let first: IteratorResult<{ t: string }>;
   try {
     first = await gen.next(); // validation and connection errors come back as HTTP errors
   } catch (e) {
@@ -608,7 +602,65 @@ app.post<{ Body: Omit<RewriteInput, 'context'> & { project?: string; file?: stri
   }
   reply.header('content-type', 'application/x-ndjson; charset=utf-8').header('cache-control', 'no-cache');
   return reply.send(Readable.from(lines()));
+}
+
+app.post<{ Body: Omit<RewriteInput, 'context'> & { project?: string; file?: string } }>('/api/ai/rewrite', async (req, reply) => {
+  const { project, file, ...body } = req.body ?? ({} as RewriteInput);
+  let context: ProjectContext | undefined;
+  if (project && body.action === 'custom' && body.instruction?.trim()) {
+    try {
+      context = await aiContext(project, file, body.instruction);
+    } catch {
+      context = undefined; // the instruction still works on the selection alone
+    }
+  }
+  return sendEvents(reply, rewrite({ ...body, context }));
 });
+
+/** A question about the project; the AI reads its files and changes nothing. */
+app.post<{ Body: Omit<AskInput, 'context'> & { project?: string; file?: string } }>('/api/ai/ask', async (req, reply) => {
+  const { project, file, question, history, selection } = req.body ?? {};
+  if (!project) throw new HttpError(400, 'Open a project first.');
+  // A file named in an earlier question is still the subject of a follow-up
+  const asked = [...recentTurns(history).map((h) => h.question), question].join('\n');
+  const context = await aiContext(project, file, asked, true);
+  return sendEvents(reply, ask({ question, history, selection, context }));
+});
+
+/** The project's files as they are now, to find what an agent changed. */
+async function projectSnapshot(dir: string): Promise<Snapshot> {
+  const snap: Snapshot = { text: new Map(), other: new Map() };
+  await Promise.all(
+    (await listFiles(dir)).map(async (f) => {
+      const text = f.type === 'text' && f.size < 2_000_000 ? await readFile(join(dir, f.path), 'utf8').catch(() => null) : null;
+      if (text !== null) snap.text.set(f.path, text);
+      else snap.other.set(f.path, `${f.size} ${f.mtime}`);
+    }),
+  );
+  return snap;
+}
+
+/**
+ * A message to a coding agent that works on the project's files. Like the terminal, only for
+ * SynTeX's own page.
+ */
+app.post<P & { Body: ChatInput }>('/api/projects/:project/ai/agent', async (req, reply) => {
+  if (!isSameOrigin(req.headers.origin, req.headers.host)) throw new HttpError(403, 'Agents can only be used from SynTeX itself');
+  const dir = projectDir(req.params.project);
+  const closed = new AbortController();
+  reply.raw.on('close', () => closed.abort());
+  return sendEvents(reply, agentChat(dir, req.body ?? {}, () => projectSnapshot(dir), closed.signal));
+});
+
+app.post<P>('/api/projects/:project/ai/agent/stop', async (req) => {
+  stopChat(projectDir(req.params.project));
+  return { ok: true };
+});
+
+/** Puts back the files an agent's run changed. */
+app.post<P & { Body: { run?: string } }>('/api/projects/:project/ai/agent/undo', async (req) =>
+  undoChat(projectDir(req.params.project), String(req.body?.run ?? '')),
+);
 
 app.post<P & { Body: { journal?: string; main?: string } }>('/api/projects/:project/ai/review', async (req) => {
   const dir = projectDir(req.params.project);

@@ -132,6 +132,17 @@ to different journal formats in one click.
 - **✨ Writing assistant** (<kbd>Ctrl+Shift+A</kbd>): improves the academic tone of the selected text (or the paragraph at
   the cursor), fixes grammar, shortens, translates into English, or follows your own instruction. The response streams in
   and the result is shown as a word-level diff. Lost or added `\cite`, `\ref`, `\label` and math are flagged.
+- **✨ Change the project** (the **AI assistant** button with nothing selected, or its third tab): say what to do, such as
+  "write Figure instead of Fig. in every section", and a coding agent (Claude Code or Antigravity, whichever is
+  installed; its own sign-in, no API key) edits the project's files, without its terminal screen. Follow-up messages
+  continue the conversation. Every changed file is listed with a line-by-line diff, **Undo changes** puts the files back,
+  and the earlier texts are kept in their History ("before AI change"). Unsaved edits are saved first. The window can be
+  closed while it works. It can't run commands here; for that, or for Gemini CLI and Codex, use the terminal (**▶**).
+- **✨ Ask about the project** (the assistant's second tab, or right-click → *Ask about the project…*): answers questions
+  such as "which references are never cited?" or "do the numbers in the abstract match the results?", with follow-ups. It
+  reads the project's `.tex` and `.bib` files, and other text files you name, up to a size limit; under each answer it
+  says which files it read. It doesn't see inside figures or PDFs and never changes a file. The conversation is kept
+  until SynTeX is reloaded.
 - **AI content review**: in the conversion dialog, reads the paper against the chosen journal's expectations (whether the
   abstract stands alone, emphasis on novelty and significance, unsupported claims, missing method details) and returns
   quoted findings ordered by importance. Counting and formatting rules are already checked automatically, so they aren't

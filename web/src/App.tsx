@@ -21,7 +21,10 @@ import {
 } from './api';
 import { ProjectMenu } from './components/ProjectMenu';
 import { GoogleDialog } from './components/GoogleDialog';
-import { AiSettingsDialog, AssistDialog, FixDialog } from './components/AiDialogs';
+import { AiSettingsDialog, AssistDialog, FixDialog, type AssistNav, type AssistTab } from './components/AiDialogs';
+import { AgentDialog } from './components/AgentDialog';
+import { onAgentFinished, useAgentChat } from './lib/agentChat';
+import { AskDialog } from './components/AskDialog';
 import { ConvertDialog } from './components/ConvertDialog';
 import { ConfirmDialog, PromptDialog } from './components/Dialog';
 import { ContextMenu, type MenuEntry } from './components/ContextMenu';
@@ -34,7 +37,7 @@ import { DoiDialog } from './components/DoiDialog';
 import { HistoryDialog } from './components/HistoryDialog';
 import { desktop } from './desktop';
 import { TerminalPanel, isTerminalShortcut, type AgentRequest } from './components/TerminalPanel';
-import { chosenEffort, currentAgent, loadAgentSettings, saveAgentSettings, type AgentSettings } from './components/AgentMenu';
+import { chatAgent, chosenEffort, currentAgent, loadAgentSettings, saveAgentSettings, type AgentSettings } from './components/AgentMenu';
 import { Editor, applyLineEditsToText, type EditorHandle, type TextSelection } from './components/Editor';
 import { FilePreview } from './components/FilePreview';
 import { FileTree } from './components/FileTree';
@@ -159,6 +162,8 @@ export function App() {
   const aiConnected =
     (!!aiSource && Object.values(aiSource).some(Boolean)) ||
     (!!aiRoutes && Object.values(aiRoutes).some((r) => r.via === 'agent' && !!agents?.some((a) => a.id === r.agent && a.installed)));
+  /** The AI assistant can do something: AI is connected, or an agent it can talk to is installed */
+  const assistReady = aiConnected || !!chatAgent(agents, agentSettings);
   /** Google Drive sync of the open project (null until known) */
   const [sync, setSync] = useState<SyncStatus | null>(null);
   const driveLinked = !!sync?.linked;
@@ -1342,11 +1347,55 @@ export function App() {
     return true;
   };
 
-  /** The writing assistant on the selection (or the paragraph at the cursor), optionally starting an action. */
+  const selectedFile = files.find((f) => f.path === selected);
+  const previewing = selectedFile?.type === 'binary';
+
+  /**
+   * The AI assistant. `tab` picks what it does: edit the selection (or the paragraph at the cursor),
+   * questions about the project, or an agent working on its files. Without one: the selection if
+   * there is one, else the files (or questions, without a usable agent).
+   */
   const openAssist = useCallback(
-    (opts?: { action?: RewriteAction; focusInstruction?: boolean }) => {
-      const sel = editor.current?.getSelection();
-      if (!sel || !sel.text.trim()) {
+    (opts?: { tab?: AssistTab; action?: RewriteAction; focusInstruction?: boolean }) => {
+      const found = previewing ? null : editor.current?.getSelection();
+      const sel = found?.text.trim() ? found : null;
+      const whole: AssistTab = chatAgent(agents, agentSettings) ? 'agent' : 'ask';
+      const tab = opts?.tab ?? (sel && !sel.paragraph ? 'edit' : whole);
+      const go = (t: AssistTab) => () => openAssistRef.current({ tab: t, focusInstruction: t === 'edit' });
+      const nav: AssistNav = { edit: sel ? go('edit') : undefined, ask: project ? go('ask') : undefined, agent: project ? go('agent') : undefined };
+      if (project && (tab === 'agent' || (!sel && tab === 'edit' && whole === 'agent'))) {
+        setDialog(
+          <AgentDialog
+            project={project}
+            file={editorPath ?? undefined}
+            main={main ?? undefined}
+            selection={sel}
+            agents={agents ?? []}
+            settings={agentSettings}
+            onSettings={changeAgentSettings}
+            beforeSend={saveAll}
+            onFilesChanged={() => void syncFromDisk()}
+            nav={nav}
+            onClose={closeDialog}
+          />,
+        );
+        return;
+      }
+      if (project && (tab === 'ask' || !sel)) {
+        setDialog(
+          <AskDialog
+            project={project}
+            file={editorPath ?? undefined}
+            selection={sel}
+            beforeAsk={saveAll}
+            nav={nav}
+            onOpenSettings={openAiSettings}
+            onClose={closeDialog}
+          />,
+        );
+        return;
+      }
+      if (!sel) {
         setMessage('Select some text in the editor (or put the cursor inside a paragraph) to use the writing assistant.');
         return;
       }
@@ -1357,15 +1406,38 @@ export function App() {
           file={project && sel.docId.startsWith(`${project}/`) ? sel.docId.slice(project.length + 1) : undefined}
           initialAction={opts?.action}
           focusInstruction={opts?.focusInstruction}
+          nav={nav}
           onOpenSettings={openAiSettings}
           onClose={closeDialog}
           onReplace={(s: TextSelection, text: string) => editor.current?.replaceRange(s.docId, s.from, s.to, s.text, text) ?? false}
         />,
       );
     },
-    [openAiSettings, closeDialog, project],
+    [openAiSettings, closeDialog, project, main, editorPath, previewing, saveAll, agents, agentSettings, changeAgentSettings, syncFromDisk],
   );
+  const openAssistRef = useRef(openAssist);
+  openAssistRef.current = openAssist;
   const assist = useCallback(() => openAssist(), [openAssist]);
+  /** Ctrl+Shift+A is for writing: the paragraph at the cursor counts as the selection */
+  const assistText = useCallback(() => openAssist({ tab: 'edit' }), [openAssist]);
+
+  const agentWorking = useAgentChat(project).running;
+  useEffect(
+    () =>
+      onAgentFinished((proj, turn) => {
+        if (proj !== currentProject.current) return;
+        void syncFromDisk();
+        if (document.querySelector('.agent-turns')) return; // shown in the window already
+        const n = turn.changes.length;
+        const changed = n ? `${n} ${n === 1 ? 'file' : 'files'} changed` : 'no files changed';
+        setMessage(
+          turn.status === 'error'
+            ? `${turn.agentName} stopped with an error (${changed}). Open the AI assistant for details.`
+            : `${turn.agentName} has finished: ${changed}. Open the AI assistant to read its answer${n ? ', see the changes or undo them' : ''}.`,
+        );
+      }),
+    [syncFromDisk],
+  );
 
   /**
    * The formula editor: the formula at the cursor to edit; else the selected text as a new formula
@@ -1447,13 +1519,16 @@ export function App() {
       const words = sel.text.split(/\s+/).filter(Boolean).length;
       items.push(
         { heading: explicit ? `AI · selected text (${words} ${words === 1 ? 'word' : 'words'})` : `AI · this paragraph (${words} words)` },
-        { label: 'Academic tone', run: () => openAssist({ action: 'polish' }) },
-        { label: 'Fix grammar', run: () => openAssist({ action: 'grammar' }) },
-        { label: 'Shorten', run: () => openAssist({ action: 'shorten' }) },
-        { label: 'Translate to English', run: () => openAssist({ action: 'translate' }) },
-        { label: 'Tell the AI what to do…', hint: keys('Ctrl+Shift+A'), run: () => openAssist({ focusInstruction: true }) },
+        { label: 'Academic tone', run: () => openAssist({ tab: 'edit', action: 'polish' }) },
+        { label: 'Fix grammar', run: () => openAssist({ tab: 'edit', action: 'grammar' }) },
+        { label: 'Shorten', run: () => openAssist({ tab: 'edit', action: 'shorten' }) },
+        { label: 'Translate to English', run: () => openAssist({ tab: 'edit', action: 'translate' }) },
+        { label: 'Tell the AI what to do…', hint: keys('Ctrl+Shift+A'), run: () => openAssist({ tab: 'edit', focusInstruction: true }) },
+        { label: explicit ? 'Ask a question about this…' : 'Ask about the project…', run: () => openAssist({ tab: 'ask' }) },
       );
-      if (agent?.installed) items.push({ label: `Ask ${agent.name} about this…`, run: () => askAgentAbout(sel) });
+      // Agents SynTeX can talk to work from the assistant; the others in the terminal
+      if (chatAgent(agents, agentSettings)) items.push({ label: 'Change the project…', run: () => openAssist({ tab: 'agent' }) });
+      else if (agent?.installed) items.push({ label: `Ask ${agent.name} about this…`, run: () => askAgentAbout(sel) });
       items.push('separator');
     }
     if (explicit) {
@@ -1554,8 +1629,6 @@ export function App() {
     window.addEventListener('mouseup', up);
   };
 
-  const selectedFile = files.find((f) => f.path === selected);
-  const previewing = selectedFile?.type === 'binary';
   const fileDiagnostics = result?.diagnostics.filter((d) => d.file === editorPath) ?? [];
   const pdfUrl = project && pdfFile && pdfVersion > 0 ? api.pdfUrl(project, pdfFile, pdfVersion) : null;
 
@@ -1611,15 +1684,15 @@ export function App() {
             </label>
           </div>
 
-          <div className={`ai-group${aiConnected ? '' : ' off'}`}>
+          <div className={`ai-group${assistReady ? '' : ' off'}`}>
             <button
               className="ai-btn"
-              onClick={aiConnected ? assist : openAiSettings}
-              disabled={aiConnected && (!editorDoc || previewing)}
-              title={aiConnected ? keys('AI writing assistant: edit the selected text (Ctrl+Shift+A), or right-click it') : 'Set up AI: connect an API key or choose an agent'}
+              onClick={assistReady ? assist : openAiSettings}
+              disabled={assistReady && !project}
+              title={assistReady ? keys('AI assistant: edit the selected text (Ctrl+Shift+A), ask about the project or have its files changed') : 'Set up AI: connect an API key or choose an agent'}
             >
               <Icon name="sparkles" size={16} />
-              <span className="label">{aiConnected ? 'AI assistant' : 'Set up AI'}</span>
+              <span className={`label${agentWorking ? ' ai-busy' : ''}`}>{assistReady ? (agentWorking ? 'AI working…' : 'AI assistant') : 'Set up AI'}</span>
             </button>
             <button className="ai-settings" onClick={openAiSettings} title={aiConnected ? 'AI settings: models and agents per option' : 'AI not connected: click to set up'}>
               <Icon name="sliders" size={15} />
@@ -1847,7 +1920,7 @@ export function App() {
                 reveal={reveal}
                 onChange={onChange}
                 getCompletionData={getCompletionData}
-                onAssist={assist}
+                onAssist={assistText}
                 onFormula={openFormula}
                 onSyncToPdf={syncToPdf}
                 hideComments={hideComments}

@@ -25,7 +25,7 @@ export function DiffView({ before, after }: { before: string; after: string }) {
 
 const NEEDS_SETTINGS = /API not connected|Invalid API key|doesn't know this model/;
 
-function AiError({ message, onOpenSettings }: { message: string; onOpenSettings: () => void }) {
+export function AiError({ message, onOpenSettings }: { message: string; onOpenSettings: () => void }) {
   return (
     <div className="form-error">
       {message}
@@ -210,6 +210,7 @@ const SLOTS: { id: AiSlot; label: string; group: string }[] = [
   { id: 'shorten', label: 'Shorten', group: 'Writing assistant (right-click or Ctrl+Shift+A)' },
   { id: 'translate', label: 'Translate to English', group: 'Writing assistant (right-click or Ctrl+Shift+A)' },
   { id: 'custom', label: 'Your own instruction', group: 'Writing assistant (right-click or Ctrl+Shift+A)' },
+  { id: 'ask', label: 'Questions about the project', group: 'Writing assistant (right-click or Ctrl+Shift+A)' },
   { id: 'fix', label: 'Fix compile errors and warnings', group: 'Other' },
   { id: 'review', label: 'Journal review (reads the whole paper)', group: 'Other' },
 ];
@@ -480,6 +481,36 @@ const ACTIONS: { id: RewriteAction; label: string; title: string }[] = [
   { id: 'translate', label: 'Translate to English', title: 'Translate text in another language into academic English' },
 ];
 
+export type AssistTab = 'edit' | 'ask' | 'agent';
+/** Opens another tab of the assistant; a missing one can't be opened now */
+export type AssistNav = Partial<Record<AssistTab, () => void>>;
+
+const ASSIST_TABS: { id: AssistTab; label: string; title: string }[] = [
+  { id: 'edit', label: 'Edit text', title: 'Rewrite the selected text; nothing else changes' },
+  { id: 'ask', label: 'Ask about the project', title: 'Questions about the files; nothing changes' },
+  { id: 'agent', label: 'Change the project', title: 'Have an agent work on the files: several places, several files, new files' },
+];
+
+/** The AI assistant's tabs: the selected text, questions about the project, and work on its files. */
+export function AssistTabs({ tab, nav }: { tab: AssistTab; nav: AssistNav }) {
+  return (
+    <div className="assist-tabs" role="tablist">
+      {ASSIST_TABS.map((t) => (
+        <button
+          key={t.id}
+          role="tab"
+          aria-selected={t.id === tab}
+          disabled={t.id !== tab && !nav[t.id]}
+          title={t.id === 'edit' && tab !== 'edit' && !nav.edit ? 'Select some text in the editor first (or put the cursor inside a paragraph)' : t.title}
+          onClick={t.id === tab ? undefined : nav[t.id]}
+        >
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 interface AssistProps {
   selection: TextSelection;
   /** The project and file of the selection: a custom instruction can then refer to other files */
@@ -490,11 +521,12 @@ interface AssistProps {
   /** Put the cursor in the "describe what you want" box */
   focusInstruction?: boolean;
   onReplace: (sel: TextSelection, text: string) => boolean;
+  nav: AssistNav;
   onOpenSettings: () => void;
   onClose: () => void;
 }
 
-export function AssistDialog({ selection, project, file, initialAction, focusInstruction, onReplace, onOpenSettings, onClose }: AssistProps) {
+export function AssistDialog({ selection, project, file, initialAction, focusInstruction, onReplace, nav, onOpenSettings, onClose }: AssistProps) {
   const [action, setAction] = useState<RewriteAction | null>(null);
   const [instruction, setInstruction] = useState('');
   const [streamed, setStreamed] = useState('');
@@ -572,7 +604,7 @@ export function AssistDialog({ selection, project, file, initialAction, focusIns
 
   return (
     <Dialog
-      title="Writing assistant"
+      title="AI assistant"
       onClose={onClose}
       wide
       footer={
@@ -588,6 +620,7 @@ export function AssistDialog({ selection, project, file, initialAction, focusIns
         </>
       }
     >
+      <AssistTabs tab="edit" nav={nav} />
       <div className="assist-actions">
         {ACTIONS.map((a) => (
           <button key={a.id} title={a.title} className={action === a.id ? 'active' : ''} disabled={busy} onClick={() => start(a.id)}>

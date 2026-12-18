@@ -137,11 +137,11 @@ export const AI_TASKS: AiTask[] = ['fix', 'rewrite', 'review'];
 export const DEFAULT_MODEL: ModelId = 'claude-opus-5-5';
 
 /**
- * Each AI option the user can route on its own: the writing assistant's actions, fixing compile
- * problems and the journal review.
+ * Each AI option the user can route on its own: the writing assistant's actions, questions
+ * about the project, fixing compile problems and the journal review.
  */
-export type AiSlot = 'polish' | 'grammar' | 'shorten' | 'translate' | 'custom' | 'fix' | 'review';
-export const AI_SLOTS: AiSlot[] = ['polish', 'grammar', 'shorten', 'translate', 'custom', 'fix', 'review'];
+export type AiSlot = 'polish' | 'grammar' | 'shorten' | 'translate' | 'custom' | 'ask' | 'fix' | 'review';
+export const AI_SLOTS: AiSlot[] = ['polish', 'grammar', 'shorten', 'translate', 'custom', 'ask', 'fix', 'review'];
 export const slotTask = (slot: AiSlot): AiTask => (slot === 'fix' || slot === 'review' ? slot : 'rewrite');
 
 /**
@@ -292,11 +292,14 @@ export async function setModels(models: Partial<Record<AiTask, string>>) {
   await writeSettings(s);
 }
 
-/** The route of each option: its saved choice, or the API with its task's model. */
+/**
+ * The route of each option: its saved choice, or the API with its task's model. Questions follow
+ * the choice for "your own instruction" until they get their own, so they work with it at once.
+ */
 export async function getRoutes(): Promise<Record<AiSlot, AiRoute>> {
   const [saved, models] = [(await readSettings()).routes ?? {}, await getModels()];
   return Object.fromEntries(
-    AI_SLOTS.map((slot) => [slot, validRoute(saved[slot]) ?? { via: 'api', model: models[slotTask(slot)] }]),
+    AI_SLOTS.map((slot) => [slot, validRoute(saved[slot]) ?? (slot === 'ask' ? validRoute(saved.custom) : null) ?? { via: 'api', model: models[slotTask(slot)] }]),
   ) as Record<AiSlot, AiRoute>;
 }
 

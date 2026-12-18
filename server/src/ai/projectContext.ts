@@ -1,6 +1,6 @@
 /**
- * The project's other files, for a writing-assistant instruction that refers to them ("add the
- * authors from CxNy.tex"). The AI only reads them: its answer still replaces just the selection.
+ * The project's files, for a writing-assistant instruction that refers to them ("add the authors
+ * from CxNy.tex") and for questions about the project. The AI only reads them.
  */
 
 /** Characters of file contents sent at most (about 35k tokens), so a request stays affordable. */
@@ -41,15 +41,20 @@ export function mentions(instruction: string, path: string): boolean {
  * Picks what fits in the budget, in this order: files the instruction names, the file being
  * edited, then the other .tex files. Other text files (.bib, .sty, .cls…) are sent only when
  * named, as they are long and rarely needed.
+ *
+ * For a question, the .bib files follow the .tex files ("which references aren't cited?"), and the
+ * names of the files that can't be read as text (figures, PDFs; `binaries`) are listed as well.
  */
 export function projectContext(
   files: ProjectFile[],
-  opts: { current?: string; instruction: string; budget?: number },
+  opts: { current?: string; instruction: string; budget?: number; question?: boolean; binaries?: string[] },
 ): ProjectContext {
   let left = opts.budget ?? PROJECT_CONTEXT_BUDGET;
   const named = files.filter((f) => mentions(opts.instruction, f.path));
   const current = files.filter((f) => f.path === opts.current && !named.includes(f));
   const tex = files.filter((f) => /\.tex$/i.test(f.path) && !named.includes(f) && !current.includes(f));
+
+  const bib = opts.question ? files.filter((f) => /\.bib$/i.test(f.path) && !named.includes(f) && !current.includes(f)) : [];
 
   const parts: string[] = [];
   const included: string[] = [];
@@ -66,13 +71,16 @@ export function projectContext(
   for (const f of named) add(f, true);
   for (const f of current) add(f, true);
   for (const f of tex) add(f, false);
+  for (const f of bib) add(f, false);
 
   const omitted = files.map((f) => f.path).filter((p) => !included.includes(p));
-  if (!included.length) return { block: '', included, omitted };
+  const binaries = opts.binaries ?? [];
+  if (!included.length && !(opts.question && (omitted.length || binaries.length))) return { block: '', included, omitted };
   const list = omitted.length ? `\nOther text files in the project (contents not included): ${omitted.join(', ')}` : '';
-  const editing = opts.current ? `\nThe passage is from ${opts.current}.` : '';
+  const others = binaries.length ? `\nFigures, PDFs and other files that can't be read here (names only): ${binaries.slice(0, 500).join(', ')}` : '';
+  const editing = opts.current ? `\n${opts.question ? 'The file open in the editor is' : 'The passage is from'} ${opts.current}.` : '';
   return {
-    block: `<project>${editing}${list}\n\n${parts.join('\n\n')}\n</project>`,
+    block: `<project>${editing}${list}${others}\n\n${parts.join('\n\n')}\n</project>`,
     included,
     omitted,
   };

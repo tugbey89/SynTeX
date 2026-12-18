@@ -28,6 +28,12 @@ export function currentAgent(agents: AgentInfo[] | null, s: AgentSettings): Agen
   return agents.find((a) => a.id === s.agent && a.installed) ?? agents.find((a) => a.installed) ?? agents.find((a) => a.id === s.agent) ?? null;
 }
 
+/** The agent the AI assistant uses: the chosen one if SynTeX can talk to it, else the first that it can; null: none installed. */
+export function chatAgent(agents: AgentInfo[] | null, s: AgentSettings): AgentInfo | null {
+  const usable = (agents ?? []).filter((a) => a.chat && a.installed);
+  return usable.find((a) => a.id === s.agent) ?? usable[0] ?? null;
+}
+
 /** A model name that already ends in an effort level (Antigravity: `claude-opus-5-5-high`). */
 const levelled = (agent: AgentInfo, model: string) => agent.levelInName && agent.efforts.some((l) => model.endsWith(`-${l}`));
 
@@ -156,8 +162,8 @@ export function AgentMenu({ agents, settings, onChange, onClose, anchor }: MenuP
           )
         ))}
       <p className="muted">
-        <code>{agent.name}</code> runs in the terminal in the project folder: with a request about selected text, or on its
-        own from the terminal's header. It uses your own subscription. Leave a field empty for
+        <code>{agent.name}</code> works in the project folder, from the AI assistant or in the terminal (started from its
+        header). It uses your own subscription. Leave a field empty for
         the agent's default.
       </p>
       {agents.some((a) => !a.installed) && (

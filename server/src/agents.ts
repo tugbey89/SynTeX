@@ -47,6 +47,14 @@ interface AgentDef {
   printCommand?: string[];
   /** … and arguments right before the prompt */
   printArgs: string[];
+  /**
+   * Arguments right before the message when the agent works on the project from the AI assistant
+   * (ai/agentChat.ts): JSON lines, file edits allowed, commands not. Only for agents whose output
+   * SynTeX reads; the others work in the terminal.
+   */
+  chatArgs?: string[];
+  /** … and before those, to continue a conversation, followed by its id */
+  resumeArg?: string;
 }
 
 export const AGENTS: AgentDef[] = [
@@ -67,6 +75,8 @@ export const AGENTS: AgentDef[] = [
     effortArgs: ['--effort', '{effort}'],
     promptArgs: [],
     printArgs: ['--output-format', 'text', '--no-session-persistence', '-p'],
+    chatArgs: ['--permission-mode', 'acceptEdits', '--disallowedTools', '"Bash,PowerShell"', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '-p'],
+    resumeArg: '--resume',
   },
   {
     id: 'agy',
@@ -82,6 +92,8 @@ export const AGENTS: AgentDef[] = [
     effortArgs: ['--effort', '{effort}'],
     promptArgs: ['-i'],
     printArgs: ['--output-format', 'text', '--disable-slash-commands', '-p'],
+    chatArgs: ['--mode', 'accept-edits', '--disable-slash-commands', '--output-format', 'stream-json', '-p'],
+    resumeArg: '--conversation',
   },
   {
     id: 'gemini',
@@ -207,16 +219,31 @@ export function agentShellArgs(choice: AgentChoice, shell: { file: string; args:
  * it answers on standard output and exits (the AI options' "via an agent").
  */
 export function agentPrintArgs(choice: AgentChoice, shell: { file: string; args: string[] }, os = platform()): string[] {
+  const { agent } = choice;
+  return runOnceArgs(choice, shell, os, agent.printCommand ?? [], agent.printArgs);
+}
+
+/** The same for a message from the AI assistant; `session`: the conversation to continue (letters, digits, - and _). */
+export function agentChatArgs(choice: AgentChoice, shell: { file: string; args: string[] }, session?: string, os = platform()): string[] {
+  const { agent } = choice;
+  if (session && !/^[\w-]+$/.test(session)) throw new Error('Invalid conversation id');
+  const args = runOnceArgs(choice, shell, os, [], [...(session ? [agent.resumeArg!, session] : []), ...agent.chatArgs!]);
+  // PowerShell reads a program's output in the console's code page: names with ş or é would break
+  if (os === 'win32') args[args.length - 1] = `try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}; ${args.at(-1)}`;
+  return args;
+}
+
+function runOnceArgs(choice: AgentChoice, shell: { file: string; args: string[] }, os: NodeJS.Platform, command: string[], last: string[]): string[] {
   const win = os === 'win32';
   const v = (name: string) => (win ? `$env:SYNTEX_AGENT_${name}` : `$SYNTEX_AGENT_${name}`);
   const arg = (a: string) => (a.includes('{') ? `"${a.replace('{model}', v('MODEL')).replace('{effort}', v('EFFORT'))}"` : a);
   const { agent } = choice;
   const parts = [
     agent.command,
-    ...(agent.printCommand ?? []),
+    ...command,
     ...(choice.model ? agent.modelArgs : []),
     ...(choice.effort ? agent.effortArgs : []),
-    ...agent.printArgs,
+    ...last,
   ].map(arg);
   if (win) return [...shell.args, '-NonInteractive', '-Command', psRunWithPrompt(agent.command, parts, true)];
   return ['-l', '-c', `${parts.join(' ')} "$SYNTEX_AGENT_PROMPT"`];
@@ -288,5 +315,7 @@ export const agentList = () => {
     models: a.models,
     listsModels: !!a.listModels,
     levelInName: !!a.levelInName,
+    /** Can work on the project from the AI assistant, without the terminal */
+    chat: !!a.chatArgs,
   }));
 };

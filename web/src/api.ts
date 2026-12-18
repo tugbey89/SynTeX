@@ -185,7 +185,7 @@ export interface Journal {
 
 export interface FileVersion {
   id: string;
-  kind: 'auto' | 'manual' | 'original' | 'restore' | 'conflict' | 'convert';
+  kind: 'auto' | 'manual' | 'original' | 'restore' | 'conflict' | 'convert' | 'agent';
   time: number;
   size: number;
   lines: number;
@@ -249,7 +249,7 @@ export interface AiModel {
 }
 
 /** Each AI option that can go to its own API model or agent */
-export type AiSlot = 'polish' | 'grammar' | 'shorten' | 'translate' | 'custom' | 'fix' | 'review';
+export type AiSlot = 'polish' | 'grammar' | 'shorten' | 'translate' | 'custom' | 'ask' | 'fix' | 'review';
 
 /** An API model (billed to the API key) or a coding agent on this computer (its own sign-in) */
 export type AiRoute = { via: 'api'; model: string } | { via: 'agent'; agent: string; model?: string; effort?: string };
@@ -280,6 +280,44 @@ export type RewriteEvent =
   | { t: 'done'; text: string; warnings: string[] }
   /** The AI says it can't do the task, and why */
   | { t: 'cannot'; message: string }
+  | { t: 'error'; message: string };
+
+export type AskEvent =
+  /** The project files the AI was given, and those it knows by name only */
+  | { t: 'context'; included: string[]; omitted: string[] }
+  | { t: 'delta'; text: string }
+  | { t: 'done' }
+  | { t: 'error'; message: string };
+
+/** A file an agent changed; without texts when it isn't a text file */
+export interface FileChange {
+  path: string;
+  kind: 'edited' | 'created' | 'deleted';
+  before?: string;
+  after?: string;
+}
+
+export interface AgentChatRequest {
+  agent: string;
+  model?: string;
+  effort?: string;
+  message: string;
+  /** The conversation to continue */
+  session?: string;
+  /** The changes of the previous message were undone */
+  undone?: boolean;
+  file?: string;
+  main?: string;
+  selection?: { text: string; fromLine: number; toLine: number };
+}
+
+export type AgentChatEvent =
+  | { t: 'run'; id: string }
+  | { t: 'session'; id: string }
+  | { t: 'delta'; text: string }
+  | { t: 'tool'; name: string; file?: string }
+  | { t: 'changes'; files: FileChange[] }
+  | { t: 'done'; stopped?: boolean }
   | { t: 'error'; message: string };
 
 export interface AiReview {
@@ -359,6 +397,8 @@ export interface AgentInfo {
   listsModels: boolean;
   /** Its model names can end in an effort level (`claude-opus-5-5-high`); such a name takes no effort */
   levelInName: boolean;
+  /** Can work on the project from the AI assistant, without the terminal */
+  chat: boolean;
 }
 
 export const api = {
@@ -441,6 +481,16 @@ export const api = {
     },
     signal?: AbortSignal,
   ) => ndjson<RewriteEvent>('/api/ai/rewrite', json('POST', body), signal),
+  /** A question about the project; the AI reads its files (as saved on disk) and changes nothing. */
+  aiAsk: (
+    body: { project: string; file?: string; question: string; history?: { question: string; answer: string }[]; selection?: string },
+    signal?: AbortSignal,
+  ) => ndjson<AskEvent>('/api/ai/ask', json('POST', body), signal),
+  /** A coding agent works on the project's files; leaving the page stops it. */
+  agentChat: (project: string, body: AgentChatRequest) => ndjson<AgentChatEvent>(`${p(project)}/ai/agent`, json('POST', body)),
+  agentStop: (project: string) => req<{ ok: true }>(`${p(project)}/ai/agent/stop`, json('POST', {})),
+  agentUndo: (project: string, run: string) =>
+    req<{ undone: string[]; skipped: string[] }>(`${p(project)}/ai/agent/undo`, json('POST', { run })),
   aiReview: (project: string, main: string, journal: string) =>
     req<AiReview>(`${p(project)}/ai/review`, json('POST', { main, journal })),
   convertPreview: (project: string, main: string, journal: string, options: ConvertOptions) =>

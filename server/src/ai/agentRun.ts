@@ -52,10 +52,32 @@ export async function* runAgent(route: AgentRoute, message: string): AsyncGenera
     await writeFile(join(cwd, 'request.md'), message);
     prompt = 'Read the file request.md in the current folder and do exactly what it asks. Reply with what it asks for only.';
   }
+  try {
+    yield* agentProcess({ name, args: agentPrintArgs(choice, defaultShell()), env: agentEnv(choice, prompt), cwd, timeoutMs: TIMEOUT_MS });
+  } finally {
+    await rm(cwd, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+interface ProcessOptions {
+  /** The agent's name, for messages */
+  name: string;
+  /** Arguments for the user's shell, which runs the agent */
+  args: string[];
+  env: Record<string, string>;
+  cwd: string;
+  timeoutMs: number;
+  /** Stops the agent at once */
+  signal?: AbortSignal;
+}
+
+/** Runs the agent and gives its output as it comes; a failure ends with an error that says why. */
+export async function* agentProcess({ name, args, env, cwd, timeoutMs, signal }: ProcessOptions): AsyncGenerator<string> {
+  if (signal?.aborted) return;
   const win = platform() === 'win32';
-  const child = spawn(defaultShell().file, agentPrintArgs(choice, defaultShell()), {
+  const child = spawn(defaultShell().file, args, {
     cwd,
-    env: { ...process.env, ...agentEnv(choice, prompt), NO_COLOR: '1' },
+    env: { ...process.env, ...env, NO_COLOR: '1' },
     // Its own process group, so stopping it also stops what it started
     detached: !win,
     windowsHide: true,
@@ -65,10 +87,12 @@ export async function* runAgent(route: AgentRoute, message: string): AsyncGenera
     child.on('error', reject);
     child.on('close', (code) => resolve(code));
   });
+  exited.catch(() => {}); // reported where it's awaited
   const stop = () => {
-    if (child.exitCode !== null || child.pid === undefined) return;
+    if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
     try {
-      if (win) child.kill();
+      // Windows has no process groups: end PowerShell and the agent it started
+      if (win) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill());
       else process.kill(-child.pid, 'SIGTERM');
     } catch {
       /* already gone */
@@ -78,7 +102,8 @@ export async function* runAgent(route: AgentRoute, message: string): AsyncGenera
   const timer = setTimeout(() => {
     timedOut = true;
     stop();
-  }, TIMEOUT_MS);
+  }, timeoutMs);
+  signal?.addEventListener('abort', stop);
   let errors = '';
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (d: string) => {
@@ -95,7 +120,8 @@ export async function* runAgent(route: AgentRoute, message: string): AsyncGenera
       yield text;
     }
     const code = await exited;
-    if (timedOut) throw new HttpError(504, `${name} didn't answer within ${TIMEOUT_MS / 60_000} minutes.`);
+    if (signal?.aborted) return;
+    if (timedOut) throw new HttpError(504, `${name} didn't answer within ${timeoutMs / 60_000} minutes.`);
     if (code !== 0 || !any) {
       const detail = errors.replace(ANSI, '').trim().split('\n').slice(-6).join('\n');
       throw new HttpError(
@@ -106,8 +132,8 @@ export async function* runAgent(route: AgentRoute, message: string): AsyncGenera
     }
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
     stop(); // the request was cancelled (dialog closed) while it was still running
-    await rm(cwd, { recursive: true, force: true }).catch(() => {});
   }
 }
 

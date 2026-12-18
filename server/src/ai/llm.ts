@@ -102,11 +102,14 @@ export async function generateJson<S extends z.ZodType>(task: AiTask, prompt: Pr
   return parsed.data;
 }
 
-/** Streams the option's model's (or agent's) plain-text answer as deltas. */
-export async function* streamText(task: AiTask, prompt: Prompt, slot?: AiSlot): AsyncGenerator<string> {
+/**
+ * Streams the option's model's (or agent's) plain-text answer as deltas.
+ * `answer`: what an agent is told to reply with.
+ */
+export async function* streamText(task: AiTask, prompt: Prompt, slot?: AiSlot, answer = 'the revised passage'): AsyncGenerator<string> {
   const route = await routeFor(task, slot);
   if (route.via === 'agent') {
-    yield* runAgent(route, agentMessage(prompt, 'the revised passage'));
+    yield* runAgent(route, agentMessage(prompt, answer));
     return;
   }
   const params = await requestParams(task, route.model);

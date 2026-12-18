@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { diffLines, type LineOp } from '../../../shared/diff.ts';
+import { diffLines } from '../../../shared/diff.ts';
 import { api, type FileVersion } from '../api';
 import { Dialog, useAsyncAction } from './Dialog';
+import { LineDiff } from './LineDiff';
 import { keys } from '../lib/platform';
 
 interface Props {
@@ -21,6 +22,7 @@ const KIND: Record<FileVersion['kind'], string> = {
   restore: 'before restore',
   conflict: 'sync conflict',
   convert: 'before conversion',
+  agent: 'before AI change',
 };
 
 const KIND_TITLE: Record<FileVersion['kind'], string> = {
@@ -30,6 +32,7 @@ const KIND_TITLE: Record<FileVersion['kind'], string> = {
   restore: 'The text that a restore replaced',
   conflict: 'A version Google Drive sync couldn\'t merge with yours: compare and restore what you need',
   convert: 'The text that a journal conversion wrote over',
+  agent: 'The text before an agent changed it from the AI assistant',
 };
 
 function when(t: number): string {
@@ -38,34 +41,6 @@ function when(t: number): string {
   const rel = mins < 1 ? 'just now' : mins < 60 ? `${mins} min ago` : mins < 48 * 60 ? `${Math.round(mins / 60)} h ago` : '';
   const date = d.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   return rel ? `${date} · ${rel}` : date;
-}
-
-type Hunk = { ops: LineOp[]; skipped: number };
-
-/** Changed lines with two lines of context; long unchanged stretches are folded. */
-function hunks(ops: LineOp[], context = 2): Hunk[] {
-  const keep = ops.map(() => false);
-  ops.forEach((o, i) => {
-    if (o.op === 'eq') return;
-    for (let k = Math.max(0, i - context); k <= Math.min(ops.length - 1, i + context); k++) keep[k] = true;
-  });
-  const out: Hunk[] = [];
-  let skipped = 0;
-  let cur: LineOp[] | null = null;
-  ops.forEach((o, i) => {
-    if (!keep[i]) {
-      if (cur) {
-        out.push({ ops: cur, skipped });
-        cur = null;
-        skipped = 0;
-      }
-      skipped++;
-      return;
-    }
-    (cur ??= []).push(o);
-  });
-  if (cur) out.push({ ops: cur, skipped });
-  return out;
 }
 
 export function HistoryDialog({ project, path, current, onRestore, onClose }: Props) {
@@ -170,20 +145,7 @@ export function HistoryDialog({ project, path, current, onRestore, onClose }: Pr
                   <span className="ins-count">+{added}</span> lines come back. You can undo it with {keys('Ctrl+Z')}, and the current text
                   is kept as a "before restore" version.
                 </p>
-                {hunks(diff).map((h, i) => (
-                  <div key={i}>
-                    {h.skipped > 0 && <div className="hunk-gap">⋯ {h.skipped} unchanged lines</div>}
-                    <pre className="line-diff">
-                      {h.ops.map((o, k) => (
-                        <div key={k} className={o.op}>
-                          <span className="ln">{o.op === 'ins' ? '' : o.a}</span>
-                          <span className="mark">{o.op === 'del' ? '−' : o.op === 'ins' ? '+' : ' '}</span>
-                          {o.line || ' '}
-                        </div>
-                      ))}
-                    </pre>
-                  </div>
-                ))}
+                <LineDiff ops={diff} />
               </>
             )}
           </div>
