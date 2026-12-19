@@ -1,10 +1,11 @@
 /**
- * The AI assistant's "Change the project" tab: a coding agent (Claude Code or Antigravity) works on
- * the project's files without its terminal screen. Each message runs the program once in print mode
+ * The AI assistant's conversation with a coding agent (Claude Code or Antigravity), which answers
+ * questions and works on the project's files without its terminal screen. Each message runs the program once in print mode
  * in the project folder, with JSON-lines output; the next message continues the same conversation
  * (Claude `--resume`, Antigravity `--conversation`).
  *
- * The agent may edit files but not run commands: nobody could answer its permission questions here.
+ * The agent may edit files (unless the message is only to be answered) but not run commands: nobody
+ * could answer its permission questions here.
  * The project's text files are read before and after, so the interface can show what changed and
  * undo it, and the earlier texts also go to the files' History.
  */
@@ -46,6 +47,13 @@ export interface ChatInput {
   session?: string;
   /** The author undid the changes of the previous message */
   undone?: boolean;
+  /** Answer without changing any file */
+  answerOnly?: boolean;
+  /**
+   * What the assistant's window shows but this conversation hasn't seen: quick edits of a passage,
+   * and messages answered by another agent or an API model. Oldest first.
+   */
+  earlier?: { question: string; answer: string }[];
   /** The file open in the editor, and the project's main file */
   file?: string;
   main?: string;
@@ -61,11 +69,29 @@ export interface Snapshot {
 const TIMEOUT_MS = 60 * 60_000;
 const MAX_MESSAGE = 8_000;
 const MAX_SELECTION = 8_000;
+/** Earlier messages: each text, and all together (Windows takes 32,000 characters as a command line) */
+const MAX_EARLIER_TEXT = 1_500;
+const MAX_EARLIER = 6_000;
 const SESSION_RE = /^[A-Za-z0-9][\w-]{0,99}$/;
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 /** A path or name put on a line of its own in the message */
 const oneLine = (v: unknown) => str(v).replace(/[\r\n]+/g, ' ').slice(0, 500);
+
+/** The latest of the earlier messages that fit, oldest first */
+function earlierText(earlier: unknown): string {
+  const cut = (s: string) => (s.length > MAX_EARLIER_TEXT ? `${s.slice(0, MAX_EARLIER_TEXT)} [… cut]` : s);
+  const out: string[] = [];
+  let size = 0;
+  for (const e of (Array.isArray(earlier) ? earlier : []).toReversed()) {
+    if (typeof e?.question !== 'string' || typeof e?.answer !== 'string') continue;
+    const text = `Author: ${cut(e.question)}\nAssistant: ${cut(e.answer)}`;
+    size += text.length;
+    if (size > MAX_EARLIER) break;
+    out.unshift(text);
+  }
+  return out.join('\n\n');
+}
 
 /** What the agent is sent: where it is (first message only), what the user has open, and the request. */
 export function chatMessage(input: ChatInput): string {
@@ -85,11 +111,16 @@ Guidelines:
 - Reply in the language of the request, briefly: what you changed and in which files. Light Markdown, no tables.`);
   }
   if (input.session && input.undone) parts.push('The author undid the file changes you made for the previous request, so the files are as they were before it.');
+  const earlier = earlierText(input.earlier);
+  if (earlier) parts.push(`Earlier in the same chat box, answered by another assistant (for context; the files may already include it):\n<<<\n${earlier}\n>>>`);
   if (input.file) parts.push(`File open in the editor: ${oneLine(input.file)}`);
   const sel = str(input.selection?.text);
   if (sel.trim()) {
     const text = sel.length > MAX_SELECTION ? `${sel.slice(0, MAX_SELECTION)}\n[… cut: the selection is longer]` : sel;
     parts.push(`Text selected in it (lines ${Number(input.selection!.fromLine) || 1}–${Number(input.selection!.toLine) || 1}):\n<<<\n${text}\n>>>`);
+  }
+  if (input.answerOnly) {
+    parts.push("The author wants only an answer to this message: you can read the files but not change them this time. If a change is needed, say what you would change and where; don't ask for permission.");
   }
   parts.push(`Request: ${request}`);
   return parts.join('\n\n');
@@ -277,6 +308,8 @@ export async function* agentChat(dir: string, input: ChatInput, snapshot: () => 
     const was = before;
     before = null;
     run.changes = compareSnapshots(was, await snapshot());
+    // The author goes on writing while waiting for an answer: that isn't the agent's work
+    if (input.answerOnly) run.changes = run.changes.filter((c) => !run.saved.has(c.path));
     for (const c of run.changes) {
       await (async () => {
         if (c.before !== undefined) await recordVersion(dir, c.path, c.before, 'agent');
@@ -298,7 +331,7 @@ export async function* agentChat(dir: string, input: ChatInput, snapshot: () => 
     try {
       const out = agentProcess({
         name,
-        args: agentChatArgs(choice, defaultShell(), input.session),
+        args: agentChatArgs(choice, defaultShell(), input.session, undefined, !!input.answerOnly),
         env: agentEnv(choice, message),
         cwd: dir,
         timeoutMs: TIMEOUT_MS,
@@ -328,7 +361,7 @@ export async function* agentChat(dir: string, input: ChatInput, snapshot: () => 
       yield {
         t: 'error',
         message: result?.denied
-          ? `${name} tried something that isn't allowed here (running a command) and stopped. Ask for a change to the files, or use it in the terminal.`
+          ? `${name} tried something that isn't allowed here (${input.answerOnly ? 'changing a file with "Only answer" on, or ' : ''}running a command) and stopped. Ask for a change to the files, or use it in the terminal.`
           : `${name} gave no answer. Try again.`,
       };
     } else yield { t: 'done' };

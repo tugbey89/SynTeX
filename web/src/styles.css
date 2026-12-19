@@ -387,10 +387,7 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .ai-busy::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%;
   border: 2px solid var(--accent); border-right-color: transparent; animation: spin 0.8s linear infinite; vertical-align: -1px; }
 @keyframes spin { to { transform: rotate(360deg); } }
-/* The assistant's tabs, questions and answers */
-.assist-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
-.assist-tabs button { border: none; background: none; border-radius: 0; padding: 6px 10px; margin-bottom: -1px; color: var(--muted); border-bottom: 2px solid transparent; }
-.assist-tabs button[aria-selected='true'] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+/* The assistant's conversation */
 .dialog.wide:has(.ask-turns) { width: min(760px, 96vw); max-height: 86vh; }
 .ask-turns { flex: 1 1 auto; min-height: 120px; max-height: 52vh; overflow: auto; display: flex; flex-direction: column; gap: 16px; }
 .ask-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: 13.5px; }
@@ -423,10 +420,10 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .md-code button.link { position: absolute; top: 8px; right: 10px; font-size: 12px; }
 .md .katex-display { margin: 8px 0; overflow: auto hidden; }
 .assist-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.assist-actions button.active { border-color: var(--accent); background: var(--accent-soft); }
-.assist-custom { display: flex; gap: 6px; margin-top: 8px; }
-.assist-custom input { flex: 1; min-width: 0; font: inherit; font-size: 14px; color: var(--text); background: var(--bg); padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; }
-.assist-custom input:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+.assist-actions button { font-size: 13px; }
+.assist-selection { display: flex; flex-direction: column; gap: 6px; }
+.assist-only { font-size: 13px; }
+.rewrite-actions { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-size: 13px; }
 .assist-warnings { list-style: none; padding: 0; margin: 4px 0; font-size: 13px; color: var(--warn); }
 .dialog-footer .spacer { flex: 1; }
 .danger-text { color: var(--fail); }
@@ -471,7 +468,6 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .route-controls > select:first-child { flex: 1 1 100%; }
 .route-model { flex: 1 1 140px; }
 .route-effort { flex: 0 0 auto; }
-.assist-via { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
 .assist-context { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
 .assist-cannot { margin: 8px 0; padding: 8px 10px; font-size: 13px; border: 1px solid var(--warn); border-radius: 6px; background: color-mix(in srgb, var(--warn) 8%, transparent); }
 .provider-key .hint { margin: 2px 0 6px; }

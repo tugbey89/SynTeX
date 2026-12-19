@@ -306,6 +306,10 @@ export interface AgentChatRequest {
   session?: string;
   /** The changes of the previous message were undone */
   undone?: boolean;
+  /** The agent can read the files but not change them */
+  answerOnly?: boolean;
+  /** What the window shows but the agent's conversation hasn't seen, oldest first */
+  earlier?: { question: string; answer: string }[];
   file?: string;
   main?: string;
   selection?: { text: string; fromLine: number; toLine: number };

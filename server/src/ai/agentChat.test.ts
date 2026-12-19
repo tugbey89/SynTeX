@@ -77,6 +77,15 @@ test('agent command: edits allowed, commands not, the conversation continued', (
     agentChatArgs(agentChoice('agy', undefined, undefined)!, bash, undefined, 'linux')[2],
     'agy --mode accept-edits --disable-slash-commands --output-format stream-json -p "$SYNTEX_AGENT_PROMPT"',
   );
+  // Only an answer: no tool that could change a file
+  assert.equal(
+    agentChatArgs(agentChoice('claude', undefined, undefined)!, bash, 's-1', 'linux', true)[2],
+    'claude --resume s-1 --tools "Read,Grep,Glob" --strict-mcp-config --output-format stream-json --verbose --include-partial-messages -p "$SYNTEX_AGENT_PROMPT"',
+  );
+  assert.equal(
+    agentChatArgs(agentChoice('agy', undefined, undefined)!, bash, undefined, 'linux', true)[2],
+    'agy --disable-slash-commands --output-format stream-json -p "$SYNTEX_AGENT_PROMPT"',
+  );
   assert.throws(() => agentChatArgs(agentChoice('claude', undefined, undefined)!, bash, 'x; rm -rf ~', 'linux'), /Invalid conversation/);
   const pw = agentChatArgs(agentChoice('claude', undefined, undefined)!, { file: 'powershell.exe', args: ['-NoLogo'] }, undefined, 'win32');
   assert.match(pw[3], /^try \{ \[Console\]::OutputEncoding = .* -p \$p \}; exit \$LASTEXITCODE$/);
@@ -90,6 +99,13 @@ test('agent message: guidelines once, then the open file, the selection and the 
   assert.equal(chatMessage({ message: 'more', session: 's' }), 'Request: more');
   assert.match(chatMessage({ message: 'more', session: 's', undone: true }), /^The author undid .*\n\nRequest: more$/);
   assert.throws(() => chatMessage({ message: ' ' }), /Write what/);
+  assert.match(chatMessage({ message: 'why?', session: 's', answerOnly: true }), /^The author wants only an answer .*\n\nRequest: why\?$/);
+  // What the conversation hasn't seen: the latest that fit, oldest first
+  const turn = (n: number) => ({ question: `q${n}`, answer: 'x'.repeat(5000) });
+  const later = chatMessage({ message: 'more', session: 's', earlier: [1, 2, 3, 4, 5, 6].map(turn) });
+  assert.match(later, /^Earlier in the same chat box/);
+  assert.deepEqual(later.match(/q\d/g), ['q4', 'q5', 'q6']);
+  assert.ok(later.length < 7000);
 });
 
 test('snapshots: edited, created and deleted files', () => {
@@ -177,6 +193,16 @@ test('an agent works on the project: changes listed, kept in History and undone;
   assert.ok(!existsSync(join(dir, 'new.tex')));
   assert.equal(readFileSync(join(dir, 'notes.md'), 'utf8'), 'agent', 'left alone');
   await assert.rejects(undoChat(dir, id), /can't be undone/, 'only once');
+
+  // Only an answer: a file the author saves meanwhile isn't listed as the agent's
+  const answered: ChatEvent[] = [];
+  for await (const e of agentChat(dir, { agent: 'claude', message: 'why?', answerOnly: true }, async () => read(dir))) {
+    answered.push(e);
+    if (e.t === 'session') for (const f of ['main.tex', 'new.tex', 'old.tex']) noteSave(dir, f);
+  }
+  assert.deepEqual(answered.map((e) => e.t), ['run', 'session', 'delta', 'done']);
+  assert.match(readFileSync(join(bin, 'args.txt'), 'utf8').trim().split('\n').at(-1)!, /"--tools","Read,Grep,Glob"/);
+  for (const [f, s] of Object.entries(files)) writeFileSync(join(dir, f), s);
 
   // Stopped while it's silent; what it changed so far is still listed
   const t0 = Date.now();

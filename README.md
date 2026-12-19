@@ -129,20 +129,22 @@ to different journal formats in one click.
   has its own **✨ Fix** button (e.g. for overfull boxes or undefined references). Claude reads the file and the compiler
   output and proposes the smallest fix, shown as a line-by-line diff; if you accept, it's applied in the editor (undo with
   Ctrl+Z). For harmless warnings it says so instead of changing anything.
-- **✨ Writing assistant** (<kbd>Ctrl+Shift+A</kbd>): improves the academic tone of the selected text (or the paragraph at
-  the cursor), fixes grammar, shortens, translates into English, or follows your own instruction. The response streams in
-  and the result is shown as a word-level diff. Lost or added `\cite`, `\ref`, `\label` and math are flagged.
-- **✨ Change the project** (the **AI assistant** button with nothing selected, or its third tab): say what to do, such as
-  "write Figure instead of Fig. in every section", and a coding agent (Claude Code or Antigravity, whichever is
-  installed; its own sign-in, no API key) edits the project's files, without its terminal screen. Follow-up messages
-  continue the conversation. Every changed file is listed with a line-by-line diff, **Undo changes** puts the files back,
-  and the earlier texts are kept in their History ("before AI change"). Unsaved edits are saved first. The window can be
-  closed while it works. It can't run commands here; for that, or for Gemini CLI and Codex, use the terminal (**▶**).
-- **✨ Ask about the project** (the assistant's second tab, or right-click → *Ask about the project…*): answers questions
-  such as "which references are never cited?" or "do the numbers in the abstract match the results?", with follow-ups. It
-  reads the project's `.tex` and `.bib` files, and other text files you name, up to a size limit; under each answer it
-  says which files it read. It doesn't see inside figures or PDFs and never changes a file. The conversation is kept
-  until SynTeX is reloaded.
+- **✨ AI assistant** (the button in the top bar, or <kbd>Ctrl+Shift+A</kbd> for the selected text or the paragraph at the
+  cursor): one window and one conversation for questions, changes to the project and rewriting a passage. The
+  conversation is kept until SynTeX is reloaded.
+  - **Ask or say what to change**: "which references are never cited?", then "remove them from the .bib file". A coding
+    agent (Claude Code or Antigravity, whichever is installed; its own sign-in, no API key) answers, or edits the
+    project's files, without its terminal screen. Every changed file is listed with a line-by-line diff, **Undo changes**
+    puts the files back, and the earlier texts are kept in their History ("before AI change"). Unsaved edits are saved
+    first. The window can be closed while it works. With **Only answer, don't change files** ticked it isn't given
+    permission to edit. It can't run commands here; for that, or for Gemini CLI and Codex, use the terminal (**▶**).
+  - **Rewrite the selected text**: the buttons above the box improve its academic tone, fix grammar, shorten it, translate
+    it into English, or follow the instruction you wrote (<kbd>Ctrl+Enter</kbd>). The result is shown as a word-level diff
+    and goes in the file only when you press **Replace text**. Lost or added `\cite`, `\ref`, `\label` and math are
+    flagged. Also on the editor's right-click menu.
+  - **Without an agent**, the AI chosen in the settings answers from the project's `.tex` and `.bib` files, and other text
+    files you name, up to a size limit; under each answer it says which files it read. It doesn't see inside figures or
+    PDFs and never changes a file. Rewriting the selected text works as above.
 - **AI content review**: in the conversion dialog, reads the paper against the chosen journal's expectations (whether the
   abstract stands alone, emphasis on novelty and significance, unsupported claims, missing method details) and returns
   quoted findings ordered by importance. Counting and formatting rules are already checked automatically, so they aren't

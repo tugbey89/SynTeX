@@ -53,6 +53,8 @@ interface AgentDef {
    * SynTeX reads; the others work in the terminal.
    */
   chatArgs?: string[];
+  /** The same for a message that is only to be answered: the agent can read the files, not change them */
+  answerArgs?: string[];
   /** … and before those, to continue a conversation, followed by its id */
   resumeArg?: string;
 }
@@ -76,6 +78,8 @@ export const AGENTS: AgentDef[] = [
     promptArgs: [],
     printArgs: ['--output-format', 'text', '--no-session-persistence', '-p'],
     chatArgs: ['--permission-mode', 'acceptEdits', '--disallowedTools', '"Bash,PowerShell"', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '-p'],
+    // Only the tools that read exist then, so nothing in the user's own settings can allow an edit
+    answerArgs: ['--tools', '"Read,Grep,Glob"', '--strict-mcp-config', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '-p'],
     resumeArg: '--resume',
   },
   {
@@ -93,6 +97,9 @@ export const AGENTS: AgentDef[] = [
     promptArgs: ['-i'],
     printArgs: ['--output-format', 'text', '--disable-slash-commands', '-p'],
     chatArgs: ['--mode', 'accept-edits', '--disable-slash-commands', '--output-format', 'stream-json', '-p'],
+    // Its usual mode asks before every edit, and in print mode there is nobody to allow one
+    // (--mode plan has no effect with slash commands off)
+    answerArgs: ['--disable-slash-commands', '--output-format', 'stream-json', '-p'],
     resumeArg: '--conversation',
   },
   {
@@ -223,11 +230,11 @@ export function agentPrintArgs(choice: AgentChoice, shell: { file: string; args:
   return runOnceArgs(choice, shell, os, agent.printCommand ?? [], agent.printArgs);
 }
 
-/** The same for a message from the AI assistant; `session`: the conversation to continue (letters, digits, - and _). */
-export function agentChatArgs(choice: AgentChoice, shell: { file: string; args: string[] }, session?: string, os = platform()): string[] {
+/** The same for a message from the AI assistant; `session`: the conversation to continue (letters, digits, - and _); `answerOnly`: without changing files. */
+export function agentChatArgs(choice: AgentChoice, shell: { file: string; args: string[] }, session?: string, os = platform(), answerOnly = false): string[] {
   const { agent } = choice;
   if (session && !/^[\w-]+$/.test(session)) throw new Error('Invalid conversation id');
-  const args = runOnceArgs(choice, shell, os, [], [...(session ? [agent.resumeArg!, session] : []), ...agent.chatArgs!]);
+  const args = runOnceArgs(choice, shell, os, [], [...(session ? [agent.resumeArg!, session] : []), ...(answerOnly ? agent.answerArgs! : agent.chatArgs!)]);
   // PowerShell reads a program's output in the console's code page: names with ş or é would break
   if (os === 'win32') args[args.length - 1] = `try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}; ${args.at(-1)}`;
   return args;
