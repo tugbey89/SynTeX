@@ -5,6 +5,7 @@ import type { CiteEntry } from '../lib/bibDisplay';
 import { WORD_RE, glyphNear, selectRange, sentenceAround, wordAt, type Box, type Glyph, type TextSelection, type WordHit } from '../../../shared/pdfWords.ts';
 import { addLinkLayer, bibliographyOrder, resolveDest } from '../lib/pdfLinks';
 import { pageGlyphs } from '../lib/pdfText';
+import { usePdfTranslate } from '../lib/pdfTranslate';
 import { keys } from '../lib/platform';
 import { CitePopup, type CiteLinkInfo } from './CitePopup';
 import { Icon } from './Icon';
@@ -59,6 +60,12 @@ const CITE_OPEN_MS = 250;
 const CITE_CLOSE_MS = 350;
 
 const HIGHLIGHT_MS = 2500;
+
+/** A page's tooltip: what a double-click does, and how to translate when that's on */
+const pageTitle = (translate: boolean) =>
+  translate
+    ? `Double-click: jump to the source line\nDrag over text: translate it\n${keys('Alt+double-click')}: translate the word`
+    : 'Double-click: jump to the source line';
 
 /**
  * Shifts each page canvas by the sub-pixel remainder of its position. The panes are sized in
@@ -170,6 +177,10 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   const closeTimer = useRef<number | undefined>(undefined);
   const [word, setWord] = useState<OpenWord | null>(null);
   const [passage, setPassage] = useState<{ text: string; pos: PopupPos } | null>(null);
+  /** Translating by dragging over the text or Alt+double-clicking a word (can be turned off in the settings) */
+  const translate = usePdfTranslate();
+  const translateRef = useRef(translate);
+  translateRef.current = translate;
   /** Each page's characters, read once per PDF for the word popup */
   const glyphs = useRef<{ doc: PDFDocumentProxy; pages: Map<number, Promise<Glyph[]>> } | null>(null);
 
@@ -214,7 +225,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
         wrap.dataset.scale = String(viewport.scale);
         wrap.style.width = `${pw / dpr}px`;
         wrap.style.height = `${ph / dpr}px`;
-        wrap.title = `Double-click: jump to the source line\nDrag over text: translate it\n${keys('Alt+double-click')}: translate the word`;
+        wrap.title = pageTitle(translateRef.current);
         layer.appendChild(wrap);
         slots.push({ wrap, page, viewport, pw, ph, canvas: null, task: null, drawing: null });
       }
@@ -418,6 +429,12 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     setPassage(null);
   }, []);
 
+  // Turned on or off in the settings: the pages' tooltips follow, and an open translation closes
+  useEffect(() => {
+    pagesHost.current?.querySelectorAll<HTMLElement>('.pdf-page-wrap').forEach((w) => (w.title = pageTitle(translate)));
+    if (!translate) closeLookup();
+  }, [translate, closeLookup]);
+
   /** A page's characters with their boxes, read once per PDF */
   const glyphsOf = (n: number): Promise<Glyph[]> | null => {
     const doc = docRef.current;
@@ -489,7 +506,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   };
 
   const onMouseDown = (e: React.MouseEvent) => {
-    if (e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (!translate || e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if ((e.target as HTMLElement).closest('.pdf-link')) return;
     const wrap = (e.target as HTMLElement).closest<HTMLElement>('.pdf-page-wrap');
     const p = wrap && glyphsOf(Number(wrap.dataset.page));
@@ -564,7 +581,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     const k = Number(wrap.dataset.scale);
     const [x, y] = [(e.clientX - rect.left) / k, (e.clientY - rect.top) / k];
     window.getSelection()?.removeAllRanges();
-    if (e.altKey) void openWord(wrap, x, y);
+    if (e.altKey && translate) void openWord(wrap, x, y);
     else onInverseRef.current?.(Number(wrap.dataset.page), x, y);
   };
 

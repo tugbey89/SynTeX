@@ -1694,7 +1694,7 @@ export function App() {
               <Icon name="sparkles" size={16} />
               <span className={`label${agentWorking ? ' ai-busy' : ''}`}>{assistReady ? (agentWorking ? 'AI working…' : 'AI assistant') : 'Set up AI'}</span>
             </button>
-            <button className="ai-settings" onClick={openAiSettings} title={aiConnected ? 'AI settings: models and agents per option' : 'AI not connected: click to set up'}>
+            <button className="ai-settings" onClick={openAiSettings} title={aiConnected ? 'Settings: AI models and agents per option, PDF translation' : 'AI not connected: click to set up (also PDF translation)'}>
               <Icon name="sliders" size={15} />
               <span className={`ai-dot${aiConnected ? ' on' : ''}`} />
             </button>
