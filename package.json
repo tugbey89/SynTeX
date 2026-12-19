@@ -21,7 +21,8 @@
     "dist:mac": "npm run build -w web && npm run dist -w desktop -- --mac",
     "release": "node desktop/scripts/release.mjs",
     "postinstall": "node desktop/scripts/node-pty-permissions.mjs",
-    "desktop:install-launcher": "sh desktop/scripts/install-linux-launcher.sh"
+    "desktop:install-launcher": "sh desktop/scripts/install-linux-launcher.sh",
+    "desktop:install-launcher:win": "powershell -NoProfile -ExecutionPolicy Bypass -File desktop/scripts/install-windows-launcher.ps1"
   },
   "devDependencies": {
     "concurrently": "^9.2.5"

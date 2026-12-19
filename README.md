@@ -354,6 +354,11 @@ sudo sh desktop/scripts/install-apparmor-profile.sh
 opened folders are kept in `%APPDATA%\SynTeX` (on Linux: `~/.config/syntex`). New file and project names must also be
 valid on Windows (no `< > : " | ? * \`, no trailing dot or space, no reserved names such as `CON` or `aux`).
 
+To open the development build without a terminal, `npm run desktop:install-launcher:win` puts a **SynTeX (dev)** shortcut
+on the desktop. It opens SynTeX with the repository's latest code, committed or not, and rebuilds only when the code has
+changed. It shares projects and settings with the installed SynTeX, so only one of the two runs at a time. To remove it:
+`powershell -ExecutionPolicy Bypass -File desktop\scripts\install-windows-launcher.ps1 -Uninstall`.
+
 **macOS:** `npm run desktop` works the same way (install the Xcode command line tools for git: `xcode-select --install`).
 Projects go to `~/Documents/SynTeX`; settings are kept in `~/.config/syntex`, as on Linux. SynTeX has the usual Mac
 menus (SynTeX, File, Edit, View, Window, Help), and closing its window quits it. Started from the Finder or the Dock, the
