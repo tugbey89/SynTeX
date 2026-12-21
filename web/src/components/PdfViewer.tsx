@@ -600,6 +600,8 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     const ro = new ResizeObserver(() => {
       // Moving the split shifts the pages by fractions of a pixel even when no re-render is due.
       if (pagesHost.current) snapToPixels(pagesHost.current);
+      // Hidden (only the TeX side shown): keep the pages as they are until it's back.
+      if (sc.clientWidth === 0) return;
       if (Math.abs(sc.clientWidth - lastWidth) < 4) return;
       lastWidth = sc.clientWidth;
       clearTimeout(t);

@@ -1066,3 +1066,10 @@ a.cite-title:hover { text-decoration: underline; }
 .outline-list li.current.lvl-4, .outline-list li.current.lvl-5, .outline-list li.current.lvl-6 { color: var(--accent); }
 .outline-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .outline-empty { padding: 4px 14px 12px; font-size: 12px; }
+
+/* --- View switch: TeX | Both | PDF --- */
+.view-switch { display: inline-flex; height: var(--control-h); padding: 2px; gap: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); flex: none; }
+.view-switch button { height: 100%; padding: 0 10px; border: none; border-radius: 6px; background: transparent; color: var(--text-soft); font-size: 12.5px; font-weight: 500; }
+.view-switch button:hover:not(.on) { background: var(--hover); color: var(--text); }
+.view-switch button.on { background: var(--panel); color: var(--accent); box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); }
+.panes.view-tex .divider, .panes.view-tex .pdf-pane, .panes.view-pdf .divider, .panes.view-pdf .editor-pane { display: none; }

@@ -57,6 +57,14 @@ const AUTO_SAVE_DELAY = 1500;
 /** Co-authors' cursor line is sent at most this often. */
 const PRESENCE_DELAY = 2000;
 
+type PaneView = 'tex' | 'both' | 'pdf';
+/** The view switch in the top bar: the source alone, both side by side, or the PDF alone */
+const VIEWS: [PaneView, string, string][] = [
+  ['tex', 'TeX', 'Show only the source'],
+  ['both', 'Both', 'Show the source and the PDF side by side'],
+  ['pdf', 'PDF', 'Show only the PDF'],
+];
+
 /** SHA-1 of a text, hex: lets a save say which text it expects on disk. */
 async function sha1(text: string): Promise<string> {
   const d = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(text));
@@ -135,6 +143,17 @@ export function App() {
   const [dialog, setDialog] = useState<ReactNode>(null);
   const [pendingInsert, setPendingInsert] = useState<{ path: string; text: string; block: boolean } | null>(null);
   const [split, setSplit] = useState(() => Number(localStorage.getItem('syntex.split')) || 50);
+  /** Which of the source and the PDF are shown */
+  const [view, setViewState] = useState<PaneView>(() => {
+    const v = localStorage.getItem('syntex.view');
+    return v === 'tex' || v === 'pdf' ? v : 'both';
+  });
+  const setView = useCallback((v: PaneView) => {
+    setViewState(v);
+    localStorage.setItem('syntex.view', v);
+  }, []);
+  /** Going to a spot on the side that's hidden shows both sides again. */
+  const showSide = useCallback((side: 'tex' | 'pdf') => setViewState((v) => (v === 'both' || v === side ? v : 'both')), []);
   /** closed: no shell; hidden: the shell keeps running behind the scenes */
   const [terminal, setTerminal] = useState<'closed' | 'open' | 'hidden'>('closed');
   const toggleTerminal = useCallback(() => setTerminal((t) => (t === 'open' ? 'hidden' : 'open')), []);
@@ -1549,12 +1568,13 @@ export function App() {
         const f = files.find((x) => x.path === result.file);
         if (!f) return setMessage(`The source file isn't in the project: ${result.file}`);
         if (f.path !== editorPath || selected !== f.path) await openFile(project, f);
+        showSide('tex');
         setReveal({ line: result.line, nonce: Date.now() });
       } catch (e) {
         setMessage((e as Error).message);
       }
     },
-    [project, pdfFile, files, editorPath, selected, openFile],
+    [project, pdfFile, files, editorPath, selected, openFile, showSide],
   );
 
   /** Show the cursor's line in the PDF. */
@@ -1572,11 +1592,12 @@ export function App() {
         );
         return;
       }
+      showSide('pdf');
       pdfViewer.current?.showBoxes(boxes);
     } catch (e) {
       setMessage((e as Error).message);
     }
-  }, [project, pdfFile, editorPath]);
+  }, [project, pdfFile, editorPath, showSide]);
 
   // --- Outline ---------------------------------------------------------------
 
@@ -1603,9 +1624,10 @@ export function App() {
       const f = files.find((x) => x.path === item.file);
       if (!f) return;
       if (f.path !== editorPath || selected !== f.path) await openFile(project, f);
+      showSide('tex');
       setReveal({ line: item.line, nonce: Date.now() });
     },
-    [project, files, editorPath, selected, openFile],
+    [project, files, editorPath, selected, openFile, showSide],
   );
 
   /** Ctrl+click on a heading: where it is in the PDF */
@@ -1616,7 +1638,10 @@ export function App() {
         // The heading's own line may give no box (e.g. a \section{…} split over lines): try the next few.
         for (let line = item.line; line <= item.line + 3; line++) {
           const { boxes } = await api.synctexForward(project, pdfFile, item.file, line);
-          if (boxes.length) return pdfViewer.current?.showBoxes(boxes);
+          if (boxes.length) {
+            showSide('pdf');
+            return pdfViewer.current?.showBoxes(boxes);
+          }
         }
         setMessage(
           dirtyRef.current.size
@@ -1627,7 +1652,7 @@ export function App() {
         setMessage((e as Error).message);
       }
     },
-    [project, pdfFile],
+    [project, pdfFile, showSide],
   );
 
   const jumpTo = useCallback(
@@ -1761,6 +1786,13 @@ export function App() {
         </div>
 
         <div className="tb-section tb-end">
+          <div className="view-switch" role="group" aria-label="Show">
+            {VIEWS.map(([v, label, title]) => (
+              <button key={v} className={view === v ? 'on' : ''} aria-pressed={view === v} onClick={() => setView(v)} title={title}>
+                {label}
+              </button>
+            ))}
+          </div>
           {tectonic === null && <span className="tb-warn" title="Compiling won't work until Tectonic is installed">Tectonic missing</span>}
           <button
             className={`tb-btn drive-status ${!driveLinked ? 'off' : sync?.state ?? ''}`}
@@ -1866,7 +1898,10 @@ export function App() {
                 openPath={selected}
                 main={main}
                 dirty={dirty}
-                onOpen={(f) => openFile(project, f)}
+                onOpen={(f) => {
+                showSide('tex');
+                return openFile(project, f);
+              }}
                 onNewFile={newFile}
                 onNewFolder={newFolder}
                 onUpload={upload}
@@ -1899,7 +1934,7 @@ export function App() {
           )}
         </aside>
 
-        <div className="panes" style={{ gridTemplateColumns: `${split}% 6px 1fr` }}>
+        <div className={`panes view-${view}`} style={{ gridTemplateColumns: view === 'both' ? `${split}% 6px 1fr` : '1fr' }}>
           <section className="editor-pane">
             <div className="pane-title">
               <button
