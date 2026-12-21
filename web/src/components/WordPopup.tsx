@@ -1,12 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { languageName, sameLanguage } from '../../../shared/languages.ts';
 import { api, type WordExplanation, type WordLookup } from '../api';
+import { useTranslateTarget } from '../lib/pdfTranslate';
 import { FreeLimit } from './FreeLimit';
 import { Icon } from './Icon';
+import { LanguageBar } from './TargetLanguage';
 
 interface Props {
   word: string;
   /** The sentence the word is in, for the AI */
   context: string;
+  /** The word's language, when it could be told from its sentence or page; else the translation service detects it */
+  source: string | null;
   /** Position in the scroller's content; above: the popup's bottom edge is at top */
   pos: { left: number; top: number; above: boolean; width: number };
   onClose: () => void;
@@ -30,11 +35,12 @@ export function cached<T>(map: Map<string, Promise<T>>, id: string, load: () => 
 export const ALWAYS_AI = 'syntex.wordPopup.alwaysAi';
 
 /**
- * Alt+double-click on a word in the PDF: its Turkish translations and English definitions from
+ * Alt+double-click on a word in the PDF: its translations and (for an English word) definitions from
  * free dictionaries at once, and on request (or always, if ticked) an AI reading of the word in
  * its sentence.
  */
-export function WordPopup({ word, context, pos, onClose }: Props) {
+export function WordPopup({ word, context, source, pos, onClose }: Props) {
+  const target = useTranslateTarget();
   const [lookup, setLookup] = useState<WordLookup | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [ai, setAi] = useState<WordExplanation | null>(null);
@@ -42,26 +48,32 @@ export function WordPopup({ word, context, pos, onClose }: Props) {
   const [aiError, setAiError] = useState('');
   const [alwaysAi, setAlwaysAi] = useState(() => localStorage.getItem(ALWAYS_AI) === '1');
 
+  /** Counts what is being looked up: an AI answer for an earlier text or language is dropped */
+  const run = useRef(0);
+
   useEffect(() => {
+    run.current++;
     let live = true;
     setLookup(null);
     setLookupError(null);
     setAi(null);
     setAiState('idle');
-    cached(lookups, word.toLowerCase(), () => api.dictionary(word))
+    cached(lookups, `${source}|${target}|${word.toLowerCase()}`, () => api.dictionary(word, source, target))
       .then((r) => live && setLookup(r))
       .catch((e: Error) => live && setLookupError(e.message));
-    if (localStorage.getItem(ALWAYS_AI) === '1') askAi(() => live);
+    if (localStorage.getItem(ALWAYS_AI) === '1') askAi();
     return () => {
       live = false;
     };
-    // askAi reads only word and context
+    // askAi reads only word, context and target
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [word, context]);
+  }, [word, context, source, target]);
 
-  function askAi(live = () => true) {
+  function askAi() {
+    const id = run.current;
+    const live = () => id === run.current;
     setAiState('loading');
-    cached(explanations, `${word.toLowerCase()}\n${context}`, () => api.aiWord(word, context))
+    cached(explanations, `${target}|${word.toLowerCase()}\n${context}`, () => api.aiWord(word, context, target))
       .then((r) => {
         if (!live()) return;
         setAi(r);
@@ -88,6 +100,10 @@ export function WordPopup({ word, context, pos, onClose }: Props) {
 
   const loading = !lookup && !lookupError;
   const lemma = lookup?.lemma;
+  const from = lookup?.source ?? source;
+  const already = !!from && sameLanguage(from, target);
+  const isEnglish = !from || sameLanguage(from, 'en');
+  const tureng = (isEnglish && target === 'tr') || (from === 'tr' && target === 'en');
   const query = encodeURIComponent((lemma ?? word).toLowerCase());
 
   return (
@@ -110,13 +126,14 @@ export function WordPopup({ word, context, pos, onClose }: Props) {
       </div>
 
       <div className="cite-body word-body">
+        <LanguageBar source={from} loading={loading} />
         {ai && (
           <section className="word-ai">
             <h4>
-              <Icon name="sparkles" size={12} /> In this sentence <span className="muted">· {ai.pos}</span>
+              <Icon name="ai" size={13} /> In this sentence <span className="muted">· {ai.pos}</span>
             </h4>
-            <div className="word-tr">{ai.turkish.join(', ')}</div>
-            {ai.turkish_note && <div className="word-note">{ai.turkish_note}</div>}
+            <div className="word-tr">{ai.translations.join(', ')}</div>
+            {ai.note && <div className="word-note">{ai.note}</div>}
             <div className="word-def">{ai.english}</div>
             {ai.synonyms.length > 0 && <div className="word-syn">≈ {ai.synonyms.join(', ')}</div>}
           </section>
@@ -124,55 +141,67 @@ export function WordPopup({ word, context, pos, onClose }: Props) {
         {aiState === 'error' && <div className="word-error">AI: {aiError}</div>}
 
         <section>
-          <h4>Turkish</h4>
+          <h4>{languageName(target)}</h4>
           {loading ? (
             <div className="muted">Looking up…</div>
-          ) : lookup?.turkish.length ? (
-            <div className="word-tr">{lookup.turkish.join(', ')}</div>
+          ) : lookup?.translations.length ? (
+            <div className="word-tr">{lookup.translations.join(', ')}</div>
           ) : (
-            <div className="muted">{lookup?.errors.turkish ?? lookupError ?? 'No translation found.'}</div>
+            <div className="muted">
+              {lookup?.errors.translation ??
+                lookupError ??
+                (already ? `The word is already in ${languageName(target)}. Choose another language above.` : 'No translation found.')}
+            </div>
           )}
         </section>
 
-        <section>
-          <h4>English</h4>
-          {loading ? (
-            <div className="muted">Looking up…</div>
-          ) : lookup?.english.length ? (
-            lookup.english.map((s) => (
-              <div key={s.pos} className="word-sense">
-                <span className="word-pos">{s.pos}</span>
-                <ol>
-                  {s.definitions.map((d, i) => (
-                    <li key={i}>
-                      {d.text}
-                      {d.example && <span className="word-example"> “{d.example}”</span>}
-                    </li>
-                  ))}
-                </ol>
-                {s.synonyms.length > 0 && <div className="word-syn">≈ {s.synonyms.join(', ')}</div>}
-              </div>
-            ))
-          ) : (
-            <div className="muted">{lookup?.errors.english ?? lookupError ?? 'Not in the dictionary.'}</div>
-          )}
-        </section>
+        {(isEnglish || !!lookup?.english.length) && (
+          <section>
+            <h4>{target === 'en' ? 'Definition' : 'English'}</h4>
+            {loading ? (
+              <div className="muted">Looking up…</div>
+            ) : lookup?.english.length ? (
+              lookup.english.map((s) => (
+                <div key={s.pos} className="word-sense">
+                  <span className="word-pos">{s.pos}</span>
+                  <ol>
+                    {s.definitions.map((d, i) => (
+                      <li key={i}>
+                        {d.text}
+                        {d.example && <span className="word-example"> “{d.example}”</span>}
+                      </li>
+                    ))}
+                  </ol>
+                  {s.synonyms.length > 0 && <div className="word-syn">≈ {s.synonyms.join(', ')}</div>}
+                </div>
+              ))
+            ) : (
+              <div className="muted">{lookup?.errors.english ?? lookupError ?? 'Not in the dictionary.'}</div>
+            )}
+          </section>
+        )}
 
-        <div className="cite-links">
-          <a href={`https://tureng.com/en/turkish-english/${query}`} target="_blank" rel="noreferrer">
-            Tureng
-          </a>
-          <a href={`https://dictionary.cambridge.org/dictionary/english/${query}`} target="_blank" rel="noreferrer">
-            Cambridge
-          </a>
-        </div>
+        {(tureng || isEnglish) && (
+          <div className="cite-links">
+            {tureng && (
+              <a href={`https://tureng.com/en/turkish-english/${query}`} target="_blank" rel="noreferrer">
+                Tureng
+              </a>
+            )}
+            {isEnglish && (
+              <a href={`https://dictionary.cambridge.org/dictionary/english/${query}`} target="_blank" rel="noreferrer">
+                Cambridge
+              </a>
+            )}
+          </div>
+        )}
         <FreeLimit />
       </div>
 
       <div className="cite-actions word-actions">
         {!ai && (
           <button className="cite-btn primary" disabled={aiState === 'loading'} onClick={() => askAi()} title="Translate and explain the word in its sentence with your AI settings (the Translate option's model)">
-            <Icon name="sparkles" size={13} /> {aiState === 'loading' ? 'Asking AI…' : 'Ask AI (in context)'}
+            <Icon name="ai" size={14} /> {aiState === 'loading' ? 'Asking…' : 'Ask (in context)'}
           </button>
         )}
         <label className="word-always" title="Ask AI for every word you look up">

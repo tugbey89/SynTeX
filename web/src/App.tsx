@@ -1719,12 +1719,13 @@ export function App() {
           <div className={`ai-group${assistReady ? '' : ' off'}`}>
             <button
               className="ai-btn"
+              aria-label={assistReady ? 'AI assistant' : 'Set up AI'}
               onClick={assistReady ? assist : openAiSettings}
               disabled={assistReady && !project}
               title={assistReady ? keys('AI assistant: ask about the project, have its files changed, or rewrite the selected text (Ctrl+Shift+A)') : 'Set up AI: connect an API key or choose an agent'}
             >
-              <Icon name="sparkles" size={16} />
-              <span className={`label${assistWorking ? ' ai-busy' : ''}`}>{assistReady ? (assistWorking ? 'AI working…' : 'AI assistant') : 'Set up AI'}</span>
+              <Icon name="aiLines" size={17} />
+              <span className={`label${assistWorking ? ' ai-busy' : ''}`}>{assistReady ? (assistWorking ? 'Working…' : 'Assistant') : 'Set up'}</span>
             </button>
             <button className="ai-settings" onClick={openAiSettings} title={aiConnected ? 'Settings: AI models and agents per option, PDF translation' : 'AI not connected: click to set up (also PDF translation)'}>
               <Icon name="sliders" size={15} />

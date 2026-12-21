@@ -66,11 +66,15 @@ export function AgentMenu({ agents, settings, onChange, onClose, anchor }: MenuP
   const [pos, setPos] = useState<{ right: number; bottom: number } | null>(null);
   const agent = currentAgent(agents, settings);
   const [models, setModels] = useState<Record<string, AgentModel[] | 'loading'>>({});
+  // Typing a model name the agent doesn't list (instead of choosing from the list)
+  const [typing, setTyping] = useState(false);
 
   // Above the button: the panels hide what overflows them
   useLayoutEffect(() => {
     const r = anchor.getBoundingClientRect();
-    setPos({ right: Math.max(8, window.innerWidth - r.right), bottom: window.innerHeight - r.top + 4 });
+    // … and inside the window when the button is near its left edge
+    const widest = window.innerWidth - (menu.current?.offsetWidth ?? 0) - 8;
+    setPos({ right: Math.max(8, Math.min(window.innerWidth - r.right, widest)), bottom: window.innerHeight - r.top + 4 });
   }, [anchor]);
 
   useEffect(() => {
@@ -91,10 +95,14 @@ export function AgentMenu({ agents, settings, onChange, onClose, anchor }: MenuP
     if (!agent?.listsModels || !agent.installed || models[agent.id]) return;
     const id = agent.id;
     setModels((l) => ({ ...l, [id]: 'loading' }));
-    listed[id] ??= api.agentModels(id).catch(() => {
-      delete listed[id];
-      return [];
-    });
+    listed[id] ??= api
+      .agentModels(id)
+      .catch(() => [])
+      .then((m) => {
+        // No answer (offline, signed out): ask again the next time the menu opens
+        if (!m.length) delete listed[id];
+        return m;
+      });
     void listed[id].then((m) => setModels((l) => ({ ...l, [id]: m })));
   }, [agent, models]);
 
@@ -106,12 +114,24 @@ export function AgentMenu({ agents, settings, onChange, onClose, anchor }: MenuP
   // The levels the chosen model takes, when the agent lists them per model
   const efforts = known?.efforts ?? agent.efforts;
   const set = (patch: Partial<AgentSettings>) => onChange({ ...settings, ...patch });
+  const setModel = (next: string) => {
+    const takes = list.find((m) => m.id === next)?.efforts;
+    // A level the new model doesn't take would make the agent ignore the model
+    const keep = !takes || takes.includes(effort);
+    set({ model: { ...settings.model, [agent.id]: next }, ...(!keep && { effort: { ...settings.effort, [agent.id]: '' } }) });
+  };
 
   return (
     <div className="agent-menu" ref={menu} style={pos ? { right: pos.right, bottom: pos.bottom } : { visibility: 'hidden' }}>
       <label>
         Agent
-        <select value={agent.id} onChange={(e) => set({ agent: e.target.value })}>
+        <select
+          value={agent.id}
+          onChange={(e) => {
+            setTyping(false);
+            set({ agent: e.target.value });
+          }}
+        >
           {agents.map((a) => (
             <option key={a.id} value={a.id} disabled={!a.installed}>
               {a.name}
@@ -122,26 +142,31 @@ export function AgentMenu({ agents, settings, onChange, onClose, anchor }: MenuP
       </label>
       <label>
         Model
-        <input
-          list={`agent-models-${agent.id}`}
-          value={model}
-          placeholder={models[agent.id] === 'loading' ? 'Loading models…' : "Agent's default"}
-          spellCheck={false}
-          onChange={(e) => {
-            const next = e.target.value.trim();
-            const takes = list.find((m) => m.id === next)?.efforts;
-            // A level the new model doesn't take would make the agent ignore the model
-            const keep = !takes || takes.includes(effort);
-            set({ model: { ...settings.model, [agent.id]: next }, ...(!keep && { effort: { ...settings.effort, [agent.id]: '' } }) });
-          }}
-        />
-        <datalist id={`agent-models-${agent.id}`}>
-          {list.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label}
-            </option>
-          ))}
-        </datalist>
+        {typing ? (
+          <input
+            autoFocus
+            value={model}
+            placeholder="Model name, then Enter"
+            spellCheck={false}
+            onFocus={(e) => e.target.select()}
+            onChange={(e) => setModel(e.target.value.trim())}
+            onBlur={() => setTyping(false)}
+            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+          />
+        ) : (
+          // A list, not a text field with suggestions: those show only the names that match what's in the field
+          <select value={model} onChange={(e) => (e.target.value === '\u0000other' ? setTyping(true) : setModel(e.target.value))}>
+            <option value="">Agent's default</option>
+            {model && !known && <option value={model}>{model}</option>}
+            {list.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id}
+              </option>
+            ))}
+            {models[agent.id] === 'loading' && <option disabled>Loading models…</option>}
+            <option value={'\u0000other'}>Another model (type its name)…</option>
+          </select>
+        )}
       </label>
       {agent.efforts.length > 0 &&
         (levelled(agent, model) ? (

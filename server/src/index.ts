@@ -12,7 +12,7 @@ import { projectContext, type ProjectContext, type ProjectFile } from './ai/proj
 import { compile, findTectonic, stopCompiles, tectonicVersion, whenCompiled } from './compiler.ts';
 import { analyse, convertInPlace, convertProject, getJournal, previewConversion } from './convert/index.ts';
 import { JOURNALS, type ConvertOptions } from './convert/journals.ts';
-import { FREE_LIMIT, lookupWord, translatePassage } from './dictionary.ts';
+import { FREE_LIMIT, lookupWord, translatePassage, type Languages } from './dictionary.ts';
 import { fetchDoi } from './doi.ts';
 import { referenceDetails } from './references.ts';
 import {
@@ -192,10 +192,9 @@ app.get<{ Querystring: { doi?: string; title?: string } }>('/api/reference', asy
 
 // --- Projeler ------------------------------------------------------------
 
-/** A word clicked in the PDF: English definitions and Turkish translations from free dictionaries */
-app.get<{ Querystring: { word?: string } }>('/api/dictionary', async (req) => lookupWord(req.query.word ?? ''));
+/** A word clicked in the PDF: English definitions and translations from free dictionaries */
+app.get<{ Querystring: { word?: string } & Languages }>('/api/dictionary', async (req) => lookupWord(req.query.word ?? '', req.query));
 
-/** Text selected in the PDF, in Turkish, from a free translation service */
 /** The email sent with free translations for the higher daily limit */
 app.get('/api/translate/settings', async () => ({ email: await getTranslationEmail(), limits: FREE_LIMIT }));
 app.put<{ Body: { email?: string | null } }>('/api/translate/settings', async (req) => ({
@@ -203,7 +202,8 @@ app.put<{ Body: { email?: string | null } }>('/api/translate/settings', async (r
   limits: FREE_LIMIT,
 }));
 
-app.post<{ Body: { text?: string } }>('/api/translate', async (req) => translatePassage(req.body?.text ?? ''));
+/** Text selected in the PDF, translated by a free service */
+app.post<{ Body: { text?: string } & Languages }>('/api/translate', async (req) => translatePassage(req.body?.text ?? '', req.body ?? {}));
 
 app.get('/api/projects', () => listProjectSummaries());
 
@@ -555,7 +555,7 @@ app.post<{ Body: FixInput }>('/api/ai/fix', async (req) => {
 });
 
 /** A word clicked in the PDF, translated and defined in its sentence */
-app.post<{ Body: { word?: string; context?: string } }>('/api/ai/word', async (req) => {
+app.post<{ Body: { word?: string; context?: string; target?: string } }>('/api/ai/word', async (req) => {
   try {
     return await explainWord(req.body ?? {});
   } catch (e) {
@@ -564,7 +564,7 @@ app.post<{ Body: { word?: string; context?: string } }>('/api/ai/word', async (r
 });
 
 /** Text selected in the PDF, translated and explained */
-app.post<{ Body: { text?: string } }>('/api/ai/passage', async (req) => {
+app.post<{ Body: { text?: string; target?: string } }>('/api/ai/passage', async (req) => {
   try {
     return await explainPassage(req.body ?? {});
   } catch (e) {

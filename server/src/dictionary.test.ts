@@ -6,6 +6,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTranslationEmail } from './ai/client.ts';
+import { detectLanguage, detectOnPage, sameLanguage } from '../../shared/languages.ts';
 import { glyphNear, layoutGlyphs, selectRange, wordAt, type TextRun } from '../../shared/pdfWords.ts';
 import { chunkText, dictionaryEndpoints, lemmaCandidates, lookupWord, parseMyMemory, translatePassage } from './dictionary.ts';
 
@@ -67,6 +68,9 @@ test('dictionary: only translations of the word itself, not of phrases containin
     ],
   });
   assert.deepEqual(tr, ['tavlanmış', 'tavlı']);
+  const de = parseMyMemory('scientific', { responseData: { translatedText: 'wis~sen~schaft~lich' }, matches: [{ segment: 'scientific', translation: '-wiss' }] }, 'de');
+  assert.deepEqual(de, ['wissenschaftlich']);
+  assert.deepEqual(parseMyMemory('transition', { responseData: { translatedText: 'Transition' } }, 'fr'), ['transition'], 'the same word in both languages');
 });
 
 test('dictionary: a lookup falls back to the dictionary form and reports a used-up quota', async () => {
@@ -90,9 +94,9 @@ test('dictionary: a lookup falls back to the dictionary form and reports a used-
     assert.equal(r.lemma, 'anneal');
     assert.equal(r.phonetic, '/əˈniːl/');
     assert.deepEqual(r.english, [{ pos: 'verb', definitions: [{ text: 'To heat and then cool slowly.' }], synonyms: [] }]);
-    assert.deepEqual(r.turkish, []);
-    assert.match(r.errors.turkish ?? '', /daily limit/);
-    assert.throws(() => lookupWord('MoS2'), /Not an English word/);
+    assert.deepEqual(r.translations, []);
+    assert.match(r.errors.translation ?? '', /daily limit/);
+    assert.throws(() => lookupWord('MoS2'), /Not a word/);
   } finally {
     Object.assign(dictionaryEndpoints, saved);
     server.close();
@@ -138,7 +142,7 @@ test('free translation: the pieces come back joined; a used-up quota is an error
   try {
     const text = 'A short sentence. '.repeat(40);
     const r = await translatePassage(text);
-    assert.match(r.turkish, /^\[\d+\] \[\d+\]$/);
+    assert.match(r.translation ?? '', /^\[\d+\] \[\d+\]$/);
     await assert.rejects(translatePassage('   '), /Select some text/);
     await assert.rejects(translatePassage('x'.repeat(4000)), /too long/);
     quota = false;
@@ -167,6 +171,66 @@ test('free translation: a saved email goes along for the higher limit, and can b
     assert.equal(await setTranslationEmail(''), null);
     await translatePassage('Hello once more.');
     assert.deepEqual(seen, [null, 'me@example.org', null]);
+  } finally {
+    Object.assign(dictionaryEndpoints, saved);
+    server.close();
+  }
+});
+
+test('languages: told from the common words of a sentence, else from the page', () => {
+  assert.equal(detectLanguage('The samples were annealed at 300 K and then cooled.'), 'en');
+  assert.equal(detectLanguage('Die Proben wurden bei 300 K getempert und dann abgekühlt.'), 'de');
+  assert.equal(detectLanguage('Örnekler 300 K sıcaklıkta tavlandı ve daha sonra yavaş bir şekilde soğutuldu.'), 'tr');
+  assert.equal(detectLanguage('Les échantillons ont été refroidis dans un bain et les mesures sont répétées.'), 'fr');
+  assert.equal(detectLanguage('Photoluminescence mapping'), null);
+  assert.equal(detectLanguage('Образец охлаждали до комнатной температуры.'), null);
+  const page = 'The samples were annealed at 300 K and then cooled. This is the result of the process.';
+  assert.equal(detectOnPage('Photoluminescence mapping', page), 'en');
+  assert.equal(detectOnPage('Образец охлаждали', page), null, 'another script is left to the service');
+  assert.ok(sameLanguage('en-GB', 'en'));
+  assert.ok(!sameLanguage('zh-CN', 'zh-TW'));
+});
+
+test('free translation: into the chosen language, from the detected one', async () => {
+  const pairs: (string | null)[] = [];
+  let definitions = 0;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '', 'http://x');
+    res.setHeader('content-type', 'application/json');
+    if (url.pathname.startsWith('/def/')) {
+      definitions++;
+      return res.writeHead(404).end('{}');
+    }
+    const pair = url.searchParams.get('langpair') ?? '';
+    pairs.push(pair);
+    if (pair === 'Autodetect|en') {
+      return res.end(JSON.stringify({ responseStatus: '403', responseDetails: 'PLEASE SELECT TWO DISTINCT LANGUAGES', responseData: { translatedText: 'PLEASE SELECT TWO DISTINCT LANGUAGES' } }));
+    }
+    res.end(JSON.stringify({ responseStatus: 200, responseData: { translatedText: 'Schicht', ...(pair.startsWith('Auto') && { detectedLanguage: 'en' }) } }));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const saved = { ...dictionaryEndpoints };
+  dictionaryEndpoints.definitions = `${base}/def`;
+  dictionaryEndpoints.translate = `${base}/tr`;
+  try {
+    // Detected with the first piece, then kept
+    const r = await translatePassage('A short sentence. '.repeat(40), { target: 'de' });
+    assert.deepEqual(r, { source: 'en', translation: 'Schicht Schicht' });
+    assert.deepEqual(pairs.splice(0), ['Autodetect|de', 'en|de']);
+    // Already in the language asked for: known beforehand, or said by the service
+    assert.deepEqual(await translatePassage('Hello there.', { source: 'en', target: 'en' }), { source: 'en', translation: null });
+    assert.deepEqual(pairs.splice(0), []);
+    assert.deepEqual(await translatePassage('Hello there.', { target: 'en' }), { source: 'en', translation: null });
+    await assert.rejects(translatePassage('Hello there.', { target: 'xx' }), /Choose a language/);
+    await assert.rejects(translatePassage('Hello there.', { source: 'a|b' }), /Unknown source/);
+
+    const en = await lookupWord('layer', { source: 'en', target: 'de' });
+    assert.deepEqual([en.source, en.translations], ['en', ['Schicht']], 'German nouns keep their capital');
+    definitions = 0;
+    const de = await lookupWord('Schicht', { source: 'de', target: 'tr' });
+    assert.equal(de.source, 'de');
+    assert.equal(definitions, 0, 'English definitions are for English words only');
   } finally {
     Object.assign(dictionaryEndpoints, saved);
     server.close();

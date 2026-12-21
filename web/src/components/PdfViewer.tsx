@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useImperativeHandle, useRef, useState, ty
 import { GlobalWorkerOptions, getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { CiteEntry } from '../lib/bibDisplay';
-import { WORD_RE, glyphNear, selectRange, sentenceAround, wordAt, type Box, type Glyph, type TextSelection, type WordHit } from '../../../shared/pdfWords.ts';
+import { detectOnPage } from '../../../shared/languages.ts';
+import { WORD_RE, glyphNear, selectRange, sentenceAround, textOf, wordAt, type Box, type Glyph, type TextSelection, type WordHit } from '../../../shared/pdfWords.ts';
 import { addLinkLayer, bibliographyOrder, resolveDest } from '../lib/pdfLinks';
 import { pageGlyphs } from '../lib/pdfText';
 import { usePdfTranslate } from '../lib/pdfTranslate';
@@ -46,6 +47,8 @@ type PopupPos = { left: number; top: number; above: boolean; width: number };
 interface OpenWord {
   word: string;
   context: string;
+  /** Its language, when the sentence or the page tells */
+  source: string | null;
   pos: PopupPos;
 }
 
@@ -176,7 +179,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   const openTimer = useRef<number | undefined>(undefined);
   const closeTimer = useRef<number | undefined>(undefined);
   const [word, setWord] = useState<OpenWord | null>(null);
-  const [passage, setPassage] = useState<{ text: string; pos: PopupPos } | null>(null);
+  const [passage, setPassage] = useState<{ text: string; source: string | null; pos: PopupPos } | null>(null);
   /** Translating by dragging over the text or Alt+double-clicking a word (can be turned off in the settings) */
   const translate = usePdfTranslate();
   const translateRef = useRef(translate);
@@ -475,21 +478,25 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     return { left, top, above, width };
   };
 
-  const showWord = (wrap: HTMLElement, hit: WordHit) => {
+  /** The language of text on a page, as far as the page tells */
+  const languageOf = (text: string, gs: Glyph[]) => detectOnPage(text, textOf(gs, 0, gs.length - 1));
+
+  const showWord = (wrap: HTMLElement, hit: WordHit, gs: Glyph[]) => {
     const pos = markAndPlace(wrap, hit.boxes);
     if (!pos) return;
     setCite(null);
     setPassage(null);
-    setWord({ word: hit.word, context: hit.context, pos });
+    setWord({ word: hit.word, context: hit.context, source: languageOf(hit.context, gs), pos });
   };
 
   /** Alt+double-click: the word under the pointer, marked on the page, with its translation below it */
   const openWord = async (wrap: HTMLElement, x: number, y: number) => {
     const p = glyphsOf(Number(wrap.dataset.page));
     if (!p) return;
-    const hit = wordAt(await p, x, y);
+    const gs = await p;
+    const hit = wordAt(gs, x, y);
     closeLookup();
-    if (hit && wrap.isConnected) showWord(wrap, hit);
+    if (hit && wrap.isConnected) showWord(wrap, hit, gs);
   };
 
   /** Dragging over the text selects it (whole words); on release its translation opens. */
@@ -544,11 +551,11 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
       const one = sel.text.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
       if (WORD_RE.test(one)) {
         // One word: the word popup, with its sentence for the AI
-        return showWord(d.wrap, { word: one.replace(/['’]s$/i, ''), boxes: sel.boxes, context: sentenceAround(d.glyphs, sel.start, sel.end) });
+        return showWord(d.wrap, { word: one.replace(/['’]s$/i, ''), boxes: sel.boxes, context: sentenceAround(d.glyphs, sel.start, sel.end) }, d.glyphs);
       }
       if (!/\p{L}{2}/u.test(sel.text)) return closeLookup();
       const pos = markAndPlace(d.wrap, sel.boxes);
-      if (pos) setPassage({ text: sel.text, pos });
+      if (pos) setPassage({ text: sel.text, source: languageOf(sel.text, d.glyphs), pos });
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -641,8 +648,8 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
           onMouseOut={onMouseOut}
           onClick={onClick}
         />
-        {word && <WordPopup word={word.word} context={word.context} pos={word.pos} onClose={closeLookup} />}
-        {passage && <PassagePopup text={passage.text} pos={passage.pos} onClose={closeLookup} />}
+        {word && <WordPopup word={word.word} context={word.context} source={word.source} pos={word.pos} onClose={closeLookup} />}
+        {passage && <PassagePopup text={passage.text} source={passage.source} pos={passage.pos} onClose={closeLookup} />}
         {cite && lookupCite && (
           <CitePopup
             links={cite.links}

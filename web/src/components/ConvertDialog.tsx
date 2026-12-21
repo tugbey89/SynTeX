@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from 'react';
 import { api, type AiReview, type CheckLevel, type ConvertOptions, type ConvertPreview, type ConvertTarget, type Journal } from '../api';
 import { Dialog, useAsyncAction } from './Dialog';
+import { Icon } from './Icon';
 
 interface Props {
   project: string;
@@ -487,7 +488,13 @@ export function ConvertDialog({ project, main, images, files, beforeAnalyse, onO
               <h4>
                 AI content review{' '}
                 <button className="ai-review-btn" onClick={runReview} disabled={review.busy}>
-                  {review.busy ? 'AI is reading the paper…' : aiReview?.journal === journal ? '✨ Review again' : '✨ Review with AI'}
+                  {review.busy ? (
+                    'AI is reading the paper…'
+                  ) : (
+                    <>
+                      <Icon name="ai" size={13} /> {aiReview?.journal === journal ? 'Review again' : 'Review'}
+                    </>
+                  )}
                 </button>
               </h4>
               {!aiReview && !review.busy && !review.error && (

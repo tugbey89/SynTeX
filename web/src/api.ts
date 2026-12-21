@@ -147,16 +147,19 @@ export interface WordLookup {
   lemma: string | null;
   phonetic: string | null;
   english: { pos: string; definitions: { text: string; example?: string }[]; synonyms: string[] }[];
-  turkish: string[];
-  errors: { english?: string; turkish?: string };
+  /** The word's language, detected; null when it couldn't be */
+  source: string | null;
+  /** Empty when the word is already in the target language */
+  translations: string[];
+  errors: { english?: string; translation?: string };
 }
 
 /** The same word explained by AI in its sentence */
 export interface WordExplanation {
   lemma: string;
   pos: string;
-  turkish: string[];
-  turkish_note: string;
+  translations: string[];
+  note: string;
   english: string;
   synonyms: string[];
 }
@@ -167,11 +170,18 @@ export interface TranslateSettings {
   limits: { anonymous: number; withEmail: number };
 }
 
+/** Text selected in the PDF, from the free translation service */
+export interface PassageTranslation {
+  source: string | null;
+  /** Null when the text is already in the target language */
+  translation: string | null;
+}
+
 /** Text selected in the PDF, explained by AI */
 export interface PassageExplanation {
-  turkish: string;
+  translation: string;
   english: string;
-  terms: { en: string; tr: string }[];
+  terms: { term: string; translation: string }[];
 }
 
 export interface Journal {
@@ -456,12 +466,16 @@ export const api = {
     req<{ result: { file: string; line: number } | null }>(
       `${p(project)}/synctex/inverse?${new URLSearchParams({ main, page: String(page), x: x.toFixed(2), y: y.toFixed(2) })}`,
     ),
-  dictionary: (word: string) => req<WordLookup>(`/api/dictionary?${new URLSearchParams({ word })}`),
-  aiWord: (word: string, context: string) => req<WordExplanation>('/api/ai/word', json('POST', { word, context })),
+  /** source: the word's language when known, else it is detected */
+  dictionary: (word: string, source: string | null, target: string) =>
+    req<WordLookup>(`/api/dictionary?${new URLSearchParams({ word, target, ...(source && { source }) })}`),
+  aiWord: (word: string, context: string, target: string) =>
+    req<WordExplanation>('/api/ai/word', json('POST', { word, context, target })),
   translateSettings: () => req<TranslateSettings>('/api/translate/settings'),
   setTranslateEmail: (email: string | null) => req<TranslateSettings>('/api/translate/settings', json('PUT', { email })),
-  translate: (text: string) => req<{ turkish: string }>('/api/translate', json('POST', { text })),
-  aiPassage: (text: string) => req<PassageExplanation>('/api/ai/passage', json('POST', { text })),
+  translate: (text: string, source: string | null, target: string) =>
+    req<PassageTranslation>('/api/translate', json('POST', { text, source, target })),
+  aiPassage: (text: string, target: string) => req<PassageExplanation>('/api/ai/passage', json('POST', { text, target })),
   aiStatus: () => req<AiStatus>('/api/ai/status'),
   aiSetModels: (models: Partial<Record<AiTask, string>>) =>
     req<{ models: Record<AiTask, string> }>('/api/ai/models', json('PUT', models)),

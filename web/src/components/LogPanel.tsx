@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import type { CompileResult, Diagnostic } from '../api';
+import { Icon } from './Icon';
 
 interface Props {
   result: CompileResult | null;
@@ -86,7 +87,7 @@ export function LogPanel({ result, compiling, onJump, onAiFix, fixAgent }: Props
             onClick={() => onAiFix()}
             title={`Fix all errors and warnings with AI, one file at a time (errors first). ${fixUses}`}
           >
-            ✨ Fix all <span className="via">· {fixAgent ?? 'API key'}</span>
+            <Icon name="ai" size={13} /> Fix all <span className="via">· {fixAgent ?? 'API key'}</span>
           </button>
         )}
         {result?.output && (
@@ -126,7 +127,7 @@ export function LogPanel({ result, compiling, onJump, onAiFix, fixAgent }: Props
                       onAiFix(d);
                     }}
                   >
-                    ✨ Fix <span className="via">· {fixAgent ? 'agent' : 'API'}</span>
+                    <Icon name="ai" size={12} /> Fix <span className="via">· {fixAgent ? 'agent' : 'API'}</span>
                   </button>
                 )}
               </li>

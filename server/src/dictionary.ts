@@ -1,15 +1,16 @@
+import { DEFAULT_TARGET, isTargetLanguage, sameLanguage } from '../../shared/languages.ts';
 import { WORD_RE } from '../../shared/pdfWords.ts';
 import { getTranslationEmail } from './ai/client.ts';
 import { HttpError } from './paths.ts';
 
 /** MyMemory's daily limits: without an email address, and with one (the `de` parameter) */
-const QUOTA_MESSAGE = "The free translation service's daily limit is used up. Try Ask AI, or try again tomorrow.";
+const QUOTA_MESSAGE = "The free translation service's daily limit is used up. Ask AI instead, or try again tomorrow.";
 
 export const FREE_LIMIT = { anonymous: 5000, withEmail: 50000 };
 
 /** A MyMemory request URL; with the user's email, if they saved one, for the higher limit. */
-async function myMemoryUrl(q: string): Promise<string> {
-  const params = new URLSearchParams({ q, langpair: 'en|tr' });
+async function myMemoryUrl(q: string, source: string | null, target: string): Promise<string> {
+  const params = new URLSearchParams({ q, langpair: `${source ?? 'Autodetect'}|${target}` });
   const email = await getTranslationEmail();
   if (email) params.set('de', email);
   return `${dictionaryEndpoints.translate}?${params}`;
@@ -17,8 +18,20 @@ async function myMemoryUrl(q: string): Promise<string> {
 
 /**
  * The word popup over the PDF (Alt+double-click): an English definition from the Free Dictionary
- * API and Turkish translations from MyMemory. Both are free and need no key.
+ * API and translations from MyMemory. Both are free and need no key.
  */
+
+/** The languages of a request: the text's own, when the caller could tell, and the one wanted. */
+export interface Languages {
+  source?: string | null;
+  target?: string;
+}
+
+function checkLanguages({ source, target = DEFAULT_TARGET }: Languages): { source: string | null; target: string } {
+  if (!isTargetLanguage(target)) throw new HttpError(400, 'Choose a language to translate into.');
+  if (source && !/^[a-z]{2,3}(-[a-z]{2,4})?$/i.test(source)) throw new HttpError(400, 'Unknown source language.');
+  return { source: source || null, target };
+}
 
 export interface WordSense {
   /** noun, verb … */
@@ -33,9 +46,12 @@ export interface WordLookup {
   lemma: string | null;
   phonetic: string | null;
   english: WordSense[];
-  turkish: string[];
+  /** The word's language: the caller's, or the one the translation service detected */
+  source: string | null;
+  /** Empty when the word is already in the target language */
+  translations: string[];
   /** Why a part is empty: the service couldn't be reached or ran out of its daily quota */
-  errors: { english?: string; turkish?: string };
+  errors: { english?: string; translation?: string };
 }
 
 /** Overridable in tests. */
@@ -51,32 +67,38 @@ const MAX_TRANSLATIONS = 6;
 const TTL = 24 * 3600_000;
 const cache = new Map<string, { at: number; value: Promise<WordLookup> }>();
 
-
-export function lookupWord(raw: string): Promise<WordLookup> {
+export function lookupWord(raw: string, languages: Languages = {}): Promise<WordLookup> {
   const word = raw.trim().replace(/’/g, "'");
-  if (!WORD_RE.test(word) || word.length > 60) throw new HttpError(400, 'Not an English word');
-  const id = word.toLowerCase();
+  if (!WORD_RE.test(word) || word.length > 60) throw new HttpError(400, 'Not a word the dictionary can look up');
+  const { source, target } = checkLanguages(languages);
+  const id = `${source ?? ''}|${target}|${word.toLowerCase()}`;
   const hit = cache.get(id);
   if (hit && Date.now() - hit.at < TTL) return hit.value;
-  const value = lookup(word);
+  const value = lookup(word, source, target);
   const entry = { at: Date.now(), value };
   cache.set(id, entry);
   // A failed service is asked again next time rather than after a day
   value.then((r) => {
-    if (r.errors.english || r.errors.turkish) cache.delete(id);
+    if (r.errors.english || r.errors.translation) cache.delete(id);
   }, () => cache.delete(id));
   return value;
 }
 
-async function lookup(word: string): Promise<WordLookup> {
-  const [en, tr] = await Promise.all([englishFor(word).then(ok, fail), turkishFor(word).then(ok, fail)]);
+async function lookup(word: string, source: string | null, target: string): Promise<WordLookup> {
+  // The definitions are of English words: a German "Band" isn't the English one
+  const english = !source || sameLanguage(source, 'en');
+  const [en, tr] = await Promise.all([
+    (english ? englishFor(word) : Promise.resolve(null)).then(ok, fail),
+    translateWord(word, source, target).then(ok, fail),
+  ]);
   return {
     word,
     lemma: en.value?.lemma && en.value.lemma.toLowerCase() !== word.toLowerCase() ? en.value.lemma : null,
     phonetic: en.value?.phonetic ?? null,
     english: en.value?.senses ?? [],
-    turkish: tr.value ?? [],
-    errors: { english: en.error, turkish: tr.error },
+    source: tr.value?.source ?? source,
+    translations: tr.value?.translations ?? [],
+    errors: { english: en.error, translation: tr.error },
   };
 }
 
@@ -169,33 +191,49 @@ interface MyMemoryAnswer {
   responseStatus?: number | string;
   responseDetails?: string;
   quotaFinished?: boolean;
-  responseData?: { translatedText?: string };
+  responseData?: { translatedText?: string; detectedLanguage?: string };
   matches?: { segment?: string; translation?: string }[];
 }
 
-async function turkishFor(word: string): Promise<string[]> {
-  const { status, body } = await getJson(await myMemoryUrl(word));
+/** MyMemory's refusal when the language it detected is the one to translate into */
+const alreadyInTarget = (a: MyMemoryAnswer) => /TWO DISTINCT LANGUAGES/i.test(a.responseDetails ?? '');
+
+async function translateWord(word: string, source: string | null, target: string): Promise<{ source: string | null; translations: string[] }> {
+  if (source && sameLanguage(source, target)) return { source, translations: [] };
+  const { status, body } = await getJson(await myMemoryUrl(word, source, target));
   const a = (body ?? {}) as MyMemoryAnswer;
+  if (alreadyInTarget(a)) return { source: target, translations: [] };
   if (a.quotaFinished || status === 429 || Number(a.responseStatus) === 429) {
     throw new Error(QUOTA_MESSAGE);
   }
   if (status !== 200 || Number(a.responseStatus) !== 200) throw new Error(`The translation service answered with HTTP ${status}.`);
-  return parseMyMemory(word, a);
+  return { source: source ?? a.responseData?.detectedLanguage ?? null, translations: parseMyMemory(word, a, target) };
 }
 
 /** The translations of the word itself: MyMemory also returns phrases that merely contain it. */
-export function parseMyMemory(word: string, a: MyMemoryAnswer): string[] {
+export function parseMyMemory(word: string, a: MyMemoryAnswer, target = DEFAULT_TARGET): string[] {
   const norm = (s: string) => s.replace(/ /g, ' ').trim().toLocaleLowerCase('en');
-  const trNorm = (s: string) => s.replace(/ /g, ' ').trim().replace(/[.!?;:,]+$/, '');
+  // Some entries of the translation memory carry hyphenation marks ("wis~sen~schaft~lich")
+  const trNorm = (s: string) => s.replace(/ /g, ' ').trim().replace(/~/g, '').replace(/[.!?;:,]+$/, '');
+  // German nouns keep their capital
+  const lower = (s: string) => (target === 'de' ? s : s.toLocaleLowerCase(target));
   const out: string[] = [];
+  let unchanged = false;
   const add = (t?: string) => {
     if (!t) return;
     const s = trNorm(t);
-    if (!s || /MYMEMORY WARNING/i.test(s) || norm(s) === norm(word)) return;
-    if (!out.some((x) => x.toLocaleLowerCase('tr') === s.toLocaleLowerCase('tr'))) out.push(s.toLocaleLowerCase('tr'));
+    // "-wiss" is a piece of a word
+    if (!s || s.startsWith('-') || /MYMEMORY WARNING/i.test(s)) return;
+    if (norm(s) === norm(word)) {
+      unchanged = true;
+      return;
+    }
+    if (!out.some((x) => x.toLocaleLowerCase(target) === s.toLocaleLowerCase(target))) out.push(lower(s));
   };
   add(a.responseData?.translatedText);
   for (const m of a.matches ?? []) if (m.segment && norm(m.segment) === norm(word)) add(m.translation);
+  // The same word in both languages ("transition" in French)
+  if (!out.length && unchanged) out.push(word);
   return out.slice(0, MAX_TRANSLATIONS);
 }
 
@@ -233,17 +271,28 @@ export function chunkText(text: string): string[] {
   return out;
 }
 
-/** A selected passage in Turkish, from MyMemory. */
-export async function translatePassage(raw: string): Promise<{ turkish: string }> {
+export interface PassageTranslation {
+  /** The passage's language: the caller's, or the one the service detected */
+  source: string | null;
+  /** Null when the passage is already in the target language */
+  translation: string | null;
+}
+
+/** A selected passage in the target language, from MyMemory. */
+export async function translatePassage(raw: string, languages: Languages = {}): Promise<PassageTranslation> {
+  const { target, ...given } = checkLanguages(languages);
+  let source = given.source;
   const text = raw.replace(/\s+/g, ' ').trim();
   if (!text) throw new HttpError(400, 'Select some text first.');
   if (text.length > MAX_FREE_TEXT) {
-    throw new HttpError(413, 'The selection is too long for the free translation; select less, or use Ask AI.');
+    throw new HttpError(413, 'The selection is too long for the free translation; select less, or ask AI instead.');
   }
+  if (source && sameLanguage(source, target)) return { source, translation: null };
   const out: string[] = [];
   for (const piece of chunkText(text)) {
-    const { status, body } = await getJson(await myMemoryUrl(piece));
+    const { status, body } = await getJson(await myMemoryUrl(piece, source, target));
     const a = (body ?? {}) as MyMemoryAnswer;
+    if (alreadyInTarget(a)) return { source: target, translation: null };
     if (a.quotaFinished || status === 429 || Number(a.responseStatus) === 429) {
       throw new HttpError(429, QUOTA_MESSAGE);
     }
@@ -251,7 +300,10 @@ export async function translatePassage(raw: string): Promise<{ turkish: string }
     if (status !== 200 || Number(a.responseStatus) !== 200 || !t || /MYMEMORY WARNING/i.test(t)) {
       throw new HttpError(502, a.responseDetails || `The translation service answered with HTTP ${status}.`);
     }
+    // The first piece's language holds for the rest
+    source ??= a.responseData?.detectedLanguage ?? null;
     out.push(t);
   }
-  return { turkish: out.join(' ') };
+  // Chinese and Japanese put no space between sentences
+  return { source, translation: out.join(/^(zh|ja)/.test(target) ? '' : ' ') };
 }

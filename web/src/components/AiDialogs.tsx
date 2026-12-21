@@ -3,6 +3,7 @@ import { diffWords } from '../../../shared/diff.ts';
 import { api, type AgentInfo, type AgentModel, type AiProvider, type AiRoute, type AiSlot, type AiSource, type AiStatus, type Diagnostic, type FixEdit } from '../api';
 import { Dialog, useAsyncAction } from './Dialog';
 import { setPdfTranslate, usePdfTranslate } from '../lib/pdfTranslate';
+import { TargetLanguageSelect } from './TargetLanguage';
 import { keys } from '../lib/platform';
 
 /** Word-level diff: deletions in red strikethrough, insertions in green. */
@@ -206,10 +207,16 @@ export function AiSettingsDialog({ onChanged, onClose }: { onChanged: (s: Source
       <label className="check">
         <input type="checkbox" checked={pdfTranslate} onChange={(e) => setPdfTranslate(e.target.checked)} />
         <span>
-          <b>Translate text on the PDF into Turkish</b>: drag over a passage, or {keys('Alt+double-click')} a word. When off,
+          <b>Translate text on the PDF</b>: drag over a passage, or {keys('Alt+double-click')} a word. When off,
           dragging over the PDF does nothing and a double-click always jumps to the source line.
         </span>
       </label>
+      {pdfTranslate && (
+        <label className="translate-target">
+          Translate into <TargetLanguageSelect />
+          <span className="muted">The text's own language is detected.</span>
+        </label>
+      )}
     </Dialog>
   );
 }

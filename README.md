@@ -27,7 +27,7 @@ to different journal formats in one click.
   files itself with your own subscription, no API key. **▾** next to it picks the agent (Claude Code `claude`, Antigravity `agy`, Gemini CLI `gemini` or Codex CLI
   `codex`, whichever are installed), the model (Antigravity's list comes from `agy models`, shown as models with the
   effort levels each takes; any model name can be typed) and the effort level; empty means the agent's own default.
-  The choice is remembered per agent. Compile problems are fixed with the log panel's **✨ Fix** buttons, which use the
+  The choice is remembered per agent. Compile problems are fixed with the log panel's **Fix** buttons, which use the
   agent or API chosen for fixes in AI settings.
 
 **Projects and references (step 2)**
@@ -125,11 +125,11 @@ to different journal formats in one click.
 > automatically, so its checks are warnings based on Elsevier's general rules. Guidelines can change; check before you submit.
 
 **AI features (step 4: Claude, OpenAI or Gemini)**
-- **✨ Fix with AI**: "Fix errors with AI" appears in the log panel when compiling fails, and every error or warning row
-  has its own **✨ Fix** button (e.g. for overfull boxes or undefined references). Claude reads the file and the compiler
+- **Fix with AI**: "Fix errors with AI" appears in the log panel when compiling fails, and every error or warning row
+  has its own **Fix** button (e.g. for overfull boxes or undefined references). Claude reads the file and the compiler
   output and proposes the smallest fix, shown as a line-by-line diff; if you accept, it's applied in the editor (undo with
   Ctrl+Z). For harmless warnings it says so instead of changing anything.
-- **✨ AI assistant** (the button in the top bar, or <kbd>Ctrl+Shift+A</kbd> for the selected text or the paragraph at the
+- **AI assistant** (the button in the top bar, or <kbd>Ctrl+Shift+A</kbd> for the selected text or the paragraph at the
   cursor): one window and one conversation for questions, changes to the project and rewriting a passage. The
   conversation is kept until SynTeX is reloaded.
   - **Ask or say what to change**: "which references are never cited?", then "remove them from the .bib file". A coding
@@ -179,6 +179,11 @@ to different journal formats in one click.
 - With the cursor on a line, press **Alt+Enter** or click **Show in PDF →**: the PDF scrolls there and highlights the line.
 - Positions come from the last compile; unsaved changes can shift lines, so compile with Ctrl+S first.
   Clicking a compile error also highlights its line.
+
+**Translating text on the PDF (optional)**
+- Off by default; turn on **Translate text on the PDF** in AI settings. Then drag over a passage, or
+  <kbd>Alt</kbd>+double-click a word: its language is detected, and you choose the language to translate into in the popup
+  (remembered) or in the settings. The free translation sends the selected text to MyMemory; **Ask** uses your AI settings.
 
 **Working together through Google Drive (step 6)**
 - **☁ Drive** (top bar) → **Share with Google Drive** copies the open project to a `SynTeX – <project>` folder in your

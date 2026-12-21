@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Check } from '../convert/journals.ts';
 import type { Draft } from '../convert/parse.ts';
+import { DEFAULT_TARGET, isTargetLanguage, languageName } from '../../../shared/languages.ts';
 import { HttpError } from '../paths.ts';
 import { generateJson, streamText } from './llm.ts';
 import type { ProjectContext } from './projectContext.ts';
@@ -326,63 +327,77 @@ export async function reviewForJournal(
 
 // --- 4. A word in the PDF, in its sentence (Alt+double-click) ---------------------------------
 
-const WordSchema = z.object({
-  lemma: z.string().describe('The dictionary form of the word, e.g. "anneal" for "annealed"; the word itself if it is already one.'),
-  pos: z.string().describe('Part of speech in this sentence, in English: noun, verb, adjective, adverb …'),
-  turkish: z
-    .array(z.string())
-    .describe('Turkish equivalents of the word as used in this sentence, best first (1-4). Use the established Turkish term in the field when there is one.'),
-  turkish_note: z
-    .string()
-    .describe('In Turkish, one short sentence on what the word means here; empty if the translation says it all.'),
-  english: z.string().describe('In English, a plain definition of the word as used in this sentence (one sentence).'),
-  synonyms: z.array(z.string()).describe('Up to 4 English synonyms that would fit in this sentence; empty if none fit.'),
-});
-export type WordExplanation = z.infer<typeof WordSchema>;
+/** The language the popups translate into, by name for the prompts. */
+function targetName(target = DEFAULT_TARGET): string {
+  if (!isTargetLanguage(target)) throw new HttpError(400, 'Choose a language to translate into.');
+  return languageName(target);
+}
 
-const WORD_SYSTEM = `You are a bilingual (English–Turkish) dictionary for scientists reading physics, chemistry and nanoscience papers.
-You get one English word and the sentence it appears in, taken from a PDF (so it may have broken hyphenation, missing math or stray symbols).
+const wordSchema = (to: string) =>
+  z.object({
+    lemma: z.string().describe('The dictionary form of the word, e.g. "anneal" for "annealed"; the word itself if it is already one.'),
+    pos: z.string().describe('Part of speech in this sentence, in English: noun, verb, adjective, adverb …'),
+    translations: z
+      .array(z.string())
+      .describe(`${to} equivalents of the word as used in this sentence, best first (1-4). Use the established ${to} term in the field when there is one.`),
+    note: z
+      .string()
+      .describe(`In ${to}, one short sentence on what the word means here; empty if the translation says it all.`),
+    english: z.string().describe('In English, a plain definition of the word as used in this sentence (one sentence).'),
+    synonyms: z.array(z.string()).describe("Up to 4 synonyms in the word's own language that would fit in this sentence; empty if none fit."),
+  });
+export type WordExplanation = z.infer<ReturnType<typeof wordSchema>>;
+
+/** Established terms, as examples of what to use; only known well enough for Turkish */
+const termExamples = (to: string) =>
+  to === 'Turkish' ? ' (e.g. "annealing" → "tavlama", "bandgap" → "bant aralığı", "density functional theory" → "yoğunluk fonksiyoneli teorisi")' : '';
+
+const wordSystem = (to: string) => `You are a dictionary into ${to} for scientists reading physics, chemistry and nanoscience papers.
+You get one word and the sentence it appears in, taken from a PDF (so it may have broken hyphenation, missing math or stray symbols). Work out the language from the sentence.
 - Give the meaning the word has in this sentence and field, not a general list of meanings.
-- For technical terms, give the term Turkish scientists actually use (e.g. "annealing" → "tavlama", "bandgap" → "bant aralığı").
+- For technical terms, give the term scientists actually use in ${to}${termExamples(to)}.
 - Keep every answer short.`;
 
-export async function explainWord(input: { word?: string; context?: string }): Promise<WordExplanation> {
+export async function explainWord(input: { word?: string; context?: string; target?: string }): Promise<WordExplanation> {
   const word = (input.word ?? '').trim();
   if (!word || word.length > 60) throw new HttpError(400, 'No word to explain.');
+  const to = targetName(input.target);
   const context = (input.context ?? '').replace(/\s+/g, ' ').trim().slice(0, 1500);
   return generateJson(
     'rewrite',
     {
-      system: WORD_SYSTEM,
+      system: wordSystem(to),
       user: `<word>${word}</word>${context ? `\n\n<sentence>\n${context}\n</sentence>` : ''}`,
     },
-    WordSchema,
+    wordSchema(to),
     'translate',
   );
 }
 
 // --- 5. A passage selected in the PDF (drag) ---------------------------------
 
-const PassageSchema = z.object({
-  turkish: z.string().describe('The passage translated into natural, academic Turkish.'),
-  english: z
-    .string()
-    .describe('The passage explained in plain, simple English for a reader who finds it hard: what it says, 1-3 sentences.'),
-  terms: z
-    .array(z.object({ en: z.string(), tr: z.string() }))
-    .describe('The technical terms in the passage with the Turkish terms scientists use for them (at most 6); empty if none.'),
-});
-export type PassageExplanation = z.infer<typeof PassageSchema>;
+const passageSchema = (to: string) =>
+  z.object({
+    translation: z.string().describe(`The passage translated into natural, academic ${to}.`),
+    english: z
+      .string()
+      .describe('The passage explained in plain, simple English for a reader who finds it hard: what it says, 1-3 sentences.'),
+    terms: z
+      .array(z.object({ term: z.string(), translation: z.string() }))
+      .describe(`The technical terms in the passage, as written there, with the ${to} terms scientists use for them (at most 6); empty if none.`),
+  });
+export type PassageExplanation = z.infer<ReturnType<typeof passageSchema>>;
 
-const PASSAGE_SYSTEM = `You translate and explain passages from English physics, chemistry and nanoscience papers for a Turkish scientist.
+const passageSystem = (to: string) => `You translate passages from physics, chemistry and nanoscience papers into ${to} and explain them, for a scientist who reads ${to}.
 The passage was selected in a PDF, so it may have broken hyphenation, missing math or stray symbols (superscripts, citation numbers); read past them.
-- Translate faithfully into the Turkish used in Turkish scientific writing; keep numbers, units, symbols and chemical formulas as they are.
-- Use the established Turkish terms (e.g. "annealing" → "tavlama", "bandgap" → "bant aralığı", "density functional theory" → "yoğunluk fonksiyoneli teorisi").
+- Translate faithfully into the ${to} used in scientific writing; keep numbers, units, symbols and chemical formulas as they are.
+- Use the established ${to} terms${termExamples(to)}.
 - The plain-English explanation must not add claims the passage does not make.`;
 
-export async function explainPassage(input: { text?: string }): Promise<PassageExplanation> {
+export async function explainPassage(input: { text?: string; target?: string }): Promise<PassageExplanation> {
   const text = (input.text ?? '').replace(/\s+/g, ' ').trim();
   if (!text) throw new HttpError(400, 'Select some text first.');
   if (text.length > 8000) throw new HttpError(413, 'The selection is too long; select a paragraph or less.');
-  return generateJson('rewrite', { system: PASSAGE_SYSTEM, user: `<passage>\n${text}\n</passage>` }, PassageSchema, 'translate');
+  const to = targetName(input.target);
+  return generateJson('rewrite', { system: passageSystem(to), user: `<passage>\n${text}\n</passage>` }, passageSchema(to), 'translate');
 }

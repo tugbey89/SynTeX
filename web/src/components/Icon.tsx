@@ -1,5 +1,17 @@
 import type { ReactNode } from 'react';
 
+/**
+ * The mark of everything that uses AI: "AI" with a serif A, as in the logo, and a fountain pen for the
+ * I. Texts next to it needn't say AI again. `aiLines` adds the circuit lines, for larger places: below
+ * 16 px they blur.
+ */
+const AI = (
+  <g fill="currentColor" stroke="none" fillRule="evenodd">
+    <path d="M6.6 3h1.9l5 15.3h1.2V20H8.6v-1.7h1.7l-1-3.2H4.6l-1 3.2h1.7V20H.3v-1.7h1.3zM5.2 13.4h3.6L7 7.5z" />
+    <path d="M19.5 23l-3.7-7V3.5A1.5 1.5 0 0 1 17.3 2h4.4a1.5 1.5 0 0 1 1.5 1.5V16zM18.9 19.5h1.2v-4.2a1.7 1.7 0 1 0-1.2 0z" />
+  </g>
+);
+
 /** Line icons drawn for SynTeX on a 24×24 grid; they take the text colour (currentColor). */
 const PATHS: Record<string, ReactNode> = {
   play: <path d="M8 5.5v13l10.5-6.5z" />,
@@ -12,10 +24,18 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M19.5 19.5V15H15" />
     </>
   ),
-  sparkles: (
+  ai: AI,
+  aiLines: (
     <>
-      <path d="M11 3.5l1.7 4.6 4.6 1.7-4.6 1.7L11 16.1l-1.7-4.6-4.6-1.7 4.6-1.7z" />
-      <path d="M18.5 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" />
+      {AI}
+      <g strokeWidth={1.4} opacity={0.75}>
+        <path d="M24 5.5h2.5l2-2H30M24 10.5h6.5M23.6 15H26l2.5 2.5H30" />
+        <g fill="currentColor" stroke="none">
+          <circle cx="31" cy="3.5" r="1.5" />
+          <circle cx="32" cy="10.5" r="1.5" />
+          <circle cx="31" cy="17.5" r="1.5" />
+        </g>
+      </g>
     </>
   ),
   sliders: (
@@ -159,13 +179,17 @@ const PATHS: Record<string, ReactNode> = {
 
 export type IconName = keyof typeof PATHS;
 
+/** Icons wider than the grid: where they start, and their width */
+const WIDE: Partial<Record<IconName, [number, number]>> = { aiLines: [-0.5, 34.5] };
+
 export function Icon({ name, size = 16, className }: { name: IconName; size?: number; className?: string }) {
+  const [x, w] = WIDE[name] ?? [0, 24];
   return (
     <svg
       className={`icon-svg${className ? ` ${className}` : ''}`}
-      width={size}
+      width={(size * w) / 24}
       height={size}
-      viewBox="0 0 24 24"
+      viewBox={`${x} 0 ${w} 24`}
       fill="none"
       stroke="currentColor"
       strokeWidth={1.8}
