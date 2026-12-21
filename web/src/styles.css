@@ -1038,3 +1038,26 @@ a.cite-title:hover { text-decoration: underline; }
 .word-ai h4 + .word-def + h4 { margin-top: 6px; }
 .passage-terms { margin: 2px 0 0; padding-left: 18px; color: var(--text-soft); font-size: 12.5px; }
 .word-always { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; margin-left: auto; }
+
+/* --- Outline: the document's headings, at the bottom of the files column --- */
+.sidebar { display: flex; flex-direction: column; overflow: hidden; }
+.sidebar[hidden] { display: none; }
+.sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.outline { position: relative; flex: none; display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--border); }
+.outline.closed { height: auto; }
+.outline-resize { position: absolute; top: -3px; left: 0; right: 0; height: 6px; cursor: row-resize; z-index: 1; }
+.outline-resize:hover, body.dragging-row .outline-resize { background: var(--accent); opacity: 0.5; }
+.outline-title { cursor: pointer; user-select: none; flex: none; }
+.outline-title .count { font-size: 11px; color: var(--muted); text-transform: none; letter-spacing: 0; font-weight: 400; }
+.outline-chevron { margin-right: 4px; transition: transform 0.12s; }
+.outline-chevron.shut { transform: rotate(-90deg); }
+.outline-list { list-style: none; margin: 0; padding: 0 0 10px; overflow-y: auto; flex: 1; min-height: 0; }
+.outline-list li { display: flex; padding: 3px 12px; cursor: pointer; font-size: 12.5px; line-height: 1.35; border-left: 2px solid transparent; }
+.outline-list li:hover { background: var(--bg); }
+.outline-list li.current { border-left-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.outline-list li.lvl-0, .outline-list li.lvl-1 { font-weight: 600; }
+.outline-list li.lvl-2 { font-weight: 500; }
+.outline-list li.lvl-4, .outline-list li.lvl-5, .outline-list li.lvl-6 { color: var(--muted); font-size: 12px; }
+.outline-list li.current.lvl-4, .outline-list li.current.lvl-5, .outline-list li.current.lvl-6 { color: var(--accent); }
+.outline-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outline-empty { padding: 4px 14px 12px; font-size: 12px; }

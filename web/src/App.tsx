@@ -40,6 +40,8 @@ import { chatAgent, chosenEffort, currentAgent, loadAgentSettings, saveAgentSett
 import { Editor, applyLineEditsToText, type EditorHandle, type TextSelection } from './components/Editor';
 import { FilePreview } from './components/FilePreview';
 import { FileTree } from './components/FileTree';
+import { Outline } from './components/Outline';
+import { buildOutline, type OutlineItem } from './lib/outline';
 import { LogPanel } from './components/LogPanel';
 import { NewProjectDialog } from './components/NewProjectDialog';
 import { ProjectsDialog } from './components/ProjectsDialog';
@@ -182,6 +184,15 @@ export function App() {
   dirtyRef.current = dirty;
   const lastTex = useRef<string | null>(null);
   const autoTimer = useRef<number | undefined>(undefined);
+  /** Bumped when texts in `buffers` change, so the outline is built again */
+  const [textsVersion, setTextsVersion] = useState(0);
+  const outlineTimer = useRef<number | undefined>(undefined);
+  const textsChanged = useCallback((delay = 0) => {
+    clearTimeout(outlineTimer.current);
+    outlineTimer.current = window.setTimeout(() => setTextsVersion((v) => v + 1), delay);
+  }, []);
+  /** Line of the editor's cursor, to highlight its heading in the outline */
+  const [cursorLine, setCursorLine] = useState(1);
 
   const docId = useCallback((path: string) => `${project}/${path}`, [project]);
   const closeDialog = useCallback(() => setDialog(null), []);
@@ -332,13 +343,14 @@ export function App() {
             onDisk.current.set(f.path, text);
           }),
       );
+      if (!cancelled) textsChanged();
       const first = files.find((f) => f.path === main) ?? files.find((f) => f.type === 'text');
       if (first && !cancelled) await openFile(project, first);
     })().catch((e) => setMessage((e as Error).message));
     return () => {
       cancelled = true;
     };
-  }, [project, openFile, compileNow, refreshFiles]);
+  }, [project, openFile, compileNow, refreshFiles, textsChanged]);
 
   /** Set below: reloads files changed on disk (merging them into unsaved edits in a Drive project). */
   const syncFromDiskRef = useRef<() => Promise<void>>(async () => {});
@@ -441,6 +453,7 @@ export function App() {
     (text: string) => {
       if (!editorPath) return;
       buffers.current.set(editorPath, text);
+      if (editorPath.endsWith('.tex')) textsChanged(400);
       // Back to the saved text (undone with Ctrl+Z): nothing is left to save, so closing doesn't ask.
       if (text === onDisk.current.get(editorPath)) {
         if (dirtyRef.current.has(editorPath)) markClean([editorPath]);
@@ -456,7 +469,7 @@ export function App() {
         }, AUTO_SAVE_DELAY);
       }
     },
-    [editorPath, autoCompile, saveAndCompile, driveLinked, saveAll],
+    [editorPath, autoCompile, saveAndCompile, driveLinked, saveAll, textsChanged],
   );
 
   /** Entries of every .bib file, each file parsed again only when its text changed. */
@@ -1078,6 +1091,7 @@ export function App() {
       );
     }
     if (reloaded.length) markClean(reloaded);
+    if (reloaded.length || merged.length) textsChanged();
     if (listChanged) {
       setFiles(r.files);
       setMain(r.main);
@@ -1170,6 +1184,7 @@ export function App() {
   }, [project]);
   const onCursorLine = useCallback(
     (line: number) => {
+      setCursorLine(line);
       presence.current.file = editorPath;
       presence.current.line = line;
       sendPresence();
@@ -1563,6 +1578,58 @@ export function App() {
     }
   }, [project, pdfFile, editorPath]);
 
+  // --- Outline ---------------------------------------------------------------
+
+  /** Headings of the main file and the files it brings in (or of the open .tex file, without a main file) */
+  const outline = useMemo(() => {
+    const root = main ?? (editorPath?.endsWith('.tex') ? editorPath : null);
+    if (!root) return [];
+    return buildOutline(root, (path) => buffers.current.get(path));
+    // buffers isn't state: textsVersion, files and dirty say when its texts changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [main, editorPath, textsVersion, files, dirty]);
+
+  /** The heading the cursor is under: the last one in the open file at or above its line */
+  const outlineCurrent = useMemo(() => {
+    let found: OutlineItem | null = null;
+    for (const item of outline) if (item.file === editorPath && item.line <= cursorLine) found = item;
+    return found;
+  }, [outline, editorPath, cursorLine]);
+
+  /** Click on a heading: its line in the editor */
+  const openHeading = useCallback(
+    async (item: OutlineItem) => {
+      if (!project) return;
+      const f = files.find((x) => x.path === item.file);
+      if (!f) return;
+      if (f.path !== editorPath || selected !== f.path) await openFile(project, f);
+      setReveal({ line: item.line, nonce: Date.now() });
+    },
+    [project, files, editorPath, selected, openFile],
+  );
+
+  /** Ctrl+click on a heading: where it is in the PDF */
+  const headingInPdf = useCallback(
+    async (item: OutlineItem) => {
+      if (!project || !pdfFile) return;
+      try {
+        // The heading's own line may give no box (e.g. a \section{…} split over lines): try the next few.
+        for (let line = item.line; line <= item.line + 3; line++) {
+          const { boxes } = await api.synctexForward(project, pdfFile, item.file, line);
+          if (boxes.length) return pdfViewer.current?.showBoxes(boxes);
+        }
+        setMessage(
+          dirtyRef.current.size
+            ? keys('This heading wasn\'t found in the PDF. You have unsaved changes; compile with Ctrl+S first.')
+            : 'This heading wasn\'t found in the PDF.',
+        );
+      } catch (e) {
+        setMessage((e as Error).message);
+      }
+    },
+    [project, pdfFile],
+  );
+
   const jumpTo = useCallback(
     async (d: Diagnostic) => {
       if (!project || d.line === null) return;
@@ -1761,61 +1828,72 @@ export function App() {
 
       <div className="workspace">
         <aside className="sidebar" hidden={filesHidden}>
-          {peers.length > 0 && (
-            <div className="here-now">
-              <div className="sidebar-title">Here now</div>
-              <ul>
-                {peers.map((p) => (
-                  <li
-                    key={p.id}
-                    className={p.file && p.file === editorPath ? 'same-file' : ''}
-                    style={{ '--peer': p.color } as CSSProperties}
-                    onClick={() => goToPeer(p)}
-                    title={p.file ? `Go to ${p.file}${p.line ? `, line ${p.line}` : ''}` : undefined}
-                  >
-                    <span className="peer" style={{ background: p.color }}>
-                      {initials(p.name)}
-                    </span>
-                    <span className="here-now-text">
-                      <span className="here-now-name">{p.name}</span>
-                      <span className="here-now-where">
-                        {p.file ? `${p.file}${p.line ? ` · line ${p.line}` : ''}` : 'No file open'}
-                        {p.file && p.file === editorPath && <b> · your file</b>}
+          <div className="sidebar-scroll">
+            {peers.length > 0 && (
+              <div className="here-now">
+                <div className="sidebar-title">Here now</div>
+                <ul>
+                  {peers.map((p) => (
+                    <li
+                      key={p.id}
+                      className={p.file && p.file === editorPath ? 'same-file' : ''}
+                      style={{ '--peer': p.color } as CSSProperties}
+                      onClick={() => goToPeer(p)}
+                      title={p.file ? `Go to ${p.file}${p.line ? `, line ${p.line}` : ''}` : undefined}
+                    >
+                      <span className="peer" style={{ background: p.color }}>
+                        {initials(p.name)}
                       </span>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+                      <span className="here-now-text">
+                        <span className="here-now-name">{p.name}</span>
+                        <span className="here-now-where">
+                          {p.file ? `${p.file}${p.line ? ` · line ${p.line}` : ''}` : 'No file open'}
+                          {p.file && p.file === editorPath && <b> · your file</b>}
+                        </span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {project && (
+              <FileTree
+                key={project}
+                project={project}
+                files={files}
+                folders={folders}
+                openPath={selected}
+                main={main}
+                dirty={dirty}
+                onOpen={(f) => openFile(project, f)}
+                onNewFile={newFile}
+                onNewFolder={newFolder}
+                onUpload={upload}
+                onRename={renamePath}
+                onDelete={deletePath}
+                onDuplicate={duplicatePath}
+                onMove={moveInto}
+                onSetMain={setMainFile}
+                onDownload={downloadFile}
+                onCopyPath={copyPath}
+                insertTarget={editorPath?.endsWith('.tex') ? editorPath : null}
+                onInsert={(path) => {
+                  const text = referenceTo(path);
+                  if (text) editor.current?.insert(text.replace(/\n+$/, ''), true);
+                }}
+                canInsert={(path) => referenceTo(path) !== null}
+                onReveal={desktop?.showFolder && projectPath ? revealPath : undefined}
+                peers={peersByFile}
+              />
+            )}
+          </div>
           {project && (
-            <FileTree
-              key={project}
-              project={project}
-              files={files}
-              folders={folders}
-              openPath={selected}
-              main={main}
-              dirty={dirty}
-              onOpen={(f) => openFile(project, f)}
-              onNewFile={newFile}
-              onNewFolder={newFolder}
-              onUpload={upload}
-              onRename={renamePath}
-              onDelete={deletePath}
-              onDuplicate={duplicatePath}
-              onMove={moveInto}
-              onSetMain={setMainFile}
-              onDownload={downloadFile}
-              onCopyPath={copyPath}
-              insertTarget={editorPath?.endsWith('.tex') ? editorPath : null}
-              onInsert={(path) => {
-                const text = referenceTo(path);
-                if (text) editor.current?.insert(text.replace(/\n+$/, ''), true);
-              }}
-              canInsert={(path) => referenceTo(path) !== null}
-              onReveal={desktop?.showFolder && projectPath ? revealPath : undefined}
-              peers={peersByFile}
+            <Outline
+              items={outline}
+              current={outlineCurrent}
+              onOpen={openHeading}
+              onShowInPdf={headingInPdf}
+              pdfReady={!!pdfUrl}
             />
           )}
         </aside>
