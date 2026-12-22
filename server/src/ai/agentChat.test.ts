@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { agentChatArgs, agentChoice } from '../agents.ts';
+import { agentChatArgs, agentChoice, commandPrompt, promptFits } from '../agents.ts';
 import { listVersions } from '../history.ts';
 import { agentChat, chatMessage, ChatParser, compareSnapshots, noteSave, stopChat, undoChat, type ChatEvent, type Snapshot } from './agentChat.ts';
 
@@ -124,9 +124,11 @@ function standIn(): string {
   const js = join(bin, 'claude.mjs');
   writeFileSync(
     js,
-    `import { writeFileSync, rmSync, appendFileSync } from 'node:fs';
+    `import { writeFileSync, readFileSync, rmSync, appendFileSync } from 'node:fs';
 const say = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 appendFileSync(${JSON.stringify(join(bin, 'args.txt'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
+const inFile = /\\.syntex\\/agent\\/\\S+\\.md/.exec(process.argv.at(-1));
+if (inFile) writeFileSync(${JSON.stringify(join(bin, 'request.txt'))}, readFileSync(inFile[0]));
 say({ type: 'system', subtype: 'init', session_id: 'sess-1' });
 writeFileSync('main.tex', 'şeker\\n');
 if (process.argv.at(-1).includes('SLOW')) setInterval(() => {}, 1000);
@@ -216,6 +218,23 @@ test('an agent works on the project: changes listed, kept in History and undone;
   assert.deepEqual(stopped.map((e) => e.t), ['run', 'session', 'changes', 'done']);
   assert.deepEqual(stopped.at(-1), { t: 'done', stopped: true });
   assert.ok(Date.now() - t0 < 10_000, 'stops at once');
+
+  // Too long for a command line: handed over in a file, which is removed afterwards
+  for (const [f, s] of Object.entries(files)) writeFileSync(join(dir, f), s);
+  const long = `ş "quoted" \\ ${'ş'.repeat(7000)} end`;
+  const choice = agentChoice('claude', undefined, undefined)!;
+  if (await promptFits(choice, chatMessage({ message: long }))) {
+    assert.notEqual(process.platform, 'win32'); // elsewhere a chat message always fits
+    const big = await commandPrompt(choice, 'x'.repeat(200_000), dir);
+    assert.match(big.prompt, /\.syntex\/agent\/\S+\.md/);
+    await big.done();
+  } else {
+    const events2: ChatEvent[] = [];
+    for await (const e of agentChat(dir, { agent: 'claude', message: long }, async () => read(dir))) events2.push(e);
+    assert.deepEqual(events2.map((e) => e.t), ['run', 'session', 'delta', 'changes', 'done'], JSON.stringify(events2).slice(0, 500));
+    assert.ok(readFileSync(join(bin, 'request.txt'), 'utf8').endsWith(`Request: ${long}`));
+  }
+  assert.deepEqual(readdirSync(join(dir, '.syntex', 'agent')), []);
 });
 
 test('agents whose output SynTeX can\'t read stay in the terminal', async () => {

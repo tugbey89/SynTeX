@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { api, type AiReview, type CheckLevel, type ConvertOptions, type ConvertPreview, type ConvertTarget, type Journal } from '../api';
 import { Dialog, useAsyncAction } from './Dialog';
 import { Icon } from './Icon';
@@ -134,9 +134,15 @@ export function ConvertDialog({ project, main, images, files, beforeAnalyse, onO
   const runReview = () =>
     review.run(async () => setAiReview({ journal, result: await api.aiReview(project, main, journal) }));
 
+  /** The newest preview asked for: an answer for an earlier choice of journal isn't shown */
+  const asked = useRef(0);
   useEffect(() => {
-    api.journals().then(setJournals);
-    beforeAnalyse().then(() => setSaved(true));
+    void analyse.run(async () => {
+      const list = api.journals().then(setJournals);
+      await beforeAnalyse();
+      await list;
+      setSaved(true);
+    });
     // only on open
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -155,7 +161,15 @@ export function ConvertDialog({ project, main, images, files, beforeAnalyse, onO
     if (!saved) return;
     setDone(null);
     setOverwrite(false);
-    analyse.run(async () => setPreview(await api.convertPreview(project, main, journal, effectiveOptions)));
+    const n = ++asked.current;
+    analyse.run(async () => {
+      try {
+        const p = await api.convertPreview(project, main, journal, effectiveOptions);
+        if (n === asked.current) setPreview(p);
+      } catch (e) {
+        if (n === asked.current) throw e;
+      }
+    });
     localStorage.setItem('syntex.journal', journal);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saved, journal, optKey, project, main]);

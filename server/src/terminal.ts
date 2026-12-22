@@ -11,7 +11,7 @@ import { chmodSync, existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { platform } from 'node:os';
 import { dirname, join } from 'node:path';
-import { agentChoice, agentEnv, agentList, agentModels, agentShellArgs, findAgent } from './agents.ts';
+import { agentChoice, agentEnv, agentList, agentModels, agentShellArgs, commandPrompt, findAgent } from './agents.ts';
 import { findTectonic } from './compiler.ts';
 import { HttpError, projectDir } from './paths.ts';
 
@@ -124,7 +124,7 @@ const clampSize = (n: unknown, max: number) => Math.max(2, Math.min(max, Math.fl
 export async function registerTerminal(app: FastifyInstance) {
   await app.register(websocket, { options: { maxPayload: 1024 * 1024 } });
 
-  app.get('/api/agents', async () => ({ agents: agentList() }));
+  app.get('/api/agents', async () => ({ agents: await agentList() }));
   app.get<{ Params: { id: string } }>('/api/agents/:id/models', async (req, reply) => {
     const agent = findAgent(req.params.id);
     if (!agent) return reply.code(404).send({ error: 'Unknown agent' });
@@ -151,6 +151,8 @@ export async function registerTerminal(app: FastifyInstance) {
       const cwd = projectDir(req.params.project);
       let term: import('node-pty').IPty | null = null;
       let starting = false;
+      /** Removes the file a long request to an agent was put in */
+      let done = async () => {};
 
       const start = async (msg: Extract<ClientMessage, { type: 'start' }>) => {
         starting = true;
@@ -170,10 +172,12 @@ export async function registerTerminal(app: FastifyInstance) {
         const choice = msg.agent ? agentChoice(msg.agent.id, msg.agent.model, msg.agent.effort) : null;
         if (choice) {
           const task = asTask(msg.agent?.task);
-          const prompt = task ? selectionPrompt(task) : undefined;
+          let prompt = task ? selectionPrompt(task) : undefined;
+          if (prompt !== undefined) ({ prompt, done } = await commandPrompt(choice, prompt, cwd));
           Object.assign(env, agentEnv(choice, prompt));
           args = agentShellArgs(choice, shell, platform(), prompt !== undefined);
         }
+        if (socket.readyState !== socket.OPEN) return void done(); // closed meanwhile
         try {
           term = pty.spawn(shell.file, args, {
             name: 'xterm-256color',
@@ -195,6 +199,7 @@ export async function registerTerminal(app: FastifyInstance) {
           if (socket.readyState === socket.OPEN) socket.send(data);
         });
         term.onExit(({ exitCode }) => {
+          term = null; // writing to it or resizing it from now on would throw
           if (socket.readyState === socket.OPEN) socket.close(1000, `exit ${exitCode}`);
         });
       };
@@ -208,11 +213,23 @@ export async function registerTerminal(app: FastifyInstance) {
           return;
         }
         if (msg.type === 'start') {
-          if (!starting) void start(msg);
-        } else if (msg.type === 'input' && typeof msg.data === 'string') term?.write(msg.data);
-        else if (msg.type === 'resize') term?.resize(clampSize(msg.cols, 1000), clampSize(msg.rows, 500));
+          if (starting) return;
+          start(msg).catch((e: Error) => {
+            if (socket.readyState !== socket.OPEN) return;
+            socket.send(`\r\nCouldn't start the terminal: ${e.message}\r\n`);
+            socket.close(1011, 'start failed');
+          });
+          return;
+        }
+        try {
+          if (msg.type === 'input' && typeof msg.data === 'string') term?.write(msg.data);
+          else if (msg.type === 'resize') term?.resize(clampSize(msg.cols, 1000), clampSize(msg.rows, 500));
+        } catch {
+          /* the shell has just ended */
+        }
       });
       socket.on('close', () => {
+        void done();
         try {
           term?.kill();
         } catch {

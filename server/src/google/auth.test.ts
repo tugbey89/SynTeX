@@ -56,6 +56,29 @@ test('Google sign-in: PKCE and state, token kept private, refreshed, revoked on 
     auth.resetAuthCache();
     assert.equal(await auth.accessToken(), 'fresh-token');
 
+    // Disconnected while Google is still answering a refresh: stays disconnected
+    writeFileSync(process.env.SYNTEX_GOOGLE_TOKEN_FILE!, JSON.stringify({ ...stored, expiresAt: Date.now() - 1 }));
+    auth.resetAuthCache();
+    let release = () => {};
+    fake.hold = new Promise((r) => (release = r));
+    const asked = fake.tokenRequests.length;
+    const refreshed = assert.rejects(auth.accessToken(), /Not connected/);
+    while (fake.tokenRequests.length === asked) await new Promise((r) => setTimeout(r, 5));
+    await auth.disconnect();
+    release();
+    await refreshed;
+    assert.ok(!existsSync(process.env.SYNTEX_GOOGLE_TOKEN_FILE!));
+    assert.equal(await auth.account(), null);
+
+    // Offline: told apart from a refused token, and the connection is kept
+    writeFileSync(process.env.SYNTEX_GOOGLE_TOKEN_FILE!, JSON.stringify({ ...stored, expiresAt: Date.now() - 1 }));
+    auth.resetAuthCache();
+    process.env.SYNTEX_GOOGLE_TEST_BASE = 'http://127.0.0.1:1';
+    await assert.rejects(auth.accessToken(), auth.OfflineError);
+    assert.ok(existsSync(process.env.SYNTEX_GOOGLE_TOKEN_FILE!));
+    process.env.SYNTEX_GOOGLE_TEST_BASE = fake.url;
+    assert.match(auth.offline(new DOMException('x', 'TimeoutError')).message, /didn't answer in time/);
+
     await auth.disconnect();
     assert.ok(fake.tokenRequests.some((r) => r.revoked === 'refresh-1'));
     assert.ok(!existsSync(process.env.SYNTEX_GOOGLE_TOKEN_FILE!));

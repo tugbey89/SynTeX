@@ -29,6 +29,8 @@ export interface FakeGoogle {
   maxRevisionAge: number;
   requests: string[];
   tokenRequests: Record<string, string>[];
+  /** Answers to token requests wait for this */
+  hold?: Promise<void>;
   /** Simulates another SynTeX (or anyone) uploading new content. */
   upload(id: string, text: string, appProperties?: Record<string, string>): void;
   /** A Google Doc, as earlier versions of SynTeX made them. */
@@ -108,6 +110,7 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
       if (path === '/oauth/token') {
         const form = new URLSearchParams(body.toString());
         fake.tokenRequests.push(Object.fromEntries(form));
+        await fake.hold;
         if (form.get('grant_type') === 'authorization_code') {
           const code = form.get('code');
           if (code !== 'good-code' && code !== 'no-drive-code') return send(400, { error: 'invalid_grant', error_description: 'Bad code' });

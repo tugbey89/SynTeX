@@ -113,9 +113,10 @@ export function registerGoogle(app: FastifyInstance, readMain: (dir: string) => 
   app.delete<P>('/api/projects/:project/gdrive', async (req) => {
     const dir = projectDir(req.params.project);
     if (!readState(dir)) throw new HttpError(404, 'This project isn\'t shared with Google Drive');
-    await unlinkDrive(dir);
-    // Stopped on purpose: automatic backup leaves it alone from now on.
+    // Stopped on purpose: automatic backup leaves it alone from now on (first, so it can't share it
+    // again in between).
     await skipFolder(dir);
+    await unlinkDrive(dir);
     return { ok: true };
   });
 

@@ -1,8 +1,9 @@
 // Opening folders outside the projects folder as projects ("Open folder").
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, parse, resolve } from 'node:path';
+import { writeJson } from './jsonFile.ts';
 import { HttpError, LINKS_FILE, PROJECTS_DIR, isValidProjectName, readLinks, samePath } from './paths.ts';
 
 export interface ProjectInfo {
@@ -15,10 +16,7 @@ export interface ProjectInfo {
   missing?: boolean;
 }
 
-async function writeLinks(projects: Record<string, string>) {
-  await mkdir(dirname(LINKS_FILE), { recursive: true });
-  await writeFile(LINKS_FILE, JSON.stringify({ projects }, null, 2) + '\n', { mode: 0o600 });
-}
+export const writeLinks = (projects: Record<string, string>) => writeJson(LINKS_FILE, { projects });
 
 export async function listProjects(): Promise<ProjectInfo[]> {
   await mkdir(PROJECTS_DIR, { recursive: true });

@@ -1,11 +1,12 @@
 // The Projects screen: every project with when it was last opened and changed, and renaming,
 // duplicating and removing projects.
 import { existsSync, readFileSync } from 'node:fs';
-import { cp, mkdir, readdir, rename, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, rename, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { flushBeforeCompile, stopEngine } from './google/sync.ts';
-import { listProjects, type ProjectInfo } from './links.ts';
-import { HttpError, LINKS_FILE, PROJECTS_DIR, isPortableProjectName, projectDir, readLinks } from './paths.ts';
+import { flushBeforeCompile, withoutEngine } from './google/sync.ts';
+import { writeJson } from './jsonFile.ts';
+import { listProjects, writeLinks, type ProjectInfo } from './links.ts';
+import { HttpError, LINKS_FILE, PROJECTS_DIR, isPortableProjectName, projectDir, readLinks, samePath } from './paths.ts';
 
 /** When each project was last opened (name → ms), kept next to the list of outside folders. */
 export const RECENT_FILE = process.env.SYNTEX_RECENT ?? join(dirname(LINKS_FILE), 'recent-projects.json');
@@ -32,10 +33,7 @@ function readRecent(): Record<string, number> {
   }
 }
 
-async function writeRecent(recent: Record<string, number>) {
-  await mkdir(dirname(RECENT_FILE), { recursive: true });
-  await writeFile(RECENT_FILE, JSON.stringify(recent, null, 2) + '\n', { mode: 0o600 });
-}
+const writeRecent = (recent: Record<string, number>) => writeJson(RECENT_FILE, recent);
 
 function readHidden(): string[] {
   try {
@@ -46,10 +44,7 @@ function readHidden(): string[] {
   }
 }
 
-async function writeHidden(hidden: string[]) {
-  await mkdir(dirname(MENU_FILE), { recursive: true });
-  await writeFile(MENU_FILE, JSON.stringify({ hidden: [...new Set(hidden)].sort() }, null, 2) + '\n', { mode: 0o600 });
-}
+const writeHidden = (hidden: string[]) => writeJson(MENU_FILE, { hidden: [...new Set(hidden)].sort() });
 
 /** Takes projects off the top bar's project menu; nothing is deleted or moved. */
 export async function hideFromMenu(names: string[]) {
@@ -64,10 +59,6 @@ async function moveHidden(from: string, to: string | null) {
   await writeHidden([...hidden.filter((n) => n !== from), ...(to ? [to] : [])]);
 }
 
-async function writeLinks(projects: Record<string, string>) {
-  await mkdir(dirname(LINKS_FILE), { recursive: true });
-  await writeFile(LINKS_FILE, JSON.stringify({ projects }, null, 2) + '\n', { mode: 0o600 });
-}
 
 /** The newest change among the project's top-level files and folders; cheap enough for a list. */
 async function lastModified(dir: string): Promise<number | undefined> {
@@ -107,22 +98,26 @@ export async function markOpened(name: string) {
   await moveHidden(name, null);
 }
 
-function checkNewName(name: string) {
+/** Checks a name for a new project, or the new name of the project `from`. */
+export function checkNewName(name: string, from?: string) {
   if (!isPortableProjectName(name)) {
     throw new HttpError(
       400,
       'Project names must start with a letter or digit, may only contain letters, digits, spaces, . _ - and can\'t end with a dot or a space',
     );
   }
-  if (existsSync(resolve(PROJECTS_DIR, name)) || name in readLinks()) {
+  const folder = resolve(PROJECTS_DIR, name);
+  // On Windows and macOS "thesis" → "Thesis" is the same folder, so it exists already; allow that rename.
+  const itself = from !== undefined && samePath(resolve(PROJECTS_DIR, from), folder);
+  if ((existsSync(folder) && !itself) || name in readLinks()) {
     throw new HttpError(409, `A project named "${name}" already exists`);
   }
 }
 
-/** Lets Drive sync send what's pending, then stops it, before the folder moves. */
-async function quiesce(dir: string) {
+/** Lets Drive sync send what's pending, then does `work` (moving the folder) with sync stopped. */
+async function whileQuiet<T>(dir: string, work: () => Promise<T>): Promise<T> {
   await flushBeforeCompile(dir, 10_000).catch(() => {});
-  stopEngine(dir);
+  return withoutEngine(dir, work);
 }
 
 /**
@@ -134,10 +129,9 @@ export async function renameProject(from: string, to: string): Promise<void> {
   if (to === from) return;
   const links = readLinks();
   const managed = resolve(PROJECTS_DIR, from);
-  checkNewName(to);
+  checkNewName(to, from);
   if (existsSync(managed)) {
-    await quiesce(managed);
-    await rename(managed, resolve(PROJECTS_DIR, to));
+    await whileQuiet(managed, () => rename(managed, resolve(PROJECTS_DIR, to)));
   } else if (from in links) {
     links[to] = links[from];
     delete links[from];
@@ -181,7 +175,6 @@ export async function trashProject(name: string): Promise<{ trashedTo?: string }
   // A project in the projects folder wins over an outside folder of the same name, as in the list.
   if (existsSync(managed)) {
     projectDir(name); // validates the name
-    await quiesce(managed);
     const trash = join(PROJECTS_DIR, '.trash');
     await mkdir(trash, { recursive: true });
     // Local time, as the file manager shows it: "paper 2026-12-13 19-17"
@@ -189,12 +182,15 @@ export async function trashProject(name: string): Promise<{ trashedTo?: string }
     const two = (n: number) => String(n).padStart(2, '0');
     const stamp = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}`;
     const target = join(trash, `${name} ${stamp}`);
-    await rename(managed, target);
+    await whileQuiet(managed, () => rename(managed, target));
     result = { trashedTo: relative(PROJECTS_DIR, target).split(sep).join('/') };
   } else if (name in links) {
-    if (existsSync(links[name])) await quiesce(links[name]);
-    delete links[name];
-    await writeLinks(links);
+    const remove = async () => {
+      delete links[name];
+      await writeLinks(links);
+    };
+    if (existsSync(links[name])) await whileQuiet(links[name], remove);
+    else await remove();
   } else {
     throw new HttpError(404, `Project not found: ${name}`);
   }

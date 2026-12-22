@@ -1,11 +1,12 @@
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { parseBib, type BibEntry } from '../../../shared/bibtex.ts';
 import { linkFolder } from '../links.ts';
 import { keepOriginal, recordVersion } from '../history.ts';
-import { HttpError, PROJECTS_DIR, checkNewPath, isInside, isValidProjectName, safeJoin, samePath } from '../paths.ts';
+import { HttpError, PROJECTS_DIR, checkNewPath, isInside, isValidProjectName, readLinks, safeJoin, samePath } from '../paths.ts';
+import { readTextFile, writeTextFile } from '../text.ts';
 import { JOURNALS, introWordCount, sectionHeadings, type Check, type ConvertOptions, type JournalProfile } from './journals.ts';
 import { maskComments, wordStats } from './latex.ts';
 import { parseDraft, type Draft } from './parse.ts';
@@ -57,7 +58,7 @@ async function expandInputs(dir: string, mainFile: string, tex: string, depth = 
     let rel = m[1].trim();
     if (!/\.tex$/.test(rel)) rel += '.tex';
     try {
-      const sub = await readFile(safeJoin(dir, besideMain(mainFile, rel)), 'utf8');
+      const sub = await readTextFile(safeJoin(dir, besideMain(mainFile, rel)));
       out += await expandInputs(dir, mainFile, sub, depth + 1);
     } catch {
       out += m[0];
@@ -71,7 +72,7 @@ async function loadBib(dir: string, mainFile: string, files: string[]): Promise<
   const entries: BibEntry[] = [];
   for (const f of files) {
     try {
-      entries.push(...parseBib(await readFile(safeJoin(dir, besideMain(mainFile, `${f}.bib`)), 'utf8')));
+      entries.push(...parseBib(await readTextFile(safeJoin(dir, besideMain(mainFile, `${f}.bib`)))));
     } catch {
       /* if the file is missing, the checks report it as a missing citation */
     }
@@ -105,7 +106,7 @@ async function bibsBesideMain(dir: string, mainFile: string): Promise<string[]> 
 }
 
 export async function analyse(dir: string, mainFile: string, j: JournalProfile, options: ConvertOptions) {
-  const text = await readFile(safeJoin(dir, mainFile), 'utf8');
+  const text = await readTextFile(safeJoin(dir, mainFile));
   // An empty main file (a new project) gets the journal's skeleton instead of a conversion.
   const blank = isBlank(text);
   let draft: Draft;
@@ -238,6 +239,10 @@ export async function convertProject(
   if (!isValidProjectName(name)) throw new HttpError(400, `Invalid output project name: ${name}`);
   const target = outputFolder(dir, name);
   if (samePath(target, dir)) throw new HttpError(400, 'Source and target project are the same');
+  // In the projects folder it would hide a folder from elsewhere listed under the same name.
+  if (samePath(dirname(target), resolve(PROJECTS_DIR)) && name in readLinks()) {
+    throw new HttpError(409, `A project named "${name}" (a folder from elsewhere) is in the project list already; rename that one first.`);
+  }
   if (existsSync(target)) {
     if (!overwrite) throw new HttpError(409, `"${displayPath(target)}" already exists`);
     await toTrash(target);
@@ -249,9 +254,8 @@ export async function convertProject(
     filter: (src) => !isInside(src, join(dir, '.syntex')) && !isInside(src, join(dir, '.git')),
   });
   // The main file is rewritten under the same name; other files (figures, .bib, \inputs) are already copied.
-  const mainOut = safeJoin(target, mainFile);
-  await mkdir(dirname(mainOut), { recursive: true });
-  await writeFile(mainOut, tex, 'utf8');
+  safeJoin(target, mainFile); // inside the copy
+  writeTextFile(target, mainFile, tex);
   if (blank) await addSkeletonBib(target, mainFile, draft);
   await mkdir(join(target, '.syntex'), { recursive: true });
   await writeFile(
@@ -302,9 +306,9 @@ export async function convertInPlace(
   if (existsSync(full)) {
     // History is a safety net: a failure there must not stop the conversion.
     await keepOriginal(dir, rel, full).catch(() => {});
-    await recordVersion(dir, rel, await readFile(full, 'utf8'), 'convert').catch(() => {});
+    await recordVersion(dir, rel, await readTextFile(full), 'convert').catch(() => {});
   }
-  await writeFile(full, tex, 'utf8');
+  writeTextFile(dir, rel, tex);
   if (blank) await addSkeletonBib(dir, rel, draft);
   await recordVersion(dir, rel, tex).catch(() => {});
   return { file: rel, checks: sortChecks(checks), notes: [...draft.notes, ...notes] };

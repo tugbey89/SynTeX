@@ -1,6 +1,6 @@
 import Fastify, { type FastifyReply } from 'fastify';
 import fastifyStatic from '@fastify/static';
-import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { copyFile, cp, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
@@ -22,14 +22,14 @@ import {
   TEMPLATES_DIR,
   WEB_DIST,
   checkNewPath,
-  isPortableProjectName,
   projectDir,
   safeJoin,
   samePath,
 } from './paths.ts';
 import { keepOriginal, listVersions, moveHistory, readVersion, recordVersion } from './history.ts';
 import { linkFolder, unlinkProject } from './links.ts';
-import { duplicateProject, hideFromMenu, listProjectSummaries, markOpened, renameProject, trashProject } from './projects.ts';
+import { writeJson } from './jsonFile.ts';
+import { checkNewName, duplicateProject, hideFromMenu, listProjectSummaries, markOpened, renameProject, trashProject } from './projects.ts';
 import { forwardSearch, inverseSearch, loadSynctex } from './synctex.ts';
 import { isSameOrigin, registerTerminal } from './terminal.ts';
 import { applyUpdate, checkForUpdates } from './update.ts';
@@ -38,6 +38,7 @@ import { flushAllEngines, flushBeforeCompile, stopAllEngines } from './google/sy
 import { startBackup, stopBackup } from './google/backup.ts';
 import { createHash } from 'node:crypto';
 import { TEMPLATES } from './templates.ts';
+import { readTextFile, readTextFileSync, toLF, writeTextFile } from './text.ts';
 
 const PORT = Number(process.env.SYNTEX_PORT ?? 3001);
 const HOST = '127.0.0.1'; // reachable only from this computer
@@ -146,10 +147,7 @@ async function readConfig(dir: string): Promise<ProjectConfig> {
   }
 }
 
-async function writeConfig(dir: string, cfg: ProjectConfig) {
-  await mkdir(join(dir, '.syntex'), { recursive: true });
-  await writeFile(join(dir, '.syntex', 'config.json'), JSON.stringify(cfg, null, 2));
-}
+const writeConfig = (dir: string, cfg: ProjectConfig) => writeJson(join(dir, '.syntex', 'config.json'), cfg, 0o644);
 
 function requirePath(path: string | undefined): string {
   if (!path || !path.trim()) throw new HttpError(400, 'path is required');
@@ -245,14 +243,8 @@ app.delete<P>('/api/projects/:project/link', async (req) => {
 
 app.post<{ Body: { name?: string; template?: string } }>('/api/projects', async (req) => {
   const name = (req.body?.name ?? '').trim();
-  if (!isPortableProjectName(name)) {
-    throw new HttpError(
-      400,
-      'Project names must start with a letter or digit, may only contain letters, digits, spaces, . _ - and can\'t end with a dot or a space',
-    );
-  }
+  checkNewName(name);
   const dir = resolve(PROJECTS_DIR, name);
-  if (existsSync(dir)) throw new HttpError(409, `A project named "${name}" already exists`);
   const tpl = TEMPLATES[req.body?.template ?? 'article'];
   if (!tpl) throw new HttpError(400, 'Unknown template');
   if (tpl.dir) await cp(join(TEMPLATES_DIR, tpl.dir), dir, { recursive: true, errorOnExist: true, force: false });
@@ -310,7 +302,7 @@ app.get<PF & { Querystring: { download?: string } }>('/api/projects/:project/fil
       .header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(basename(full))}`);
     return reply.send(createReadStream(full));
   }
-  if (TEXT_EXT.has(ext)) return { content: await readFile(full, 'utf8') };
+  if (TEXT_EXT.has(ext)) return { content: await readTextFile(full) };
   reply.type(MIME[ext] ?? 'application/octet-stream').header('Cache-Control', 'no-cache');
   return reply.send(createReadStream(full));
 });
@@ -328,12 +320,13 @@ app.put<PF & { Body: { content: string; create?: boolean; ifMatch?: string } }>(
   // Checking and writing happen without a pause in between, so a write from Drive sync (in this
   // same process) can't land after the check and then be overwritten.
   if (typeof req.body.ifMatch === 'string' && existsSync(full)) {
-    const now = createHash('sha1').update(readFileSync(full, 'utf8')).digest('hex');
+    const now = createHash('sha1').update(readTextFileSync(full)).digest('hex');
     if (now !== req.body.ifMatch) return reply.code(409).send({ error: 'The file changed on disk', changed: true });
   }
-  writeFileSync(full, req.body.content, 'utf8');
+  // The editor's text has \n line ends; a file with \r\n keeps them.
+  writeTextFile(dir, rel, req.body.content);
   noteSave(dir, rel);
-  await history(() => recordVersion(dir, rel, req.body.content));
+  await history(() => recordVersion(dir, rel, toLF(req.body.content)));
   return { ok: true };
 });
 
@@ -578,7 +571,7 @@ async function aiContext(project: string, file: string | undefined, instruction:
   const all = await listFiles(dir);
   const text = all.filter((f) => f.type === 'text' && f.size < 2_000_000);
   const files = (
-    await Promise.all(text.map(async (f) => ({ path: f.path, text: await readFile(join(dir, f.path), 'utf8').catch(() => null) })))
+    await Promise.all(text.map(async (f) => ({ path: f.path, text: await readTextFile(join(dir, f.path)).catch(() => null) })))
   ).filter((f): f is ProjectFile => f.text !== null);
   const binaries = question ? all.filter((f) => f.type !== 'text').map((f) => f.path) : undefined;
   return projectContext(files, { current: file, instruction, question, binaries });
@@ -586,6 +579,11 @@ async function aiContext(project: string, file: string | undefined, instruction:
 
 /** Sends events as they come, one JSON object per line (… delta / done / error). */
 async function sendEvents(reply: FastifyReply, gen: AsyncGenerator<{ t: string }>) {
+  // The page may go away before anything reads the stream below, and nobody would end `gen` then:
+  // an agent's project would stay "being worked on".
+  const end = () => void gen.return(undefined).catch(() => {});
+  if (reply.raw.destroyed) end();
+  reply.raw.on('close', end);
   let first: IteratorResult<{ t: string }>;
   try {
     first = await gen.next(); // validation and connection errors come back as HTTP errors
@@ -632,7 +630,7 @@ async function projectSnapshot(dir: string): Promise<Snapshot> {
   const snap: Snapshot = { text: new Map(), other: new Map() };
   await Promise.all(
     (await listFiles(dir)).map(async (f) => {
-      const text = f.type === 'text' && f.size < 2_000_000 ? await readFile(join(dir, f.path), 'utf8').catch(() => null) : null;
+      const text = f.type === 'text' && f.size < 2_000_000 ? await readTextFile(join(dir, f.path)).catch(() => null) : null;
       if (text !== null) snap.text.set(f.path, text);
       else snap.other.set(f.path, `${f.size} ${f.mtime}`);
     }),
@@ -742,7 +740,7 @@ app.get<P & { Querystring: { main?: string; page?: string; x?: string; y?: strin
     if (result) {
       // TeX sometimes records the blank line ending a paragraph (\maketitle, bibliography): move up to a non-blank line
       try {
-        const lines = (await readFile(safeJoin(projectDir(req.params.project), result.file), 'utf8')).split('\n');
+        const lines = (await readTextFile(safeJoin(projectDir(req.params.project), result.file))).split('\n');
         while (result.line > 1 && !lines[result.line - 1]?.trim()) result.line--;
       } catch {
         /* if the file can't be read, return the line as is */

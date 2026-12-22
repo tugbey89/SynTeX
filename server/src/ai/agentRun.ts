@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { platform, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { agentChoice, agentEnv, agentPrintArgs, installedAgents } from '../agents.ts';
+import { agentChoice, agentEnv, agentPrintArgs, installedAgents, promptFits } from '../agents.ts';
 import { HttpError } from '../paths.ts';
 import { defaultShell } from '../terminal.ts';
 import type { AiRoute } from './client.ts';
@@ -18,8 +18,7 @@ import type { Prompt } from './llm.ts';
 
 type AgentRoute = Extract<AiRoute, { via: 'agent' }>;
 
-/** One command-line argument may not be longer (Linux: 128 KiB); longer prompts go in a file. */
-const MAX_ARG = 100_000;
+
 /** An agent that hasn't answered by then is stopped. */
 const TIMEOUT_MS = 10 * 60_000;
 
@@ -42,17 +41,17 @@ export async function* runAgent(route: AgentRoute, message: string): AsyncGenera
   const choice = agentChoice(route.agent, route.model, route.effort);
   if (!choice) throw new HttpError(400, `Unknown agent: ${route.agent}`);
   const name = choice.agent.name;
-  if (!installedAgents().has(choice.agent.id)) {
+  if (!(await installedAgents()).has(choice.agent.id)) {
     throw new HttpError(400, `${name} isn't installed on this computer (${choice.agent.site}). Choose another one in AI settings.`);
   }
 
   const cwd = await mkdtemp(join(tmpdir(), 'syntex-ai-'));
   let prompt = message;
-  if (Buffer.byteLength(message) > MAX_ARG) {
-    await writeFile(join(cwd, 'request.md'), message);
-    prompt = 'Read the file request.md in the current folder and do exactly what it asks. Reply with what it asks for only.';
-  }
   try {
+    if (!(await promptFits(choice, message))) {
+      await writeFile(join(cwd, 'request.md'), message);
+      prompt = 'Read the whole file request.md in the current folder and do exactly what it asks (reading that file is the only tool use needed). Reply with what it asks for only.';
+    }
     yield* agentProcess({ name, args: agentPrintArgs(choice, defaultShell()), env: agentEnv(choice, prompt), cwd, timeoutMs: TIMEOUT_MS });
   } finally {
     await rm(cwd, { recursive: true, force: true }).catch(() => {});

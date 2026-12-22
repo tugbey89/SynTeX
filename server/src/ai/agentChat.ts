@@ -11,11 +11,11 @@
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
-import { agentChatArgs, agentChoice, agentEnv, installedAgents, type AgentChoice } from '../agents.ts';
+import { rm } from 'node:fs/promises';
+import { agentChatArgs, agentChoice, agentEnv, commandPrompt, installedAgents, type AgentChoice } from '../agents.ts';
 import { recordVersion } from '../history.ts';
 import { HttpError, safeJoin } from '../paths.ts';
+import { readTextFile, writeTextFile } from '../text.ts';
 import { defaultShell } from '../terminal.ts';
 import { agentProcess } from './agentRun.ts';
 
@@ -275,10 +275,10 @@ export function stopChat(dir: string) {
   working.get(dir)?.stop.abort();
 }
 
-function chatChoice(input: ChatInput): AgentChoice {
+async function chatChoice(input: ChatInput): Promise<AgentChoice> {
   const choice = agentChoice(input.agent, input.model, input.effort);
   if (!choice?.agent.chatArgs) throw new HttpError(400, `${choice?.agent.name ?? 'This agent'} can't be used here; start it in the terminal.`);
-  if (!installedAgents().has(choice.agent.id)) throw new HttpError(400, `${choice.agent.name} isn't installed on this computer (${choice.agent.site}).`);
+  if (!(await installedAgents()).has(choice.agent.id)) throw new HttpError(400, `${choice.agent.name} isn't installed on this computer (${choice.agent.site}).`);
   return choice;
 }
 
@@ -288,7 +288,7 @@ function chatChoice(input: ChatInput): AgentChoice {
  */
 export async function* agentChat(dir: string, input: ChatInput, snapshot: () => Promise<Snapshot>, closed?: AbortSignal): AsyncGenerator<ChatEvent> {
   const message = chatMessage(input);
-  const choice = chatChoice(input);
+  const choice = await chatChoice(input);
   const { name } = choice.agent;
   if (input.session && !SESSION_RE.test(input.session)) throw new HttpError(400, 'Unknown conversation');
   if (working.has(dir)) throw new HttpError(409, 'An agent is already working on this project. Wait for it to finish or stop it.');
@@ -302,6 +302,7 @@ export async function* agentChat(dir: string, input: ChatInput, snapshot: () => 
   if (closed?.aborted) stop.abort();
 
   let before: Snapshot | null = null;
+  let done = async () => {};
   /** Compares the files, keeps the earlier texts in History and makes the run undoable (once) */
   const collect = async () => {
     if (!before) return;
@@ -329,10 +330,12 @@ export async function* agentChat(dir: string, input: ChatInput, snapshot: () => 
     let failed: Error | null = null;
     let said = false;
     try {
+      const command = await commandPrompt(choice, message, dir);
+      done = command.done;
       const out = agentProcess({
         name,
         args: agentChatArgs(choice, defaultShell(), input.session, undefined, !!input.answerOnly),
-        env: agentEnv(choice, message),
+        env: agentEnv(choice, command.prompt),
         cwd: dir,
         timeoutMs: TIMEOUT_MS,
         signal: stop.signal,
@@ -370,6 +373,7 @@ export async function* agentChat(dir: string, input: ChatInput, snapshot: () => 
     closed?.removeEventListener('abort', onClosed);
     await collect().catch(() => {});
     working.delete(dir);
+    await done();
   }
 }
 
@@ -397,7 +401,7 @@ export async function undoChat(dir: string, id: string): Promise<{ undone: strin
   const skipped: string[] = [];
   for (const c of run.changes) {
     const full = safeJoin(dir, c.path);
-    const now = existsSync(full) ? await readFile(full, 'utf8').catch(() => null) : undefined;
+    const now = existsSync(full) ? await readTextFile(full).catch(() => null) : undefined;
     const text = c.kind === 'created' ? c.after !== undefined : c.kind === 'deleted' ? c.before !== undefined : c.before !== undefined && c.after !== undefined;
     if (!text || run.saved.has(c.path) || now !== c.after) {
       skipped.push(c.path);
@@ -405,8 +409,7 @@ export async function undoChat(dir: string, id: string): Promise<{ undone: strin
     }
     if (c.kind === 'created') await rm(full);
     else {
-      await mkdir(dirname(full), { recursive: true });
-      await writeFile(full, c.before!, 'utf8');
+      writeTextFile(dir, c.path, c.before!);
       await recordVersion(dir, c.path, c.before!).catch(() => {});
     }
     undone.push(c.path);

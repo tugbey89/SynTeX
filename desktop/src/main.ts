@@ -1,6 +1,6 @@
 // SynTeX desktop app: starts the Fastify server in this process and opens the interface
 // in an Electron window. The server is reachable only from 127.0.0.1.
-import { BrowserWindow, Menu, app, dialog, ipcMain, shell, type MenuItemConstructorOptions } from 'electron';
+import { BrowserWindow, Menu, app, dialog, ipcMain, screen, shell, type MenuItemConstructorOptions } from 'electron';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -162,7 +162,16 @@ const boundsFile = () => join(app.getPath('userData'), 'window.json');
 
 function loadBounds(): Bounds {
   try {
-    return JSON.parse(readFileSync(boundsFile(), 'utf8')) as Bounds;
+    const b = JSON.parse(readFileSync(boundsFile(), 'utf8')) as Bounds;
+    if (!(b.width > 0 && b.height > 0)) throw new Error('no size');
+    // On a screen that's no longer connected the window would open out of sight: enough of its title
+    // bar must be on one, or it opens in the middle.
+    const { x, y } = b;
+    const visible =
+      typeof x === 'number' &&
+      typeof y === 'number' &&
+      screen.getAllDisplays().some(({ workArea: a }) => Math.min(x + b.width, a.x + a.width) - Math.max(x, a.x) >= 120 && y >= a.y - 20 && y < a.y + a.height - 40);
+    return visible ? b : { width: b.width, height: b.height, maximized: b.maximized };
   } catch {
     return { width: 1440, height: 900 };
   }

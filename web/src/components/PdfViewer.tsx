@@ -279,7 +279,22 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   useEffect(() => releaseShown, [releaseShown]);
 
   useEffect(() => {
-    if (!url) return;
+    if (!url) {
+      // No PDF (another project was opened, or it isn't compiled yet): the old pages go.
+      generation.current++;
+      releaseShown();
+      pagesHost.current?.replaceChildren();
+      docRef.current = null;
+      void taskRef.current?.destroy();
+      taskRef.current = null;
+      glyphs.current = null;
+      setPageCount(0);
+      setError(null);
+      setCite(null);
+      setWord(null);
+      setPassage(null);
+      return;
+    }
     let cancelled = false;
     // Draw glyphs as outlines rather than through the browser's font engine: its hinting of the
     // embedded fonts drops thin strokes at screen sizes (the bar of an "e" vanished, so it read as "c").

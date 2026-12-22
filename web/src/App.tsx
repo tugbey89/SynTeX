@@ -103,6 +103,13 @@ function safeFileName(name: string): string {
   return (clean || 'file') + ext;
 }
 
+/** A function with a fixed identity that always calls the newest version of `fn` (for memoised components). */
+function useStable<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const ref = useRef(fn);
+  ref.current = fn;
+  return useCallback((...args: A) => ref.current(...args), []);
+}
+
 export function App() {
   const [tectonic, setTectonic] = useState<string | null | undefined>(undefined);
   const [templates, setTemplates] = useState<{ id: string; label: string }[]>([]);
@@ -194,6 +201,8 @@ export function App() {
   const buffers = useRef(new Map<string, string>());
   /** Text known to be on disk (read or written by SynTeX), to tell other programs' changes apart */
   const onDisk = useRef(new Map<string, string>());
+  /** Texts being written now: seen on disk before the save is finished, they aren't another program's */
+  const writing = useRef(new Map<string, string>());
   /** Modification times from the last file listing */
   const mtimes = useRef(new Map<string, number>());
   const bibCache = useRef(new Map<string, { text: string; entries: BibEntry[] }>());
@@ -203,6 +212,7 @@ export function App() {
   dirtyRef.current = dirty;
   const lastTex = useRef<string | null>(null);
   const autoTimer = useRef<number | undefined>(undefined);
+  const saveTimer = useRef<number | undefined>(undefined);
   /** Bumped when texts in `buffers` change, so the outline is built again */
   const [textsVersion, setTextsVersion] = useState(0);
   const outlineTimer = useRef<number | undefined>(undefined);
@@ -210,13 +220,13 @@ export function App() {
     clearTimeout(outlineTimer.current);
     outlineTimer.current = window.setTimeout(() => setTextsVersion((v) => v + 1), delay);
   }, []);
-  /** Line of the editor's cursor, to highlight its heading in the outline */
-  const [cursorLine, setCursorLine] = useState(1);
+
 
   const docId = useCallback((path: string) => `${project}/${path}`, [project]);
   const closeDialog = useCallback(() => setDialog(null), []);
   const markClean = (paths: string[]) =>
     setDirty((d) => {
+      if (!paths.some((p) => d.has(p))) return d;
       const n = new Set(d);
       paths.forEach((p) => n.delete(p));
       return n;
@@ -298,7 +308,15 @@ export function App() {
   const refreshFiles = useCallback(async (proj: string) => {
     const r = await api.files(proj);
     if (proj !== currentProject.current) return r; // another project was opened meanwhile
-    mtimes.current = new Map(r.files.map((f) => [f.path, f.mtime]));
+    // A text that changed on disk meanwhile keeps its earlier time (and a new one gets none), so the
+    // next check for outside changes still loads it.
+    const known = mtimes.current;
+    const next = new Map<string, number>();
+    for (const f of r.files) {
+      if (f.type === 'binary') next.set(f.path, f.mtime);
+      else if (known.has(f.path)) next.set(f.path, known.get(f.path)!);
+    }
+    mtimes.current = next;
     setFiles(r.files);
     setFolders(r.folders ?? []);
     setProjectPath(r.dir ?? null);
@@ -306,15 +324,24 @@ export function App() {
     return r;
   }, []);
 
+  /** Counts the files opened: of two opened quickly one after another, the last one is shown */
+  const opened = useRef(0);
   const openFile = useCallback(async (proj: string, f: FileEntry) => {
+    const n = ++opened.current;
     setSelected(f.path);
     if (f.type === 'binary') return;
     let text = buffers.current.get(f.path);
     if (text === undefined) {
       text = await api.read(proj, f.path);
       if (proj !== currentProject.current) return;
-      buffers.current.set(f.path, text);
-      onDisk.current.set(f.path, text);
+      // Loaded (and maybe changed) by something else while this read was on its way
+      const loaded = buffers.current.get(f.path);
+      if (loaded !== undefined) text = loaded;
+      else {
+        buffers.current.set(f.path, text);
+        onDisk.current.set(f.path, text);
+      }
+      if (n !== opened.current) return;
     }
     if (f.path.endsWith('.tex')) lastTex.current = f.path;
     setEditorDoc({ id: `${proj}/${f.path}`, path: f.path, content: text });
@@ -325,10 +352,14 @@ export function App() {
     if (!project) return;
     localStorage.setItem('syntex.project', project);
     api.markOpened(project).catch(() => {});
+    clearTimeout(autoTimer.current);
+    clearTimeout(saveTimer.current);
     buffers.current.clear();
     onDisk.current.clear();
+    mtimes.current.clear();
     bibCache.current.clear();
     lastTex.current = null;
+    const openedBefore = opened.current;
     setDirty(new Set());
     setResult(null);
     setPdfVersion(0);
@@ -357,14 +388,17 @@ export function App() {
           .map(async (f) => {
             const text = await api.read(project, f.path);
             // Switched to another project meanwhile: its buffers were cleared, keep them clean.
-            if (cancelled) return;
+            // Opened by the user meanwhile: it's loaded, and may have been typed in already.
+            if (cancelled || buffers.current.has(f.path)) return;
             buffers.current.set(f.path, text);
             onDisk.current.set(f.path, text);
+            mtimes.current.set(f.path, f.mtime);
           }),
       );
       if (!cancelled) textsChanged();
       const first = files.find((f) => f.path === main) ?? files.find((f) => f.type === 'text');
-      if (first && !cancelled) await openFile(project, first);
+      // Unless the user has opened one already
+      if (first && !cancelled && opened.current === openedBefore) await openFile(project, first);
     })().catch((e) => setMessage((e as Error).message));
     return () => {
       cancelled = true;
@@ -381,19 +415,25 @@ export function App() {
    */
   const writeFile = useCallback(async (proj: string, path: string, text: string) => {
     const known = onDisk.current.get(path);
-    if (driveLinkedRef.current && known !== undefined) {
-      try {
-        await api.write(proj, path, text, await sha1(known));
-      } catch (e) {
-        if (!(e instanceof ChangedOnDisk)) throw e;
-        await syncFromDiskRef.current();
-        text = buffers.current.get(path) ?? text;
-        await api.write(proj, path, text, await sha1(onDisk.current.get(path) ?? ''));
+    writing.current.set(path, text);
+    try {
+      if (driveLinkedRef.current && known !== undefined) {
+        try {
+          await api.write(proj, path, text, await sha1(known));
+        } catch (e) {
+          if (!(e instanceof ChangedOnDisk)) throw e;
+          await syncFromDiskRef.current();
+          text = buffers.current.get(path) ?? text;
+          writing.current.set(path, text);
+          await api.write(proj, path, text, await sha1(onDisk.current.get(path) ?? ''));
+        }
+      } else {
+        await api.write(proj, path, text);
       }
-    } else {
-      await api.write(proj, path, text);
+      if (proj === currentProject.current) onDisk.current.set(path, text);
+    } finally {
+      writing.current.delete(path);
     }
-    onDisk.current.set(path, text);
   }, []);
 
   /** Saves run one after another, so two saves of a file never race. */
@@ -403,9 +443,11 @@ export function App() {
   const saveAll = useCallback(async () => {
     if (!project) return;
     const run = async () => {
-      const toSave = [...dirtyRef.current];
+      // A file without a loaded text has nothing to save (never an empty file over the one on disk).
+      const toSave = [...dirtyRef.current].filter((p) => buffers.current.has(p));
+      if (project !== currentProject.current) return; // the texts in memory are another project's by now
       // Text typed while saving stays dirty: only files whose buffer is what was saved are marked clean.
-      const texts = new Map(toSave.map((p) => [p, buffers.current.get(p) ?? '']));
+      const texts = new Map(toSave.map((p) => [p, buffers.current.get(p)!]));
       await Promise.all(toSave.map((p) => writeFile(project, p, texts.get(p)!)));
       markClean(toSave.filter((p) => buffers.current.get(p) === onDisk.current.get(p)));
     };
@@ -424,9 +466,9 @@ export function App() {
     return main;
   }, [main]);
 
+  /** Ctrl+S, and auto-compile. Without a .tex file to compile it still saves. */
   const saveAndCompile = useCallback(async () => {
-    const target = compileTarget();
-    if (!project || !target) return;
+    if (!project) return;
     clearTimeout(autoTimer.current);
     try {
       await saveAll();
@@ -434,7 +476,8 @@ export function App() {
       setMessage(`Couldn't save: ${(e as Error).message}`);
       return;
     }
-    await compileNow(project, target);
+    const target = compileTarget();
+    if (target) await compileNow(project, target);
   }, [project, compileTarget, compileNow, saveAll]);
 
   const toggleComments = useCallback((hide: boolean) => {
@@ -453,7 +496,8 @@ export function App() {
         current={() => buffers.current.get(path) ?? ''}
         onRestore={async (text) => {
           // Keep the text being replaced, then restore through the editor so Ctrl+Z undoes it.
-          await api.saveVersion(project, path, buffers.current.get(path) ?? '', 'restore');
+          const now = buffers.current.get(path);
+          if (now !== undefined) await api.saveVersion(project, path, now, 'restore');
           editor.current?.setText(docId(path), text);
           buffers.current.set(path, text);
           await writeFile(project, path, text);
@@ -466,17 +510,15 @@ export function App() {
     );
   }, [project, compileTarget, editorPath, docId, closeDialog, compileNow, writeFile]);
 
-  const saveTimer = useRef<number | undefined>(undefined);
-
   const onChange = useCallback(
     (text: string) => {
       if (!editorPath) return;
       buffers.current.set(editorPath, text);
       if (editorPath.endsWith('.tex')) textsChanged(400);
       // Back to the saved text (undone with Ctrl+Z): nothing is left to save, so closing doesn't ask.
-      if (text === onDisk.current.get(editorPath)) {
-        if (dirtyRef.current.has(editorPath)) markClean([editorPath]);
-      } else if (!dirtyRef.current.has(editorPath)) setDirty((d) => new Set(d).add(editorPath));
+      // (Decided on the state itself: `dirtyRef` is behind when two changes come before a render.)
+      if (text === onDisk.current.get(editorPath)) markClean([editorPath]);
+      else setDirty((d) => (d.has(editorPath) ? d : new Set(d).add(editorPath)));
       if (autoCompile) {
         clearTimeout(autoTimer.current);
         autoTimer.current = window.setTimeout(saveAndCompile, AUTO_COMPILE_DELAY);
@@ -581,6 +623,7 @@ export function App() {
           const path = /\.[a-z]+$/i.test(value) ? value : `${value}.tex`;
           await api.createFile(project, path);
           buffers.current.set(path, '');
+          onDisk.current.set(path, '');
           const r = await refreshFiles(project);
           const f = r.files.find((x) => x.path === path);
           if (f) await openFile(project, f);
@@ -613,6 +656,7 @@ export function App() {
 
   const doUpload = async (proj: string, list: { file: File; path: string }[]) => {
     for (const { file, path } of list) await api.upload(proj, path, file);
+    if (proj !== currentProject.current) return; // another project was opened meanwhile
     const r = await refreshFiles(proj);
     setFileVersion((v) => v + 1);
     // Update overwritten text files in the editor too
@@ -620,6 +664,7 @@ export function App() {
       const f = r.files.find((x) => x.path === path);
       if (f?.type !== 'text') continue;
       const text = await api.read(proj, path);
+      if (proj !== currentProject.current) return;
       buffers.current.set(path, text);
       onDisk.current.set(path, text);
       editor.current?.setText(`${proj}/${path}`, text);
@@ -665,6 +710,7 @@ export function App() {
 
   /** After `from` (a file or folder) moved to `to`: open documents, unsaved text and editor state follow it. */
   const afterMove = async (proj: string, from: string, to: string, affected: FileEntry[]) => {
+    if (proj !== currentProject.current) return; // another project was opened meanwhile
     const moved = (p: string) => (p === from ? to : p.startsWith(`${from}/`) ? to + p.slice(from.length) : null);
     for (const map of [buffers.current, onDisk.current]) {
       for (const [p, text] of [...map]) {
@@ -688,6 +734,7 @@ export function App() {
 
   /** After files were deleted: forget their documents, and open the main file if one of them was open. */
   const afterRemove = async (proj: string, removed: FileEntry[]) => {
+    if (proj !== currentProject.current) return; // another project was opened meanwhile
     const paths = removed.map((f) => f.path);
     for (const p of paths) {
       buffers.current.delete(p);
@@ -864,10 +911,12 @@ export function App() {
   /** Saves unsaved changes before switching projects so nothing is lost. */
   const switchProject = async (name: string) => {
     clearTimeout(saveTimer.current);
+    clearTimeout(autoTimer.current);
     if (project && dirtyRef.current.size) {
-      const toSave = [...dirtyRef.current];
+      // What's typed while saving is saved too
+      const unsaved = () => [...dirtyRef.current].some((p) => buffers.current.has(p) && buffers.current.get(p) !== onDisk.current.get(p));
       try {
-        await Promise.all(toSave.map((p) => writeFile(project, p, buffers.current.get(p) ?? '')));
+        for (let i = 0; i < 5 && unsaved(); i++) await saveAll();
       } catch (e) {
         setMessage(`Didn't switch projects because saving failed: ${(e as Error).message}`);
         return;
@@ -1004,8 +1053,16 @@ export function App() {
         onClose={closeDialog}
         onCite={(key) => insertIntoTex(`\\cite{${key}}`)}
         onAdd={async (bibPath, bibtex, key, cite) => {
-          const old = buffers.current.get(bibPath) ?? '';
-          const text = `${old.trimEnd() ? `${old.trimEnd()}\n\n` : ''}${bibtex}\n`;
+          // The file may have changed on disk, or not be loaded (it's new, or large): the entry is
+          // added to its current text, never written over it.
+          await syncFromDiskRef.current();
+          let old = buffers.current.get(bibPath);
+          if (old === undefined) {
+            const exists = (await api.files(project)).files.some((f) => f.path === bibPath);
+            old = exists ? await api.read(project, bibPath) : '';
+            if (exists) onDisk.current.set(bibPath, old);
+          }
+          const text = `${old.trimEnd() ? `${old.trimEnd()}\n\n` : ''}${bibtex.replace(/\r\n?/g, '\n')}\n`;
           buffers.current.set(bibPath, text);
           editor.current?.setText(docId(bibPath), text);
           await writeFile(project, bibPath, text);
@@ -1067,20 +1124,31 @@ export function App() {
     const r = await api.files(project).catch(() => null);
     // Another project was opened meanwhile: this listing and its texts belong to the old one.
     if (!r || project !== currentProject.current) return;
-    const candidates = r.files.filter(
-      (f) => f.type === 'text' && f.size < 2_000_000 && mtimes.current.has(f.path) && mtimes.current.get(f.path) !== f.mtime,
-    );
+    // Changed files, and new ones (their labels and references are offered too)
+    const candidates = r.files.filter((f) => f.type === 'text' && f.size < 2_000_000 && mtimes.current.get(f.path) !== f.mtime);
     const listChanged = r.files.length !== mtimes.current.size || r.files.some((f) => !mtimes.current.has(f.path));
+    let added = false;
     mtimes.current = new Map(r.files.map((f) => [f.path, f.mtime]));
     const reloaded: string[] = [];
     const conflicts: string[] = [];
     const merged: string[] = [];
     for (const f of candidates) {
+      const before = onDisk.current.get(f.path);
       const text = await api.read(project, f.path).catch(() => null);
       if (project !== currentProject.current) return;
       const old = onDisk.current.get(f.path);
-      if (text === null || text === old) continue; // our own save
+      if (text === null || text === old || text === writing.current.get(f.path)) continue; // our own save
+      // Saved here while it was being read, so this may be the text from before the save: look again next time.
+      if (old !== before) {
+        mtimes.current.delete(f.path);
+        continue;
+      }
       onDisk.current.set(f.path, text);
+      if (old === undefined && !buffers.current.has(f.path)) {
+        buffers.current.set(f.path, text);
+        added = true;
+        continue;
+      }
       if (text === buffers.current.get(f.path)) continue;
       bibCache.current.delete(f.path);
       if (dirtyRef.current.has(f.path)) {
@@ -1110,7 +1178,7 @@ export function App() {
       );
     }
     if (reloaded.length) markClean(reloaded);
-    if (reloaded.length || merged.length) textsChanged();
+    if (reloaded.length || merged.length || added) textsChanged();
     if (listChanged) {
       setFiles(r.files);
       setMain(r.main);
@@ -1201,14 +1269,25 @@ export function App() {
       api.setPresence(project, p.file, p.line).catch(() => {});
     }, PRESENCE_DELAY);
   }, [project]);
+  /** The heading the cursor is under. Kept as state, not the cursor's line, so moving the cursor only updates the window when it changes. */
+  const [outlineCurrent, setOutlineCurrent] = useState<OutlineItem | null>(null);
+  const cursorLine = useRef(1);
+  const outlineRef = useRef<OutlineItem[]>([]);
+  const markHeading = useCallback(() => {
+    let found: OutlineItem | null = null;
+    for (const item of outlineRef.current) if (item.file === editorPath && item.line <= cursorLine.current) found = item;
+    setOutlineCurrent(found);
+  }, [editorPath]);
+
   const onCursorLine = useCallback(
     (line: number) => {
-      setCursorLine(line);
+      cursorLine.current = line;
+      markHeading();
       presence.current.file = editorPath;
       presence.current.line = line;
       sendPresence();
     },
-    [editorPath, sendPresence],
+    [editorPath, sendPresence, markHeading],
   );
 
   const peers = sync?.presence ?? [];
@@ -1610,12 +1689,8 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [main, editorPath, textsVersion, files, dirty]);
 
-  /** The heading the cursor is under: the last one in the open file at or above its line */
-  const outlineCurrent = useMemo(() => {
-    let found: OutlineItem | null = null;
-    for (const item of outline) if (item.file === editorPath && item.line <= cursorLine) found = item;
-    return found;
-  }, [outline, editorPath, cursorLine]);
+  outlineRef.current = outline;
+  useEffect(markHeading, [markHeading, outline]);
 
   /** Click on a heading: its line in the editor */
   const openHeading = useCallback(
@@ -1686,7 +1761,9 @@ export function App() {
     window.addEventListener('mouseup', up);
   };
 
-  const fileDiagnostics = result?.diagnostics.filter((d) => d.file === editorPath) ?? [];
+  const fileDiagnostics = useMemo(() => result?.diagnostics.filter((d) => d.file === editorPath) ?? [], [result, editorPath]);
+  const showComments = useCallback(() => toggleComments(false), [toggleComments]);
+  const editorContextMenu = useStable(openEditorMenu);
   const pdfUrl = project && pdfFile && pdfVersion > 0 ? api.pdfUrl(project, pdfFile, pdfVersion) : null;
 
   return (
@@ -1996,6 +2073,7 @@ export function App() {
                 docId={editorDoc?.id ?? null}
                 content={editorDoc?.content ?? null}
                 diagnostics={fileDiagnostics}
+                compile={result}
                 reveal={reveal}
                 onChange={onChange}
                 getCompletionData={getCompletionData}
@@ -2003,10 +2081,10 @@ export function App() {
                 onFormula={openFormula}
                 onSyncToPdf={syncToPdf}
                 hideComments={hideComments}
-                onShowComments={() => toggleComments(false)}
+                onShowComments={showComments}
                 peers={editorPeers}
                 onCursorLine={onCursorLine}
-                onContextMenu={openEditorMenu}
+                onContextMenu={editorContextMenu}
               />
               {editorMenu && <ContextMenu {...editorMenu} onClose={() => setEditorMenu(null)} />}
             </div>

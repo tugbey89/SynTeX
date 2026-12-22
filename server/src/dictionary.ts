@@ -65,6 +65,7 @@ const MAX_DEFINITIONS = 3;
 const MAX_TRANSLATIONS = 6;
 
 const TTL = 24 * 3600_000;
+const MAX_CACHED = 1000;
 const cache = new Map<string, { at: number; value: Promise<WordLookup> }>();
 
 export function lookupWord(raw: string, languages: Languages = {}): Promise<WordLookup> {
@@ -77,6 +78,7 @@ export function lookupWord(raw: string, languages: Languages = {}): Promise<Word
   const value = lookup(word, source, target);
   const entry = { at: Date.now(), value };
   cache.set(id, entry);
+  if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!); // the oldest
   // A failed service is asked again next time rather than after a day
   value.then((r) => {
     if (r.errors.english || r.errors.translation) cache.delete(id);

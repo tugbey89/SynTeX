@@ -204,15 +204,20 @@ async function* streamFromHttp(
   }
   if (!res.ok || !res.body) throw await httpError(provider, res);
 
-  for await (const data of sseData(res.body)) {
-    let ev: Record<string, any>;
-    try {
-      ev = JSON.parse(data);
-    } catch {
-      continue;
+  try {
+    for await (const data of sseData(res.body)) {
+      let ev: Record<string, any>;
+      try {
+        ev = JSON.parse(data);
+      } catch {
+        continue;
+      }
+      if (provider === 'openai') yield* openaiEvent(ev);
+      else yield* geminiEvent(ev);
     }
-    if (provider === 'openai') yield* openaiEvent(ev);
-    else yield* geminiEvent(ev);
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    throw new HttpError(502, `The connection to the ${name} was lost before the answer was complete; try again.`);
   }
 }
 
@@ -251,28 +256,32 @@ function* geminiEvent(ev: Record<string, any>): Generator<string> {
   }
 }
 
-/** Data lines of a server-sent event stream. */
+/** Data lines of a server-sent event stream. Ending it early (an error, the window closed) ends the request too. */
 export async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
   const decoder = new TextDecoder();
   let buf = '';
   let data: string[] = [];
   const reader = body.getReader();
-  for (;;) {
-    const { value, done } = await reader.read();
-    buf += done ? decoder.decode() : decoder.decode(value, { stream: true });
-    let nl: number;
-    while ((nl = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, nl).replace(/\r$/, '');
-      buf = buf.slice(nl + 1);
-      if (line === '') {
-        if (data.length) yield data.join('\n');
-        data = [];
-      } else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      buf += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      let nl: number;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).replace(/\r$/, '');
+        buf = buf.slice(nl + 1);
+        if (line === '') {
+          if (data.length) yield data.join('\n');
+          data = [];
+        } else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+      }
+      if (done) break;
     }
-    if (done) break;
+    if (buf.startsWith('data:')) data.push(buf.slice(5).replace(/^ /, ''));
+    if (data.length) yield data.join('\n');
+  } finally {
+    await reader.cancel().catch(() => {});
   }
-  if (buf.startsWith('data:')) data.push(buf.slice(5).replace(/^ /, ''));
-  if (data.length) yield data.join('\n');
 }
 
 async function httpError(provider: Exclude<Provider, 'anthropic'>, res: Response): Promise<HttpError> {

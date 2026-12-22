@@ -60,6 +60,11 @@ test('the Projects screen: summaries, opening order, rename, duplicate, remove',
   assert.deepEqual(list.map((p) => p.name).sort(), ['My thesis', 'alpha', 'beta']);
   assert.ok(list.find((p) => p.name === 'My thesis')!.opened! > 0, 'the opening time follows the new name');
   await assert.rejects(renameProject('beta', 'alpha'), /already exists/);
+  // Only the case of the letters: the same folder on Windows and macOS
+  await renameProject('beta', 'Beta');
+  assert.ok(readdirSync(join(root, 'projects')).includes('Beta'));
+  await renameProject('Beta', 'beta');
+  await assert.rejects(renameProject('beta', 'My thesis'), /already exists/, 'an outside folder has that name');
 
   // Remove: the projects folder's project goes to .trash; the outside folder stays where it is
   const r = await trashProject('beta');

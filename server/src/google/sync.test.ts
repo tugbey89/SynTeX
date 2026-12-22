@@ -278,6 +278,60 @@ test('a Drive folder too large to sync isn\'t downloaded, and leaves nothing beh
   }
 });
 
+test('a figure changed on both sides: Drive\'s is kept, the local one goes to .syntex/trash', async () => {
+  await engine(A).flush();
+  const mine = Buffer.from([0x89, 0x50, 0x4e, 0x47, 7, 7, 7]);
+  put(A, 'figures/fig.png', mine);
+  fake.upload(fake.byName('fig.png')!.id, 'co-author\'s figure');
+  await engine(A).flush();
+  assert.equal(onDrive('fig.png'), 'co-author\'s figure', 'not replaced unseen');
+  assert.equal(get(A, 'figures/fig.png'), 'co-author\'s figure');
+  const kept = readdirSync(join(A, '.syntex', 'trash')).filter((n) => n.endsWith('fig.png'));
+  assert.ok(kept.some((n) => readFileSync(join(A, '.syntex', 'trash', n)).equals(mine)));
+  assert.ok(engine(A).getStatus().notices!.some((n) => n.path === 'figures/fig.png'));
+  // Changed here only: sent as before
+  put(A, 'figures/fig.png', mine);
+  await engine(A).flush();
+  assert.deepEqual(fake.byName('fig.png')!.data, mine);
+});
+
+test('a file that isn\'t UTF-8 reaches Drive with its letters, and its original is kept', async () => {
+  const old = Buffer.from([0xfe, 0x65, 0x6b, 0x65, 0x72, 0x0a]); // "şeker" in Windows-1254
+  put(A, 'eski.tex', old);
+  await engine(A).flush();
+  assert.equal(onDrive('eski.tex'), 'şeker\n');
+  assert.deepEqual(readFileSync(join(A, 'eski.tex')), old, 'the local file is left as it is');
+  fake.upload(fake.byName('eski.tex')!.id, 'şeker, çay\n');
+  await engine(A).flush();
+  assert.equal(get(A, 'eski.tex'), 'şeker, çay\n');
+  const kept = readdirSync(join(A, '.syntex', 'trash')).filter((n) => n.endsWith('eski.tex'));
+  assert.ok(kept.some((n) => readFileSync(join(A, '.syntex', 'trash', n)).equals(old)));
+});
+
+test('no connection: the sync says offline and goes on later', async () => {
+  const text = get(A, 'eski.tex');
+  put(A, 'eski.tex', `${text}offline\n`);
+  process.env.SYNTEX_GOOGLE_TEST_BASE = 'http://127.0.0.1:1';
+  try {
+    await assert.rejects(engine(A).flush(), /Can't reach Google/);
+    assert.equal(engine(A).getStatus().state, 'offline');
+  } finally {
+    process.env.SYNTEX_GOOGLE_TEST_BASE = fake.url;
+  }
+  await engine(A).flush();
+  assert.equal(onDrive('eski.tex'), `${text}offline\n`);
+});
+
+test('a folder being moved isn\'t synced, and its engine writes nothing after it closed', async () => {
+  const e = sync.engineFor(A)!;
+  await sync.withoutEngine(A, async () => {
+    assert.equal(sync.engineFor(A), null);
+    rmSync(join(A, '.syntex', 'gdrive.json'));
+    await e.flush();
+    assert.ok(!sync.isLinkedToDrive(A), 'the link isn\'t written back');
+  });
+});
+
 test('unlinking stops syncing and keeps the files', async () => {
   await sync.unlinkDrive(B);
   assert.ok(!sync.isLinkedToDrive(B));

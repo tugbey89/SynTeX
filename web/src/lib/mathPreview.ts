@@ -215,13 +215,17 @@ export function preambleMacros(preamble: string): Record<string, string> {
   return macros;
 }
 
+const BEGIN_DOCUMENT = '\\begin{document}';
 let macroCache = { preamble: '', macros: BUILTIN_MACROS };
 /** The preview's macros: the document's own (\newcommand …) and stand-ins for siunitx. */
 export function macrosFor(state: EditorState): Record<string, string> {
+  // Asked on every keystroke in a formula: usually the preamble is as it was, and only it is read.
+  const { preamble: known } = macroCache;
+  if (known && state.doc.sliceString(0, known.length + BEGIN_DOCUMENT.length) === known + BEGIN_DOCUMENT) return macroCache.macros;
   const doc = state.doc.toString();
-  const end = doc.indexOf('\\begin{document}');
+  const end = doc.indexOf(BEGIN_DOCUMENT);
   const preamble = end < 0 ? '' : doc.slice(0, end);
-  if (preamble !== macroCache.preamble) macroCache = { preamble, macros: preambleMacros(preamble) };
+  if (preamble !== known) macroCache = { preamble, macros: preambleMacros(preamble) };
   return macroCache.macros;
 }
 

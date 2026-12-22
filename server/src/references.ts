@@ -20,6 +20,7 @@ const EMPTY: RefDetails = {
 
 const TTL = 24 * 3600_000;
 const FAIL_TTL = 5 * 60_000;
+const MAX_CACHED = 1000;
 const cache = new Map<string, { at: number; ttl: number; value: Promise<RefDetails> }>();
 
 export function referenceDetails(input: { doi?: string; title?: string }): Promise<RefDetails> {
@@ -32,6 +33,7 @@ export function referenceDetails(input: { doi?: string; title?: string }): Promi
   const value = lookup(doi, title);
   const entry = { at: Date.now(), ttl: TTL, value };
   cache.set(id, entry);
+  if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!); // the oldest
   value.then((r) => {
     if (!r.source) entry.ttl = FAIL_TTL;
   });

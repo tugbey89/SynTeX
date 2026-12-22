@@ -4,8 +4,11 @@
 //
 // The prompt, model and effort reach the command through environment variables, never through
 // the command text, so nothing in them (quotes, $, backticks from an error message) runs as code.
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { platform } from 'node:os';
+import { join, win32 } from 'node:path';
 import { defaultShell } from './terminal.ts';
 
 export type AgentId = 'claude' | 'agy' | 'gemini' | 'codex';
@@ -256,28 +259,70 @@ function runOnceArgs(choice: AgentChoice, shell: { file: string; args: string[] 
   return ['-l', '-c', `${parts.join(' ')} "$SYNTEX_AGENT_PROMPT"`];
 }
 
-let installed: { at: number; ids: Set<AgentId> } | null = null;
+/** Each installed agent's program: its path on Windows, its command elsewhere */
+let installed: { at: number; programs: Promise<Map<AgentId, string>> } | null = null;
 
-/** The agents whose command is on the PATH of the user's login shell (checked once a minute). */
-export function installedAgents(): Set<AgentId> {
-  if (installed && Date.now() - installed.at < 60_000) return installed.ids;
-  const ids = new Set<AgentId>();
-  if (platform() === 'win32') {
-    for (const a of AGENTS) {
-      const r = spawnSync('where', [a.command], { timeout: 5000, windowsHide: true });
-      if (r.status === 0 && String(r.stdout).trim()) ids.add(a.id);
-    }
-  } else {
-    const shell = defaultShell();
-    const names = AGENTS.map((a) => a.command).join(' ');
-    const r = spawnSync(shell.file, ['-l', '-c', `for c in ${names}; do command -v "$c" >/dev/null 2>&1 && echo "$c"; done`], {
-      timeout: 5000,
-    });
-    const found = new Set(String(r.stdout ?? '').split(/\s+/));
-    for (const a of AGENTS) if (found.has(a.command)) ids.add(a.id);
+/** Looks for the agents' commands on the PATH of the user's login shell (once a minute, without holding up other requests). */
+function programs(): Promise<Map<AgentId, string>> {
+  if (!installed || Date.now() - installed.at >= 60_000) installed = { at: Date.now(), programs: findPrograms() };
+  return installed.programs;
+}
+
+async function findPrograms(): Promise<Map<AgentId, string>> {
+  const win = platform() === 'win32';
+  const commands = AGENTS.map((a) => a.command);
+  const [file, args] = win
+    ? ['where', commands]
+    : [defaultShell().file, ['-l', '-c', `for c in ${commands.join(' ')}; do command -v "$c" >/dev/null 2>&1 && echo "$c"; done`]];
+  // `where` fails when any of them is missing, but prints the ones it found
+  const out = await new Promise<string>((resolve) => execFile(file, args, { timeout: 8000, windowsHide: true }, (_, stdout) => resolve(String(stdout ?? ''))));
+  return programsFrom(out, win);
+}
+
+/** The first program found for each agent, from the lines `where` (or the shell) printed. */
+export function programsFrom(out: string, win: boolean): Map<AgentId, string> {
+  const lines = out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const found = new Map<AgentId, string>();
+  for (const a of AGENTS) {
+    const line = lines.find((l) => (win ? win32.parse(l).name.toLowerCase() : l) === a.command);
+    if (line) found.set(a.id, line);
   }
-  installed = { at: Date.now(), ids };
-  return ids;
+  return found;
+}
+
+/** The agents installed on this computer. */
+export async function installedAgents(): Promise<Set<AgentId>> {
+  return new Set((await programs()).keys());
+}
+
+/**
+ * Whether a prompt fits on the command line that starts `program`. Windows takes 32,767 characters
+ * for the whole line (8,191 when the command is a .cmd script, as npm installs may be), and quotes
+ * and the backslashes before them count twice there; Linux takes 128 KiB for one argument.
+ */
+export function fitsCommandLine(prompt: string, program: string, os = platform()): boolean {
+  if (os !== 'win32') return Buffer.byteLength(prompt) <= 100_000;
+  const escaped = prompt.length + (prompt.match(/["\\]/g)?.length ?? 0);
+  return escaped <= (/\.exe$/i.test(program) ? 28_000 : 6_000);
+}
+
+export const promptFits = async (choice: AgentChoice, prompt: string) =>
+  fitsCommandLine(prompt, (await programs()).get(choice.agent.id) ?? '');
+
+/**
+ * The prompt to start an agent with in the project folder `dir`: the prompt itself, or when it's too
+ * long for the command line, a short one that points to a file with it. `done` removes that file.
+ */
+export async function commandPrompt(choice: AgentChoice, prompt: string, dir: string): Promise<{ prompt: string; done: () => Promise<void> }> {
+  if (await promptFits(choice, prompt)) return { prompt, done: async () => {} };
+  const name = `${randomUUID()}.md`;
+  const folder = join(dir, '.syntex', 'agent');
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, name), prompt, 'utf8');
+  return {
+    prompt: `The message for you is too long for the command line, so it is in the file .syntex/agent/${name} in the current folder. Read that whole file first, then do what the request in it asks, following its guidelines. Leave the file itself and the rest of .syntex/ alone, and don't mention the file in your reply.`,
+    done: () => rm(join(folder, name), { force: true }).catch(() => {}),
+  };
 }
 
 /** Reads `id<TAB>label` lines; other lines (progress messages) are skipped. */
@@ -310,8 +355,8 @@ export async function agentModels(agent: AgentDef): Promise<AgentModel[]> {
 }
 
 /** What the interface needs to offer the agents. */
-export const agentList = () => {
-  const have = installedAgents();
+export const agentList = async () => {
+  const have = await installedAgents();
   return AGENTS.map((a) => ({
     id: a.id,
     name: a.name,

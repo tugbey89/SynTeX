@@ -2,8 +2,8 @@
 // The sign-in page opens in the system browser (Google blocks sign-in inside app windows).
 // The refresh token stays in CONFIG_DIR/google.json (mode 0600) and is never sent to the interface.
 import { createHash, randomBytes } from 'node:crypto';
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { readFile, rm } from 'node:fs/promises';
+import { writeJson } from '../jsonFile.ts';
 import { HttpError } from '../paths.ts';
 import { SCOPES, driveScope, endpoints, googleConfig, tokenFile } from './config.ts';
 
@@ -37,6 +37,17 @@ export const NO_DRIVE_ACCESS =
 export const NEEDS_WHOLE_DRIVE =
   'SynTeX now needs access to your whole Google Drive, to see the files co-authors add to a shared project. Open ☁ Drive and connect again.';
 
+/** Network failures (offline, no answer in time) are told apart from Google's answers. */
+export class OfflineError extends Error {}
+
+/** `what` failed before Google's whole answer arrived. */
+export function offline(e: unknown): OfflineError {
+  const err = e as Error;
+  return new OfflineError(`Can't reach Google: ${err.name === 'TimeoutError' || err.name === 'AbortError' ? "it didn't answer in time" : err.message}`);
+}
+
+const TIMEOUT_MS = 30_000;
+
 let cache: StoredToken | null | undefined;
 
 async function load(): Promise<StoredToken | null> {
@@ -50,15 +61,15 @@ async function load(): Promise<StoredToken | null> {
   return cache;
 }
 
-async function save(t: StoredToken | null) {
+let writing: Promise<unknown> = Promise.resolve();
+
+/** One write after another, so the last one is what stays in the file. */
+function save(t: StoredToken | null): Promise<void> {
   cache = t;
-  if (!t) {
-    await rm(tokenFile(), { force: true });
-    return;
-  }
-  await mkdir(dirname(tokenFile()), { recursive: true });
-  await writeFile(tokenFile(), JSON.stringify(t, null, 2), { mode: 0o600 });
-  await chmod(tokenFile(), 0o600);
+  const file = tokenFile();
+  const done = writing.then(() => (t ? writeJson(file, t) : rm(file, { force: true })));
+  writing = done.catch(() => {});
+  return done;
 }
 
 export async function account(): Promise<GoogleAccount | null> {
@@ -107,12 +118,25 @@ interface TokenResponse {
 }
 
 async function tokenRequest(params: Record<string, string>): Promise<TokenResponse> {
-  const res = await fetch(endpoints().token, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(params),
-  });
-  const body = (await res.json().catch(() => ({}))) as TokenResponse;
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(endpoints().token, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(params),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    text = await res.text();
+  } catch (e) {
+    throw offline(e);
+  }
+  let body = {} as TokenResponse;
+  try {
+    body = JSON.parse(text) as TokenResponse;
+  } catch {
+    if (res.ok) throw new HttpError(502, 'Google answered the sign-in request with something unexpected; try again.');
+  }
   if (!res.ok || body.error) {
     const err = new HttpError(res.status === 400 || res.status === 401 ? 401 : 502, `Google: ${body.error_description ?? body.error ?? `HTTP ${res.status}`}`);
     (err as HttpError & { oauthError?: string }).oauthError = body.error;
@@ -193,10 +217,15 @@ export async function accessToken(): Promise<string> {
       } catch (e) {
         // A revoked or expired refresh token: the user has to connect again.
         if ((e as { oauthError?: string }).oauthError === 'invalid_grant') {
-          await save(null);
+          if (cache === t) await save(null);
           throw new NotConnected('The Google connection has expired; connect again.');
         }
         throw e;
+      }
+      // Disconnected, or connected to another account, while Google answered: this token isn't wanted any more.
+      if (cache !== t && cache !== undefined) {
+        if (!cache?.accessToken) throw new NotConnected();
+        return cache.accessToken;
       }
       await save({ ...t, accessToken: r.access_token, expiresAt: Date.now() + (r.expires_in - 60) * 1000, ...(r.refresh_token ? { refreshToken: r.refresh_token } : {}) });
       return r.access_token;
@@ -210,8 +239,8 @@ export async function accessToken(): Promise<string> {
 /** Forgets the token after revoking it with Google (revoking is best effort when offline). */
 export async function disconnect() {
   const t = await load();
-  if (t) await revoke(t.refreshToken);
   await save(null);
+  if (t) await revoke(t.refreshToken);
 }
 
 async function revoke(token: string) {
@@ -219,6 +248,7 @@ async function revoke(token: string) {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ token }),
+    signal: AbortSignal.timeout(10_000),
   }).catch(() => {});
 }
 

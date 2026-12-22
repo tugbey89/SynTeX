@@ -1,6 +1,6 @@
 // A small client for the Drive v3 REST API: only what sync needs.
 import { HttpError } from '../paths.ts';
-import { NO_DRIVE_ACCESS, accessToken } from './auth.ts';
+import { NO_DRIVE_ACCESS, OfflineError, accessToken, offline } from './auth.ts';
 import { FOLDER_MIME, endpoints } from './config.ts';
 
 export interface DriveFile {
@@ -29,10 +29,18 @@ export class GoogleApiError extends HttpError {
   }
 }
 
-/** Network failures (offline) are told apart from Google's answers. */
-export class OfflineError extends Error {}
+export { OfflineError };
 
-type Init = { method?: string; body?: BodyInit; headers?: Record<string, string>; json?: unknown };
+type Init = { method?: string; body?: BodyInit; headers?: Record<string, string>; json?: unknown; timeoutMs?: number };
+
+/**
+ * Without a limit a connection that died silently (the laptop slept, the Wi-Fi changed) would hold up
+ * every later sync step. Covers the whole answer, its content too.
+ */
+const TIMEOUT_MS = 30_000;
+/** Sending or fetching a file's content: at least 20 KB a second is expected. */
+const transferMs = (bytes: number) => TIMEOUT_MS + bytes / 20;
+const DOWNLOAD_MS = 10 * 60_000;
 
 async function call(url: string, init: Init = {}): Promise<Response> {
   const token = await accessToken();
@@ -44,9 +52,9 @@ async function call(url: string, init: Init = {}): Promise<Response> {
   }
   let res: Response;
   try {
-    res = await fetch(url, { method: init.method ?? 'GET', headers, body });
+    res = await fetch(url, { method: init.method ?? 'GET', headers, body, signal: AbortSignal.timeout(Math.ceil(init.timeoutMs ?? TIMEOUT_MS)) });
   } catch (e) {
-    throw new OfflineError(`Can't reach Google: ${(e as Error).message}`);
+    throw offline(e);
   }
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: { message?: string; errors?: { reason?: string }[]; status?: string } };
@@ -61,7 +69,16 @@ async function call(url: string, init: Init = {}): Promise<Response> {
 
 async function callJson<T>(url: string, init: Init = {}): Promise<T> {
   const res = await call(url, init);
-  return (await res.json()) as T;
+  return (await content(() => res.json())) as T;
+}
+
+/** Reads an answer's content; a connection lost on the way is a network failure too. */
+async function content<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (e) {
+    throw offline(e);
+  }
 }
 
 const q = (params: Record<string, string>) => new URLSearchParams(params).toString();
@@ -162,7 +179,7 @@ const multipart = (meta: unknown, data: Buffer, mimeType: string) => {
     data,
     Buffer.from(`\r\n--${boundary}--`),
   ]);
-  return { body, headers: { 'Content-Type': `multipart/related; boundary=${boundary}` } };
+  return { body, headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, timeoutMs: transferMs(body.length) };
 };
 
 /** Uploads a new ordinary file. */
@@ -189,18 +206,18 @@ export async function updateFileContent(
   const url = (type: string) =>
     `${endpoints().upload}/files/${encodeURIComponent(id)}?${q({ uploadType: type, fields: FILE_FIELDS, supportsAllDrives: 'true' })}`;
   if (appProperties) return callJson<DriveFile>(url('multipart'), { method: 'PATCH', ...multipart({ appProperties }, data, mimeType) });
-  return callJson<DriveFile>(url('media'), { method: 'PATCH', headers: { 'Content-Type': mimeType }, body: new Uint8Array(data) });
+  return callJson<DriveFile>(url('media'), { method: 'PATCH', headers: { 'Content-Type': mimeType }, body: new Uint8Array(data), timeoutMs: transferMs(data.length) });
 }
 
 /** A Google Doc's text (as plain text, for converting Docs earlier versions of SynTeX made). */
 export async function exportText(id: string): Promise<string> {
   const res = await call(`${endpoints().drive}/files/${encodeURIComponent(id)}/export?${q({ mimeType: 'text/plain' })}`);
-  return (await res.text()).replace(/^\ufeff/, '').replace(/\r\n/g, '\n');
+  return (await content(() => res.text())).replace(/^\ufeff/, '').replace(/\r\n/g, '\n');
 }
 
 export async function download(id: string): Promise<Buffer> {
-  const res = await call(`${endpoints().drive}/files/${encodeURIComponent(id)}?${q({ alt: 'media', supportsAllDrives: 'true' })}`, {});
-  return Buffer.from(await res.arrayBuffer());
+  const res = await call(`${endpoints().drive}/files/${encodeURIComponent(id)}?${q({ alt: 'media', supportsAllDrives: 'true' })}`, { timeoutMs: DOWNLOAD_MS });
+  return Buffer.from(await content(() => res.arrayBuffer()));
 }
 
 /** Renames and/or moves a file. */

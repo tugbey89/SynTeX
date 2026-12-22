@@ -2,13 +2,15 @@ import { existsSync, renameSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HttpError } from './paths.ts';
+import { readTextFile, toLF } from './text.ts';
 
 /**
  * File history: versions of a project's text files, kept in <project>/.syntex/history/<file>/.
  *
  * Saving writes an "auto" version, but saves within GAP_MS of the newest auto version replace it,
  * so typing with auto-compile on gives one version every few minutes rather than one per save.
- * The first save of a file also keeps what was on disk before ("original"). "manual" versions are
+ * A save also keeps what was on disk before when no version has it ("original"): the file as it was
+ * before SynTeX first saved it, or as another program left it. "manual" versions are
  * saved with the History dialog's button, and "restore" versions hold the text that was replaced
  * by a restore. "conflict" versions keep a text that Google Drive sync couldn't merge, and "convert"
  * versions the text that a journal conversion wrote over, "agent" versions the text that an agent
@@ -70,12 +72,34 @@ async function entries(dir: string): Promise<{ id: string; kind: VersionKind; st
 const lineCounts = new Map<string, { size: number; time: number; lines: number }>();
 const MAX_LINE_COUNTS = 5000;
 
-/** A unique id for a new version. */
-function newId(existing: Set<string>, kind: VersionKind, now: number): string {
+interface Named {
+  id: string;
+  kind: VersionKind;
+  start: number;
+}
+
+/**
+ * The versions by name, newest first, without looking at each file (a save happens every few seconds
+ * while typing). Ids start with the time the version was made, and only the newest one is ever updated.
+ */
+async function named(dir: string): Promise<Named[]> {
+  if (!existsSync(dir)) return [];
+  const out: Named[] = [];
+  for (const id of await readdir(dir)) {
+    const m = ID_RE.exec(id);
+    if (m) out.push({ id, kind: m[2] as VersionKind, start: Number(m[1]) });
+  }
+  return out.sort((a, b) => b.start - a.start);
+}
+
+/** An id for a new version, with a time of its own. */
+function newId(existing: Named[], kind: VersionKind, now: number): string {
   let t = now;
-  while (existing.has(`${t}-${kind}`)) t++;
+  while (existing.some((e) => e.start === t)) t++;
   return `${t}-${kind}`;
 }
+
+const versionText = async (dir: string, id: string) => toLF(await readFile(join(dir, id), 'utf8'));
 
 /**
  * Records a version of a file. Returns the version written, or null when nothing changed
@@ -90,9 +114,9 @@ export async function recordVersion(
 ): Promise<string | null> {
   if (!HISTORY_EXT.test(rel) || content.length > MAX_SIZE) return null;
   const dir = historyDir(projectDir, rel);
-  const list = await entries(dir);
+  const list = await named(dir);
   const newest = list[0];
-  if (newest && (await readFile(join(dir, newest.id), 'utf8')) === content && (kind === 'auto' || newest.kind === kind)) {
+  if (newest && (kind === 'auto' || newest.kind === kind) && (await versionText(dir, newest.id)) === toLF(content)) {
     return null;
   }
   await mkdir(dir, { recursive: true });
@@ -102,7 +126,7 @@ export async function recordVersion(
     await utimes(join(dir, newest.id), d, d);
     return newest.id;
   }
-  const id = newId(new Set(list.map((e) => e.id)), kind, now);
+  const id = newId(list, kind, now);
   await writeFile(join(dir, id), content, 'utf8');
   const d = new Date(now);
   await utimes(join(dir, id), d, d);
@@ -113,16 +137,23 @@ export async function recordVersion(
 }
 
 /**
- * Called before a save overwrites a file: on the first save with history, keeps the text that was
- * on disk (written outside SynTeX or before history existed) as the "original" version.
+ * Called before a save overwrites a file: keeps the text on disk as an "original" version when no
+ * version has it (it was written before history existed, or by another program since the last save).
  */
 export async function keepOriginal(projectDir: string, rel: string, fullPath: string, now = Date.now()) {
   if (!HISTORY_EXT.test(rel) || !existsSync(fullPath)) return;
   const dir = historyDir(projectDir, rel);
-  // Any version at all means the original was taken already (names are enough; no need to stat them).
-  if (existsSync(dir) && (await readdir(dir)).some((n) => ID_RE.test(n))) return;
-  const old = await readFile(fullPath, 'utf8');
-  await recordVersion(projectDir, rel, old, 'original', now - 1);
+  const onDisk = await readTextFile(fullPath);
+  const list = await named(dir);
+  // Nearly always the newest version is what's on disk. Otherwise (a version saved with text that
+  // wasn't saved to the file) look for it among the others; its size says which are worth reading.
+  if (list.length && (await versionText(dir, list[0].id)) === onDisk) return;
+  const size = Buffer.byteLength(onDisk);
+  const sizes = await Promise.all(list.slice(1).map((e) => stat(join(dir, e.id)).then((s) => s.size, () => -1)));
+  for (const [i, e] of list.slice(1).entries()) {
+    if (sizes[i] >= size && (await versionText(dir, e.id)) === onDisk) return;
+  }
+  await recordVersion(projectDir, rel, onDisk, 'original', now - 1);
 }
 
 export async function listVersions(projectDir: string, rel: string): Promise<Version[]> {
@@ -154,7 +185,7 @@ export async function readVersion(projectDir: string, rel: string, id: string): 
   if (!ID_RE.test(id)) throw new HttpError(400, 'Invalid version');
   const full = join(historyDir(projectDir, rel), id);
   if (!existsSync(full)) throw new HttpError(404, 'Version not found');
-  return readFile(full, 'utf8');
+  return versionText(historyDir(projectDir, rel), id);
 }
 
 /** Keeps a file's history when it's renamed. */

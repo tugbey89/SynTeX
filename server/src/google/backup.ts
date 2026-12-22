@@ -9,14 +9,14 @@
 //
 // A project whose name is already in Drive but isn't linked here (the same paper copied to this
 // computer some other way) isn't uploaded a second time: the user decides.
-import { readFileSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { writeJson } from '../jsonFile.ts';
 import { listProjects, type ProjectInfo } from '../links.ts';
 import { CONFIG_DIR, HttpError, samePath } from '../paths.ts';
 import { account } from './auth.ts';
 import * as drive from './drive.ts';
-import { MANIFEST_NAME, readState, shareProject, syncInBackground } from './sync.ts';
+import { MANIFEST_NAME, isBusy, readState, shareProject, syncInBackground } from './sync.ts';
 
 const prefsFile = () => process.env.SYNTEX_GDRIVE_BACKUP_FILE ?? join(CONFIG_DIR, 'gdrive-backup.json');
 
@@ -66,10 +66,7 @@ function readPrefs(): Prefs {
   }
 }
 
-async function writePrefs(p: Prefs) {
-  await mkdir(dirname(prefsFile()), { recursive: true });
-  await writeFile(prefsFile(), JSON.stringify(p, null, 2) + '\n', { mode: 0o600 });
-}
+const writePrefs = (p: Prefs) => writeJson(prefsFile(), p);
 
 let main: (dir: string) => Promise<string | null> = async () => null;
 let running: Promise<void> | null = null;
@@ -230,6 +227,8 @@ async function shareMissing(prefs: Prefs, projects: ProjectInfo[]) {
   // (Projects others shared with this account don't count: this backup is a separate copy.)
   const inDrive = new Set((await driveProjects()).filter((d) => !d.local && !d.sharedBy).map((d) => d.name.toLocaleLowerCase()));
   for (const p of toShare) {
+    // Being downloaded from Drive, renamed or removed right now; or linked or stopped since the list was made
+    if (isBusy(p.path) || readState(p.path) || isSkipped(readPrefs(), p.path) || !existsSync(p.path)) continue;
     if (inDrive.has(p.name.toLocaleLowerCase())) {
       problems.set(p.path, {
         name: p.name,

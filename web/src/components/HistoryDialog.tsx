@@ -28,7 +28,7 @@ const KIND: Record<FileVersion['kind'], string> = {
 const KIND_TITLE: Record<FileVersion['kind'], string> = {
   auto: 'Saved automatically (saves within 5 minutes are merged)',
   manual: 'Saved with "Save version now"',
-  original: 'The file as it was before SynTeX first saved it',
+  original: 'The file as it was on disk before SynTeX saved over it (from before SynTeX first saved it, or changed by another program)',
   restore: 'The text that a restore replaced',
   conflict: 'A version Google Drive sync couldn\'t merge with yours: compare and restore what you need',
   convert: 'The text that a journal conversion wrote over',

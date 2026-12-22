@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentChoice, agentEnv, agentPrintArgs, agentShellArgs, groupByLevel, parseModelList } from './agents.ts';
+import { agentChoice, agentEnv, agentPrintArgs, agentShellArgs, fitsCommandLine, groupByLevel, parseModelList, programsFrom } from './agents.ts';
 import { defaultShell, isSameOrigin, selectionPrompt } from './terminal.ts';
 
 test('The terminal only accepts its own page as origin', () => {
@@ -51,6 +51,20 @@ test('Agents: prompt, model and effort go through environment variables, never t
     { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
     { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)' },
   ]);
+});
+
+test('Agents: found by their programs, and prompts too long for a command line', () => {
+  const found = programsFrom('C:\\Users\\a\\npm\\codex\r\nC:\\Users\\a\\npm\\codex.cmd\r\nC:\\Users\\a\\.local\\bin\\claude.exe\r\n', true);
+  assert.deepEqual([...found.keys()].sort(), ['claude', 'codex']);
+  assert.equal(found.get('claude'), 'C:\\Users\\a\\.local\\bin\\claude.exe');
+  assert.deepEqual([...programsFrom('claude\nagy\n', false).keys()].sort(), ['agy', 'claude']);
+  assert.equal(programsFrom('', true).size, 0);
+
+  assert.ok(fitsCommandLine('x'.repeat(25_000), 'C:\\claude.exe', 'win32'));
+  assert.ok(!fitsCommandLine('"'.repeat(25_000), 'C:\\claude.exe', 'win32'), 'quotes count twice');
+  assert.ok(!fitsCommandLine('x'.repeat(8000), 'C:\\npm\\claude.cmd', 'win32'), 'a script has less room');
+  assert.ok(fitsCommandLine('x'.repeat(90_000), 'claude', 'linux'));
+  assert.ok(!fitsCommandLine('ş'.repeat(90_000), 'claude', 'linux'));
 });
 
 test('Agents: started on their own, and Antigravity models with their levels', () => {

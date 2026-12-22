@@ -25,7 +25,8 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { merge3 } from '../../../shared/merge.ts';
 import { keepOriginal, recordVersion } from '../history.ts';
 import { linkFolder } from '../links.ts';
-import { HttpError, PROJECTS_DIR, checkNewPath, isValidProjectName, safeJoin } from '../paths.ts';
+import { HttpError, PROJECTS_DIR, checkNewPath, isValidProjectName, readLinks, safeJoin } from '../paths.ts';
+import { decodeText, usesCRLF, writeTextFile } from '../text.ts';
 import { NEEDS_WHOLE_DRIVE, NotConnected, account } from './auth.ts';
 import { DOC_MIME, FOLDER_MIME } from './config.ts';
 import * as drive from './drive.ts';
@@ -78,6 +79,8 @@ interface FileState {
   prevMd5?: string;
 }
 
+const STATE_KEYS = ['id', 'kind', 'parent', 'version', 'md5', 'base', 'crlf', 'prevBase', 'prevMd5'] as const satisfies readonly (keyof FileState)[];
+
 export interface SyncState {
   format: 1;
   folderId: string;
@@ -112,7 +115,11 @@ export const isLinkedToDrive = (dir: string) => existsSync(stateFile(dir));
 // --- Helpers -----------------------------------------------------------------------
 
 const md5 = (b: Buffer) => createHash('md5').update(b).digest('hex');
+/** Unlike the editor's, this leaves a lone \r alone: only what the user changes is sent. */
 const toLF = (s: string) => s.replace(/\r\n/g, '\n');
+/** Errors that pass by themselves: no connection, signed out, Google busy or asking to slow down */
+const passing = (e: unknown) =>
+  e instanceof OfflineError || e instanceof NotConnected || (e instanceof GoogleApiError && (e.status === 401 || e.status === 429 || e.status >= 500 || /rateLimitExceeded/i.test(e.reason ?? '')));
 const parentPath = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 
@@ -148,28 +155,33 @@ interface LocalFile {
 
 /** Files to sync: as in the file list (hidden files and folders, node_modules and .syntex/ are skipped). */
 async function scanLocal(dir: string): Promise<Map<string, LocalFile>> {
-  const out = new Map<string, LocalFile>();
-  const walk = async (d: string) => {
-    for (const e of await readdir(d, { withFileTypes: true })) {
-      if (e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue;
-      const full = join(d, e.name);
-      if (e.isDirectory()) await walk(full);
-      else if (e.isFile()) {
-        if (out.size >= MAX_FILES) throw new HttpError(400, `More than ${MAX_FILES} files; this folder is too large to sync with Google Drive.`);
-        const s = await stat(full);
-        out.set(relative(dir, full).split(sep).join('/'), { full, mtime: s.mtimeMs, size: s.size });
-      }
-    }
+  let count = 0;
+  // Runs every second, so each folder's files are looked at together rather than one after another.
+  const walk = async (d: string): Promise<[string, LocalFile][]> => {
+    const entries = (await readdir(d, { withFileTypes: true })).filter((e) => !e.name.startsWith('.') && !SKIP_DIRS.has(e.name));
+    const files = entries.filter((e) => e.isFile()).map((e) => join(d, e.name));
+    count += files.length;
+    if (count > MAX_FILES) throw new HttpError(400, `More than ${MAX_FILES} files; this folder is too large to sync with Google Drive.`);
+    const [found, inside] = await Promise.all([
+      Promise.all(
+        files.map(async (full): Promise<[string, LocalFile]> => {
+          const s = await stat(full);
+          return [relative(dir, full).split(sep).join('/'), { full, mtime: s.mtimeMs, size: s.size }];
+        }),
+      ),
+      Promise.all(entries.filter((e) => e.isDirectory()).map((e) => walk(join(d, e.name)))),
+    ]);
+    return [...found, ...inside.flat()];
   };
-  await walk(dir);
-  return out;
+  return new Map(await walk(dir));
 }
 
 /** Reads a local text file with \n line ends; null if it's gone. */
 function readText(full: string): { text: string; crlf: boolean } | null {
   try {
-    const raw = readFileSync(full, 'utf8');
-    return { text: toLF(raw), crlf: raw.includes('\r\n') };
+    // Not UTF-8 (an old Windows editor's file): decoded, so its letters reach Drive whole
+    const raw = decodeText(readFileSync(full));
+    return { text: toLF(raw), crlf: usesCRLF(raw) };
   } catch {
     return null;
   }
@@ -287,8 +299,10 @@ export class SyncEngine {
   /** Left-over Docs (already converted) this engine tried to move to Drive's trash */
   private leftoverTried = new Set<string>();
   private backoffUntil = 0;
-  private savedState = '';
+  /** The state as last written, to write it only when it changed */
+  private saved: { rest: string; files: Map<string, FileState> } | null = null;
   private failures = 0;
+  private closed = false;
   /** false for a background sync of a project nobody has open: co-authors don't see this person there */
   presenceOn = true;
 
@@ -310,6 +324,32 @@ export class SyncEngine {
 
   get running() {
     return this.timer !== null;
+  }
+
+  /**
+   * Stops for good, before the project's folder moves or its link is removed. Waits for the step
+   * under way (at most `timeoutMs`), which still notes what it sent; after that nothing is written.
+   */
+  async close(timeoutMs = 10_000) {
+    this.stop();
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([this.chain, new Promise((r) => (timer = setTimeout(r, timeoutMs)))]);
+    clearTimeout(timer);
+    this.closed = true;
+  }
+
+  /** Writes the state if it changed. The texts in it are compared as they are, not turned into JSON on every pass. */
+  private async saveState() {
+    if (this.closed) return;
+    const { files, ...other } = this.state;
+    const rest = JSON.stringify(other);
+    const entries = Object.entries(files);
+    const same = (a: FileState, b: FileState | undefined) => !!b && STATE_KEYS.every((k) => a[k] === b[k]);
+    const { saved } = this;
+    if (saved && rest === saved.rest && entries.length === saved.files.size && entries.every(([p, f]) => same(f, saved.files.get(p)))) return;
+    const now = { rest, files: new Map(entries.map(([p, f]) => [p, { ...f }])) };
+    await writeState(this.dir, this.state);
+    this.saved = now;
   }
 
   /** Runs fn after the work already queued. */
@@ -371,6 +411,7 @@ export class SyncEngine {
   }
 
   private async pass(force: boolean, remoteMaxAge = 0) {
+    if (this.closed) return;
     try {
       const acct = await account();
       if (!acct) throw new NotConnected();
@@ -405,11 +446,7 @@ export class SyncEngine {
       this.backoffUntil = Date.now() + Math.min(60_000, 1000 * 2 ** Math.min(this.failures, 6));
       throw e;
     } finally {
-      const json = JSON.stringify(this.state);
-      if (json !== this.savedState) {
-        await writeState(this.dir, this.state);
-        this.savedState = json;
-      }
+      await this.saveState();
     }
   }
 
@@ -514,21 +551,38 @@ export class SyncEngine {
       }
       if (!ready(this.changedAt.get(p))) continue;
       this.changedAt.delete(p);
-      if (f.kind === 'doc') continue; // converted in the remote pass, with this text
-      if (f.kind === 'text') {
-        const t = readText(l.full);
-        if (t && t.text !== f.base) await this.syncText(p, f);
-      } else {
-        const data = await readFile(l.full).catch(() => null);
-        if (!data) continue;
-        const sum = md5(data);
-        if (sum !== f.md5) {
-          const r = await drive.updateFileContent(f.id, data, mimeOf(p));
-          f.md5 = r.md5Checksum ?? sum;
-          f.version = r.version;
-        }
+      try {
+        await this.sendChange(p, l, f);
+      } catch (e) {
+        // Not sent because of the connection: still to do on the next pass. (A file Google refuses
+        // isn't tried again until it changes, or it would hold up the others.)
+        if (passing(e)) this.changedAt.set(p, 0);
+        throw e;
       }
     }
+  }
+
+  /** Sends a changed file to Drive. */
+  private async sendChange(p: string, l: LocalFile, f: FileState) {
+    if (f.kind === 'doc') return; // converted in the remote pass, with this text
+    if (f.kind === 'text') {
+      const t = readText(l.full);
+      if (t && t.text !== f.base) await this.syncText(p, f);
+      return;
+    }
+    const data = await readFile(l.full).catch(() => null);
+    if (!data) return;
+    const sum = md5(data);
+    if (sum === f.md5) return;
+    // A co-author may have changed it on Drive too: uploading would replace theirs unseen.
+    const meta = await drive.getFile(f.id);
+    if (meta.md5Checksum && meta.md5Checksum !== f.md5 && meta.md5Checksum !== sum && !meta.trashed) {
+      await this.pullBinary(p, f, meta);
+      return;
+    }
+    const r = meta.md5Checksum === sum ? meta : await drive.updateFileContent(f.id, data, mimeOf(p));
+    f.md5 = r.md5Checksum ?? sum;
+    f.version = r.version;
   }
 
   /** Makes sure the Drive folders for a path exist; returns the innermost one's id. */
@@ -582,7 +636,7 @@ export class SyncEngine {
     let onDrive = base;
     let theirs = base;
     if (meta.md5Checksum === undefined || meta.md5Checksum !== f.md5) {
-      onDrive = toLF((await drive.download(f.id)).toString('utf8'));
+      onDrive = toLF(decodeText(await drive.download(f.id)));
       theirs = onDrive;
       // Someone uploaded over this side's last upload without having seen it (both sent within a
       // moment): theirs is built on the content before ours, so ours is merged back in.
@@ -615,9 +669,9 @@ export class SyncEngine {
     const full = safeJoin(this.dir, p);
     await keepOriginal(this.dir, p, full).catch(() => {});
     if (!existsSync(full)) return; // deleted meanwhile: handled as a local deletion
-    const now = toLF(readFileSync(full, 'utf8'));
+    const now = toLF(decodeText(readFileSync(full)));
     const out = now === expected ? text : merge3(expected, now, text).text;
-    if (out !== now) writeFileSync(full, f.crlf ? out.replace(/\n/g, '\r\n') : out, 'utf8');
+    if (out !== now) writeTextFile(this.dir, p, out, !!f.crlf);
     // Don't send this write back as a local change (unless it holds new typing).
     const s = statSync(full);
     this.seen.set(p, { mtime: s.mtimeMs, size: s.size });
@@ -852,14 +906,14 @@ export class SyncEngine {
     const data = await drive.download(file.id);
     const sum = file.md5Checksum ?? md5(data);
     if (TEXT_EXT.test(path) && data.length <= MAX_TEXT_SIZE) {
-      const text = toLF(data.toString('utf8'));
+      const text = toLF(decodeText(data));
       const local = existsSync(full) ? readText(full) : null;
       if (local && local.text !== text) {
         // Created on both sides: Drive's file wins, the local text is kept in History.
         await keepOriginal(this.dir, path, full).catch(() => {});
         await this.keepConflict(path, local.text, 1);
       }
-      writeFileSync(full, local?.crlf ? text.replace(/\n/g, '\r\n') : text, 'utf8');
+      writeTextFile(this.dir, path, text, !!local?.crlf);
       this.state.files[path] = { id: file.id, kind: 'text', parent, crlf: !!local?.crlf, base: text, md5: sum, version: file.version };
     } else {
       if (existsSync(full) && md5(await readFile(full)) !== md5(data)) await this.toTrash(path);
@@ -873,13 +927,14 @@ export class SyncEngine {
 
   private async pullBinary(p: string, f: FileState, file: DriveFile) {
     const full = safeJoin(this.dir, p);
+    // First, so a download that fails leaves the local file where it is.
+    const data = await drive.download(file.id);
     const local = existsSync(full) ? md5(await readFile(full)) : null;
-    if (local && local !== f.md5) {
+    if (local && local !== f.md5 && local !== md5(data)) {
       // Changed on both sides: Drive's version wins, the local one goes to .syntex/trash.
       await this.toTrash(p);
       this.notice('warning', `${p} changed both here and on Google Drive. Drive's version was kept; yours is in the project's .syntex/trash folder.`, p);
     }
-    const data = await drive.download(file.id);
     await mkdir(dirname(full), { recursive: true });
     await writeFile(full, data);
     const s = statSync(full);
@@ -982,9 +1037,13 @@ interface Manifest {
 // --- Engines per project -----------------------------------------------------------
 
 const engines = new Map<string, SyncEngine>();
+/** Folders being renamed, removed, unlinked, shared or downloaded: no engine starts for them meanwhile. */
+const busy = new Set<string>();
+export const isBusy = (dir: string) => busy.has(dir);
 
 /** The running engine for a project folder linked to Drive (started if needed); null if not linked. */
 export function engineFor(dir: string): SyncEngine | null {
+  if (busy.has(dir)) return null;
   let e = engines.get(dir);
   if (!e) {
     const state = readState(dir);
@@ -1003,6 +1062,7 @@ export function engineFor(dir: string): SyncEngine | null {
  * this person as present). Does nothing for one that's syncing already.
  */
 export async function syncInBackground(dir: string): Promise<void> {
+  if (busy.has(dir)) return;
   let e = engines.get(dir);
   if (e?.running) return;
   if (!e) {
@@ -1030,9 +1090,17 @@ export async function flushAllEngines(timeoutMs = 10_000): Promise<void> {
   clearTimeout(timer);
 }
 
-export function stopEngine(dir: string) {
-  engines.get(dir)?.stop();
-  engines.delete(dir);
+/** Stops a folder's sync, waits for the step under way, and does `work` before it can start again. */
+export async function withoutEngine<T>(dir: string, work: () => Promise<T>): Promise<T> {
+  const e = engines.get(dir);
+  busy.add(dir);
+  try {
+    await e?.close();
+    engines.delete(dir);
+    return await work();
+  } finally {
+    busy.delete(dir);
+  }
 }
 
 export function stopAllEngines() {
@@ -1070,6 +1138,17 @@ export async function flushBeforeCompile(dir: string, timeoutMs = 10_000): Promi
 /** Creates the project's Drive folder and uploads every file. Returns the folder's address. */
 export async function shareProject(name: string, dir: string, main: string | null): Promise<{ folderUrl: string }> {
   if (readState(dir)) throw new HttpError(409, 'This project is already shared with Google Drive.');
+  // The regular backup and the user may both ask: one Drive folder is enough.
+  if (busy.has(dir)) throw new HttpError(409, 'This project is being sent to Google Drive already.');
+  busy.add(dir);
+  try {
+    return await upload(name, dir, main);
+  } finally {
+    busy.delete(dir);
+  }
+}
+
+async function upload(name: string, dir: string, main: string | null): Promise<{ folderUrl: string }> {
   const acct = await account();
   if (!acct) throw new NotConnected();
   if (acct.driveAccess === false) throw new NotConnected(NEEDS_WHOLE_DRIVE);
@@ -1123,24 +1202,30 @@ export async function joinProject(folderId: string, target?: string): Promise<st
   } else {
     const base = root.name.replace(/^SynTeX\s*[–-]\s*/, '').replace(/[^\p{L}\p{N} ._-]/gu, '-').replace(/^[^\p{L}\p{N}]+/u, '').replace(/[-. ]+$/u, '').slice(0, 70) || 'shared';
     let name = base;
-    for (let i = 2; existsSync(join(PROJECTS_DIR, name)); i++) name = `${base}-${i}`;
+    const links = readLinks();
+    for (let i = 2; existsSync(join(PROJECTS_DIR, name)) || name in links; i++) name = `${base}-${i}`;
     if (!isValidProjectName(name)) throw new HttpError(400, `Couldn't make a project name from "${root.name}"`);
     dir = join(PROJECTS_DIR, name);
   }
   const made = !existsSync(dir);
-  await mkdir(dir, { recursive: true });
-
-  const state: SyncState = { format: 1, folderId: id, folders: { '': id }, files: {} };
-  const engine = new SyncEngine(dir, state);
-  // The first remote pass downloads everything, and sets the main file from the manifest.
+  // The regular backup would take the half-downloaded folder for a project that isn't in Drive yet.
+  busy.add(dir);
   try {
-    await engine.remotePass();
-  } catch (e) {
-    // Nothing usable was made: don't leave a half-downloaded project behind.
-    if (made) await rm(dir, { recursive: true, force: true });
-    throw e;
+    await mkdir(dir, { recursive: true });
+    const state: SyncState = { format: 1, folderId: id, folders: { '': id }, files: {} };
+    const engine = new SyncEngine(dir, state);
+    // The first remote pass downloads everything, and sets the main file from the manifest.
+    try {
+      await engine.remotePass();
+    } catch (e) {
+      // Nothing usable was made: don't leave a half-downloaded project behind.
+      if (made) await rm(dir, { recursive: true, force: true });
+      throw e;
+    }
+    await writeState(dir, state);
+  } finally {
+    busy.delete(dir);
   }
-  await writeState(dir, state);
 
   // Returns the folder's name for a folder in the projects folder, else adds it as an outside folder.
   return linkFolder(dir);
@@ -1157,6 +1242,5 @@ export function parseFolderId(input: string): string {
 
 /** Stops syncing; the local files stay. */
 export async function unlinkDrive(dir: string) {
-  stopEngine(dir);
-  await rm(stateFile(dir), { force: true });
+  await withoutEngine(dir, () => rm(stateFile(dir), { force: true }));
 }

@@ -131,7 +131,10 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
     };
     let idle = setTimeout(() => stop(`Tectonic printed nothing for ${Math.round(IDLE_LIMIT_MS / 1000)} seconds`), IDLE_LIMIT_MS);
     const limit = setTimeout(() => stop(`the compile took longer than ${Math.round(TIME_LIMIT_MS / 60_000)} minutes`), TIME_LIMIT_MS);
-    const onData = (d: Buffer) => {
+    // Decoded as a stream: a letter such as "ş" may be split between two pieces of output.
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    const onData = (d: string) => {
       clearTimeout(idle);
       idle = setTimeout(() => stop(`Tectonic printed nothing for ${Math.round(IDLE_LIMIT_MS / 1000)} seconds`), IDLE_LIMIT_MS);
       if (text.length < MAX_OUTPUT) text += d;

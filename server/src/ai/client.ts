@@ -1,9 +1,10 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { agentChoice } from '../agents.ts';
+import { writeJson } from '../jsonFile.ts';
 import { CONFIG_DIR, HttpError } from '../paths.ts';
 
 export type Provider = 'anthropic' | 'openai' | 'gemini';
@@ -193,10 +194,17 @@ async function readSettings(): Promise<Settings> {
   }
 }
 
-async function writeSettings(s: Settings) {
-  await mkdir(dirname(settingsFile()), { recursive: true });
-  await writeFile(settingsFile(), JSON.stringify(s, null, 2), { mode: 0o600 });
-  await chmod(settingsFile(), 0o600);
+let updating: Promise<unknown> = Promise.resolve();
+
+/** Changes the settings, one change after another, so two at once don't undo each other. */
+function updateSettings(change: (s: Settings) => void): Promise<void> {
+  const done = updating.then(async () => {
+    const s = await readSettings();
+    change(s);
+    await writeJson(settingsFile(), s);
+  });
+  updating = done.catch(() => {});
+  return done;
 }
 
 export async function getTranslationEmail(): Promise<string | null> {
@@ -207,10 +215,10 @@ export async function getTranslationEmail(): Promise<string | null> {
 export async function setTranslationEmail(email: string | null): Promise<string | null> {
   const value = email?.trim() || null;
   if (value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) throw new HttpError(400, "That isn't an email address.");
-  const s = await readSettings();
-  if (value) s.translationEmail = value;
-  else delete s.translationEmail;
-  await writeSettings(s);
+  await updateSettings((s) => {
+    if (value) s.translationEmail = value;
+    else delete s.translationEmail;
+  });
   return value;
 }
 
@@ -248,11 +256,11 @@ export function normalizeApiKey(provider: Provider, key: string): string {
 
 export async function setApiKey(provider: Provider, key: string | null) {
   if (!PROVIDERS.includes(provider)) throw new HttpError(400, `Unknown AI provider: ${provider}`);
-  const s = await readSettings();
-  if (key) {
-    s[KEY_FIELD[provider]] = normalizeApiKey(provider, key);
-  } else delete s[KEY_FIELD[provider]];
-  await writeSettings(s);
+  const value = key ? normalizeApiKey(provider, key) : null;
+  await updateSettings((s) => {
+    if (value) s[KEY_FIELD[provider]] = value;
+    else delete s[KEY_FIELD[provider]];
+  });
   if (provider === 'anthropic') cached = null;
 }
 
@@ -287,9 +295,9 @@ export async function setModels(models: Partial<Record<AiTask, string>>) {
     if (!AI_TASKS.includes(task as AiTask)) throw new HttpError(400, `Unknown AI task: ${task}`);
     if (!isModelId(id)) throw new HttpError(400, `Unknown model: ${id}`);
   }
-  const s = await readSettings();
-  s.models = { ...s.models, ...models };
-  await writeSettings(s);
+  await updateSettings((s) => {
+    s.models = { ...s.models, ...models };
+  });
 }
 
 /**
@@ -317,9 +325,9 @@ export async function setRoute(slot: string, route: unknown) {
   if (!AI_SLOTS.includes(slot as AiSlot)) throw new HttpError(400, `Unknown AI option: ${slot}`);
   const valid = validRoute(route);
   if (!valid) throw new HttpError(400, 'Unknown model, agent or effort level');
-  const s = await readSettings();
-  s.routes = { ...s.routes, [slot]: valid };
-  await writeSettings(s);
+  await updateSettings((s) => {
+    s.routes = { ...s.routes, [slot]: valid };
+  });
 }
 
 /**
@@ -359,8 +367,9 @@ export function aiError(err: unknown): HttpError {
   if (err instanceof Anthropic.PermissionDeniedError) return new HttpError(403, 'This API key doesn\'t have access to the model.');
   if (err instanceof Anthropic.RateLimitError) return new HttpError(429, 'API rate limit reached; try again shortly.');
   if (err instanceof Anthropic.BadRequestError) return new HttpError(400, `The Claude API rejected the request: ${err.message}`);
-  if (err instanceof Anthropic.APIError) return new HttpError(502, `Claude API error (${err.status ?? 'connection'}): ${err.message}`);
+  // A kind of APIError, so before it
   if (err instanceof Anthropic.APIConnectionError) return new HttpError(502, 'Couldn\'t connect to the Claude API; check your internet connection.');
+  if (err instanceof Anthropic.APIError) return new HttpError(502, `Claude API error (${err.status ?? 'connection'}): ${err.message}`);
   return new HttpError(500, (err as Error).message);
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, type Ref } from 'react';
+import { memo, useEffect, useImperativeHandle, useRef, type Ref } from 'react';
 import { basicSetup } from 'codemirror';
 import { type ChangeSpec, Compartment, EditorState, Prec, StateEffect, StateField, Transaction } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from '@codemirror/view';
@@ -83,6 +83,11 @@ interface Props {
   /** Loaded content for docId; used when the editor first opens that document. */
   content: string | null;
   diagnostics: Diagnostic[];
+  /**
+   * The compile the diagnostics come from. A document's markers are placed once per compile: after
+   * that they move with the text, while the diagnostics' line numbers stay those of the compiled text.
+   */
+  compile: unknown;
   reveal: { line: number; nonce: number } | null;
   onChange: (text: string) => void;
   getCompletionData: () => CompletionData;
@@ -204,12 +209,19 @@ const theme = EditorView.theme({
   '.cm-searchMatch': { background: 'color-mix(in srgb, var(--warn) 30%, transparent)', outline: 'none' },
 });
 
-export function Editor({ ref, docId, content, diagnostics, reveal, onChange, getCompletionData, onAssist, onFormula, onSyncToPdf, hideComments: hide = false, onShowComments, peers, onCursorLine, onContextMenu }: Props) {
+/** Documents whose state (undo history, cursor) is kept; the ones not opened for longest go first. */
+const MAX_STATES = 40;
+
+export const Editor = memo(function Editor({ ref, docId, content, diagnostics, compile, reveal, onChange, getCompletionData, onAssist, onFormula, onSyncToPdf, hideComments: hide = false, onShowComments, peers, onCursorLine, onContextMenu }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   // Each document's own state (undo history, cursor) is kept when switching files.
   const states = useRef(new Map<string, EditorState>());
   const current = useRef<string | null>(null);
+  /** The compile whose markers each document shows */
+  const marked = useRef(new Map<string, unknown>());
+  /** The last jump made, so opening another document doesn't repeat it there */
+  const revealed = useRef<number | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const dataRef = useRef(getCompletionData);
@@ -302,6 +314,7 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
     },
     forget(id) {
       states.current.delete(id);
+      marked.current.delete(id);
       if (current.current === id) current.current = null;
     },
     getSelection() {
@@ -422,9 +435,31 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
 
   useEffect(() => {
     const v = view.current;
-    if (!v || !docId || content === null || current.current === docId) return;
-    if (current.current) states.current.set(current.current, v.state);
-    const saved = states.current.get(docId);
+    if (!v || current.current === docId) return;
+    const keepState = () => {
+      if (!current.current) return;
+      states.current.delete(current.current); // to the end: opened last
+      states.current.set(current.current, v.state);
+      for (const id of [...states.current.keys()].slice(0, -MAX_STATES)) states.current.delete(id);
+    };
+    if (!docId || content === null) {
+      // No document (another project is loading): typing into the old one here would go nowhere.
+      if (docId) return;
+      keepState();
+      current.current = null;
+      v.setState(EditorState.create({ extensions: [theme, EditorView.editable.of(false)] }));
+      return;
+    }
+    keepState();
+    let saved = states.current.get(docId);
+    if (!saved) marked.current.delete(docId);
+    else {
+      // The file may have changed since this state was left (another project was open meanwhile, a
+      // co-author or another program wrote it): `content` is the current text, the state only adds
+      // the undo history and the cursor.
+      const old = saved.doc.toString();
+      if (old !== content) saved = saved.update({ changes: remoteChanges(old, content), annotations: remoteTx }).state;
+    }
     v.setState(
       saved ??
         EditorState.create({
@@ -510,13 +545,15 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
 
   useEffect(() => {
     const v = view.current;
-    if (!v || current.current !== docId) return;
+    if (!v || !docId || current.current !== docId) return;
     v.dispatch({ effects: commentsSlot.reconfigure(hide ? hiddenComments : []) });
   }, [hide, docId, content, commentsSlot, hiddenComments]);
 
   useEffect(() => {
     const v = view.current;
-    if (!v || current.current !== docId) return;
+    if (!v || !docId || current.current !== docId) return;
+    if (marked.current.has(docId) && marked.current.get(docId) === compile) return;
+    marked.current.set(docId, compile);
     const doc = v.state.doc;
     const cm: CmDiagnostic[] = diagnostics
       .filter((d) => d.line !== null)
@@ -525,11 +562,11 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
         return { from: line.from, to: line.to, severity: d.severity, message: d.message };
       });
     v.dispatch(setDiagnostics(v.state, cm));
-  }, [diagnostics, docId, content]);
+  }, [diagnostics, compile, docId, content]);
 
   useEffect(() => {
     const v = view.current;
-    if (!v || current.current !== docId) return;
+    if (!v || !docId || current.current !== docId) return;
     v.dispatch({ effects: setPeers.of(peers ?? []) });
     lastLine.current = 0; // report the line in the newly opened document
     cursorRef.current?.(v.state.doc.lineAt(v.state.selection.main.head).number);
@@ -537,7 +574,8 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
 
   useEffect(() => {
     const v = view.current;
-    if (!v || !reveal || current.current !== docId) return;
+    if (!v || !docId || !reveal || current.current !== docId || revealed.current === reveal.nonce) return;
+    revealed.current = reveal.nonce;
     const doc = v.state.doc;
     const line = doc.line(Math.min(Math.max(reveal.line, 1), doc.lines));
     v.dispatch({
@@ -549,4 +587,4 @@ export function Editor({ ref, docId, content, diagnostics, reveal, onChange, get
   }, [reveal, docId]);
 
   return <div className="editor" ref={host} />;
-}
+});

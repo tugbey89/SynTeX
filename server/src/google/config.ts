@@ -4,8 +4,8 @@
 //   3. values the desktop build embedded at build time (desktop/build.mjs).
 // They're never written to the repository, and the secret is never sent to the interface.
 import { readFileSync } from 'node:fs';
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
+import { writeJson } from '../jsonFile.ts';
 import { CONFIG_DIR, HttpError } from '../paths.ts';
 
 declare const __SYNTEX_GOOGLE_BUILTIN__: { clientId?: string; clientSecret?: string } | undefined;
@@ -56,9 +56,7 @@ export async function saveClientConfig(input: SavedClient): Promise<{ clientChan
     throw new HttpError(400, 'The client ID should look like 123456789-abc….apps.googleusercontent.com');
   }
   if (!/^[\x21-\x7e]{10,}$/.test(clientSecret)) throw new HttpError(400, 'Enter the client secret (it usually starts with GOCSPX-)');
-  await mkdir(dirname(clientFile()), { recursive: true });
-  await writeFile(clientFile(), JSON.stringify({ clientId, clientSecret }, null, 2), { mode: 0o600 });
-  await chmod(clientFile(), 0o600);
+  await writeJson(clientFile(), { clientId, clientSecret });
   return { clientChanged: !!old.clientId && old.clientId !== clientId };
 }
 
