@@ -170,6 +170,21 @@ test('renames, new files, deletions and figures travel both ways', async () => {
   assert.ok(readdirSync(join(A, '.syntex', 'trash')).some((n) => n.endsWith('refs.bib')), 'local copy kept in .syntex/trash');
 });
 
+test('notes on the text reach the other copy, one file per note', async () => {
+  const { addNote, readNotes } = await import('../notes.ts');
+  const anchor = { quote: 'satır', before: 'Birinci ', after: '.', line: 1 };
+  const note = await addNote(A, { type: 'note', thread: '', by: 'Ayşe', file: 'sections/intro.tex', anchor, text: 'Kaynak?' });
+  await engine(A).flush();
+  await engine(B).flush();
+  // Answered in one copy while the other adds a note: both arrive, nothing to merge
+  await addNote(B, { type: 'reply', thread: note.id, by: 'Can', text: 'Ekledim.' });
+  await addNote(A, { type: 'note', thread: '', by: 'Ayşe', file: 'main.tex', anchor, text: 'Başlık' });
+  for (const dir of [B, A, B]) await engine(dir).flush();
+  const texts = async (dir: string) => (await readNotes(dir)).map((e) => ('text' in e ? e.text : e.type)).sort();
+  assert.deepEqual(await texts(A), ['Başlık', 'Ekledim.', 'Kaynak?']);
+  assert.deepEqual(await texts(B), await texts(A));
+});
+
 test('presence: kept in the project folder, so co-authors on other accounts see each other', async () => {
   const root = fake.byName('SynTeX – paper')!;
   // Another account's records: written to the folder by its SynTeX.

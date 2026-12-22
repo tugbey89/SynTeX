@@ -168,6 +168,21 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M9.5 5v14" />
     </>
   ),
+  search: (
+    <>
+      <circle cx="10.5" cy="10.5" r="6" />
+      <path d="M15 15l5 5" />
+    </>
+  ),
+  note: <path d="M5 4.5h14a1 1 0 0 1 1 1V15l-5 5H5a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1zM20 15h-4a1 1 0 0 0-1 1v4M8 9h8M8 12.5h5" />,
+  package: <path d="M12 3.5l8 4.2v8.6l-8 4.2-8-4.2V7.7zM4 7.7l8 4.2 8-4.2M12 11.9v8.6M8 5.6l8 4.2" />,
+  table: (
+    <>
+      <rect x="3.5" y="5" width="17" height="14" rx="1.5" />
+      <path d="M3.5 9.7h17M3.5 14.3h17M9.2 5v14M14.8 5v14" />
+    </>
+  ),
+  spell: <path d="M4 14.5L7.8 5h.4L12 14.5M5.3 11.3h5.4M13 17.5l2.8 2.8 5-6" />,
   locate: (
     <>
       <circle cx="12" cy="12" r="6.5" />

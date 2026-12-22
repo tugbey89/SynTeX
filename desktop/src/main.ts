@@ -208,10 +208,12 @@ function createWindow() {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
-      spellcheck: false,
+      // Off until it's turned on in the editor (see syntex:spelling)
+      spellcheck: true,
     },
   });
   mainWindow = win;
+  win.webContents.session.setSpellCheckerEnabled(false);
   if (b.maximized) win.maximize();
   win.once('ready-to-show', () => win.show());
   // Closing the window saves what's typed first (see before-quit), so it doesn't ask.
@@ -359,6 +361,26 @@ ipcMain.handle('syntex:open-in-browser', (e, url: unknown) => {
   if (!isLocal(e.senderFrame?.url ?? '') || typeof url !== 'string' || !isLocal(url)) return false;
   void shell.openExternal(url);
   return true;
+});
+
+// Spell checking of what's typed, with Chromium's own checker. Except on macOS, which has its own
+// dictionaries, the ones chosen are downloaded once (from Google's servers, as in Chrome).
+ipcMain.handle('syntex:spelling', (e, on: unknown, languages: unknown) => {
+  if (!isLocal(e.senderFrame?.url ?? '')) return [];
+  const { session } = e.sender;
+  session.setSpellCheckerEnabled(on === true);
+  const wanted = Array.isArray(languages) ? languages.filter((l): l is string => typeof l === 'string') : [];
+  if (IS_MAC || on !== true) return wanted;
+  const known = wanted.filter((l) => session.availableSpellCheckerLanguages.includes(l));
+  session.setSpellCheckerLanguages(known);
+  return known;
+});
+
+ipcMain.handle('syntex:spelling-words', (e) => (isLocal(e.senderFrame?.url ?? '') ? e.sender.session.listWordsInSpellCheckerDictionary() : []));
+
+ipcMain.handle('syntex:spelling-add', (e, word: unknown) => {
+  if (!isLocal(e.senderFrame?.url ?? '') || typeof word !== 'string' || !word || word.length > 100) return;
+  e.sender.session.addWordToSpellCheckerDictionary(word);
 });
 
 // Restarts after an update; only the SynTeX interface may ask. A downloaded release is installed

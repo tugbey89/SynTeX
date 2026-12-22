@@ -226,6 +226,11 @@ export function selectRange(glyphs: Glyph[], a: number, b: number): TextSelectio
   const text = textOf(glyphs, start, end);
   if (!text) return null;
 
+  return { start, end, text, boxes: rangeBoxes(glyphs, start, end) };
+}
+
+/** One box per line for glyphs start..end */
+export function rangeBoxes(glyphs: Glyph[], start: number, end: number): Box[] {
   const boxes: Box[] = [];
   let line: Glyph[] = [];
   const flush = () => {
@@ -241,5 +246,35 @@ export function selectRange(glyphs: Glyph[], a: number, b: number): TextSelectio
     else line.push(glyphs[i]);
   }
   flush();
-  return { start, end, text, boxes };
+  return boxes;
+}
+
+/** Letters as they're compared in a search: ligatures taken apart, no capitals or accents */
+const foldText = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[ıİ]/g, 'i').replace(/[‐‑–—−]/g, '-').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').toLowerCase();
+
+/**
+ * Where a text stands on a page, as first and last glyph. Line breaks count as spaces, and a word
+ * hyphenated at a line's end is found whole.
+ */
+export function findInGlyphs(glyphs: Glyph[], query: string): [number, number][] {
+  const wanted = foldText(query).replace(/\s+/g, ' ').trim();
+  if (!wanted) return [];
+  let text = '';
+  const at: number[] = [];
+  for (let i = 0; i < glyphs.length; i++) {
+    const ch = glyphs[i].ch;
+    if (ch === '-' && glyphs[i + 1]?.ch === '\n' && isLetter(glyphs[i - 1]) && isLetter(glyphs[i + 2])) {
+      i++;
+      continue;
+    }
+    const folded = /\s/.test(ch) ? ' ' : foldText(ch);
+    if (folded === ' ' && text.endsWith(' ')) continue;
+    for (const c of folded) {
+      text += c;
+      for (let n = 0; n < c.length; n++) at.push(i);
+    }
+  }
+  const out: [number, number][] = [];
+  for (let i = text.indexOf(wanted); i >= 0; i = text.indexOf(wanted, i + wanted.length)) out.push([at[i], at[i + wanted.length - 1]]);
+  return out;
 }

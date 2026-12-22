@@ -18,6 +18,24 @@ to different journal formats in one click.
   it was before ("original"), and **Save version now** keeps a version that is never merged or pruned. Pick a version to
   see what restoring it would change, line by line; **Restore this version** puts it in the editor (Ctrl+Z undoes it),
   saves and recompiles, and keeps the replaced text as a "before restore" version.
+- **Search** (next to Files, or <kbd>Ctrl+Shift+F</kbd>): finds text in all of the project's text files, optionally with
+  the same capitals, as whole words, or as a regular expression. The arrow next to it opens the replacement: every match
+  shows what it would become, and one, a file's, or all of them can be replaced. **Undo** in the message takes it back,
+  and the earlier texts stay in the files' History as "before replace".
+- **Table** (top bar): a grid to type in or to paste cells into from Excel, LibreOffice or Google Sheets; `%`, `&` and
+  the like are escaped and number columns align right. With the cursor in a `tabular`, the button edits that table
+  (tables with merged cells are left to the source).
+- **Paste a picture** (<kbd>Ctrl+V</kbd> in a `.tex` file): it's saved in `figures/` under the name you give, and a
+  `figure` with it goes in under the cursor's line.
+- **Word count** in the log panel's header, counted as you type in all files of the document; click it for the abstract,
+  captions and each section.
+- **Search in the PDF**: the magnifier above the preview, or <kbd>Ctrl+F</kbd> after clicking the PDF. Words
+  hyphenated at a line's end are found too.
+- **Spelling** (above the editor, off by default): marks misspelled words and leaves commands, formulas, keys,
+  comments and abbreviations (DFT, MoS2) alone. In the desktop app several languages can be checked at once (such as English and Turkish);
+  right-click a word for suggestions or **Add to dictionary**. On Linux and Windows each dictionary is downloaded once
+  from Google's servers, where Chromium keeps them; macOS uses its own. In a browser its own
+  dictionaries are used, and only the paragraphs you type in are marked.
 - **>_ Terminal** (<kbd>Ctrl+`</kbd>): a terminal docked at the bottom of the window, started in the project's folder
   with your own shell (a login shell on Linux and macOS, PowerShell on Windows; `SYNTEX_SHELL` overrides it). Drag its top
   edge to resize; hiding it (▾ or <kbd>Ctrl+`</kbd>) keeps the shell running, ✕ ends it. <kbd>Ctrl+C</kbd> copies when
@@ -185,6 +203,22 @@ to different journal formats in one click.
   <kbd>Alt</kbd>+double-click a word: its language is detected, and you choose the language to translate into in the popup
   (remembered) or in the settings. The free translation sends the selected text to MyMemory; **Ask** uses your AI settings.
 
+**Submitting and revising** (**Submit** in the top bar)
+- **Submission package**: a `.zip` with only the files the paper uses, ready for a journal or arXiv. By default sections
+  are put into one `.tex` file and comments are removed (your own files keep them); the reference list can go inside the
+  `.tex`, and the PDF can be added. Missing figures, unknown citations and labels and the like are listed first, and the
+  package is compiled on its own to check that nothing is missing.
+- **PDF with marked changes**: compares the paper with an earlier version from its History or with another `.tex` file, and
+  saves `<project>-changes.pdf` with added text in blue and deleted text in red, struck through. Your files aren't changed.
+- **Check the references**: cited but missing entries, entries never cited (removable), incomplete ones, repeated works
+  and keys, and author lists BibTeX would misread. No AI and no internet needed.
+
+**Notes**
+- Select text and choose **Add a note…** (right-click) or **+** in the **Notes** tab. The words are marked in the editor;
+  a note can be answered, resolved, opened again or deleted, and follows its words as the text changes. The `.tex` files
+  aren't touched: notes are kept in the project's `.syntex-notes/` folder, which travels through Google Drive, so
+  co-authors see and answer them (they need this version of SynTeX or later).
+
 **Working together through Google Drive (step 6)**
 - **☁ Drive** (top bar) → **Share with Google Drive** copies the open project to a `SynTeX – <project>` folder in your
   Drive, every file as it is: `.tex` and `.bib` files stay plain text files, figures stay images, subfolders stay
@@ -207,7 +241,7 @@ to different journal formats in one click.
   was built on, and the SynTeX whose upload was replaced merges its change back in. Figures and other files changed on
   both sides keep Drive's version; yours goes to `.syntex/trash`. Renames, new files and deletions travel both ways;
   deleting moves files to Drive's trash and locally to `.syntex/trash`, never deleting permanently. The project's
-  `.syntex/` folder is never sent to Drive.
+  `.syntex/` folder is never sent to Drive; notes on the text (`.syntex-notes/`) are.
 - **Who's where:** co-authors appear as coloured initials in the top bar (click to jump to their line), as a dot next to
   the file they're in, and as a coloured mark with their name on their line in the editor. Records older than a minute
   are hidden. This isn't live typing or live cursors.
@@ -476,7 +510,8 @@ server/   Fastify server: project/file operations, uploads, DOI lookup, compilin
           Claude API (src/ai: error fixes, writing assistant, content review), SyncTeX (src/synctex.ts),
           Google Drive sync (src/google: sign-in, Drive/Docs client, sync engine, fake Google for tests)
 web/      React interface: editor, PDF preview, compile log, file tree, dialogs
-shared/   Code shared by server and interface (BibTeX parser, word diff, line diff and three-way merge)
+shared/   Code shared by server and interface (BibTeX parser and check, word diff, line diff and three-way merge,
+          project search, tables, notes, word count, marked changes)
 projects/ Paper projects (build output in each project's .syntex/ folder)
 ```
 

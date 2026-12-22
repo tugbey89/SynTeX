@@ -9,6 +9,7 @@ import { checkApiKey } from './ai/llm.ts';
 import { ask, explainPassage, explainWord, fixCompileError, recentTurns, reviewForJournal, rewrite, type AskInput, type FixInput, type RewriteInput } from './ai/features.ts';
 import { agentChat, noteSave, stopChat, undoChat, type ChatInput, type Snapshot } from './ai/agentChat.ts';
 import { projectContext, type ProjectContext, type ProjectFile } from './ai/projectContext.ts';
+import { changePoints, changesPdf, type CompareWith } from './changes.ts';
 import { compile, findTectonic, stopCompiles, tectonicVersion, whenCompiled } from './compiler.ts';
 import { analyse, convertInPlace, convertProject, getJournal, previewConversion } from './convert/index.ts';
 import { JOURNALS, type ConvertOptions } from './convert/journals.ts';
@@ -37,6 +38,9 @@ import { registerGoogle } from './google/routes.ts';
 import { flushAllEngines, flushBeforeCompile, stopAllEngines } from './google/sync.ts';
 import { startBackup, stopBackup } from './google/backup.ts';
 import { createHash } from 'node:crypto';
+import type { NewNoteEvent } from '../../shared/notes.ts';
+import { addNote, moveNotes, readNotes } from './notes.ts';
+import { buildPackage, createPackage, type PackageOptions } from './submission.ts';
 import { TEMPLATES } from './templates.ts';
 import { readTextFile, readTextFileSync, toLF, writeTextFile } from './text.ts';
 
@@ -352,14 +356,15 @@ app.get<PF & { Querystring: { id?: string } }>('/api/projects/:project/history/v
 });
 
 /**
- * Saves a version on request ("manual"), the text a restore is about to replace ("restore"), or a
- * text the editor couldn't merge with Google Drive's version ("conflict").
+ * Saves a version on request ("manual"), the text a restore ("restore") or a change across the
+ * project ("replace") is about to replace, or a text the editor couldn't merge with Google Drive's
+ * version ("conflict").
  */
 app.post<PF & { Body: { content?: string; kind?: string } }>('/api/projects/:project/history', async (req) => {
   const dir = projectDir(req.params.project);
   const rel = requirePath(req.query.path);
   if (typeof req.body?.content !== 'string') throw new HttpError(400, 'content is required');
-  const kind = req.body.kind === 'restore' || req.body.kind === 'conflict' ? req.body.kind : 'manual';
+  const kind = req.body.kind === 'restore' || req.body.kind === 'conflict' || req.body.kind === 'replace' ? req.body.kind : 'manual';
   const full = safeJoin(dir, rel);
   await keepOriginal(dir, rel, full);
   return { id: await recordVersion(dir, rel, req.body.content, kind) };
@@ -404,6 +409,7 @@ app.post<P & { Body: { from?: string; to?: string } }>('/api/projects/:project/r
   await mkdir(dirname(to), { recursive: true });
   await rename(from, to);
   for (const p of moved) await history(() => moveHistory(dir, p, target(p)));
+  await moveNotes(dir, moved.map((p) => [p, target(p)])).catch((e) => app.log.warn(e, 'notes'));
   if (main && moved.includes(main)) await writeConfig(dir, { ...(await readConfig(dir)), main: target(main) });
   return { ok: true };
 });
@@ -707,6 +713,50 @@ app.post<P & { Body: { main?: string } }>('/api/projects/:project/pdf/save', asy
   checkNewPath(name);
   await copyFile(built, safeJoin(dir, name));
   return { path: name, full: join(dir, name) };
+});
+
+// --- Submission package ---------------------------------------------------------
+
+type PackageBody = { main?: string; options?: PackageOptions };
+const pathsOf = async (dir: string) => (await listFiles(dir)).map((f) => f.path);
+
+/** What would go into the package, and what's wrong with it; nothing is written. */
+app.post<P & { Body: PackageBody }>('/api/projects/:project/submission/check', async (req) => {
+  const dir = projectDir(req.params.project);
+  const { data: _data, ...plan } = buildPackage(dir, req.params.project, requirePath(req.body?.main), await pathsOf(dir), req.body?.options ?? {});
+  return plan;
+});
+
+app.post<P & { Body: PackageBody }>('/api/projects/:project/submission', async (req) => {
+  const dir = projectDir(req.params.project);
+  await flushBeforeCompile(dir);
+  return createPackage(dir, req.params.project, requirePath(req.body?.main), () => pathsOf(dir), req.body?.options ?? {});
+});
+
+// --- Co-authors' notes -----------------------------------------------------------
+
+app.get<P>('/api/projects/:project/notes', async (req) => ({ events: await readNotes(projectDir(req.params.project)) }));
+
+app.post<P & { Body: NewNoteEvent }>('/api/projects/:project/notes', async (req) => {
+  if (!req.body || typeof req.body !== 'object') throw new HttpError(400, 'A note is required');
+  return addNote(projectDir(req.params.project), req.body);
+});
+
+// --- Marked changes -------------------------------------------------------------
+
+/** Saved versions of the paper's files, to compare the current text with */
+app.get<P & { Querystring: { main?: string } }>('/api/projects/:project/changes', async (req) => {
+  const dir = projectDir(req.params.project);
+  return { points: await changePoints(dir, requirePath(req.query.main), await pathsOf(dir)) };
+});
+
+app.post<P & { Body: { main?: string; time?: number; file?: string } }>('/api/projects/:project/changes', async (req) => {
+  const dir = projectDir(req.params.project);
+  const { time, file } = req.body ?? {};
+  const against: CompareWith | null = file ? { file: requirePath(file) } : typeof time === 'number' && Number.isFinite(time) ? { time } : null;
+  if (!against) throw new HttpError(400, 'time or file is required');
+  const { tex: _tex, ...result } = await changesPdf(dir, req.params.project, requirePath(req.body?.main), await pathsOf(dir), against);
+  return result;
 });
 
 // --- SyncTeX: PDF ↔ source ------------------------------------------------------

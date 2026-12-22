@@ -135,6 +135,20 @@ try {
   const conv = await api<{ project: string }>('POST', `${P}/convert`, { journal: 'prb', main: 'main.tex', overwrite: true });
   step(`converted: ${JSON.stringify(conv)}`);
 
+  // For submitting: the .zip has to compile without the project, and changes are marked in a PDF of their own
+  const pack = await api<{ path: string; test: { ok: boolean }; files: unknown[] }>('POST', `${P}/submission`, {
+    main: 'main.tex',
+    options: { oneFile: true, stripComments: true, inlineBib: false, withPdf: true },
+  });
+  step(`submission package: ${JSON.stringify(pack).slice(0, 300)}`);
+  assert.ok(pack.test.ok, 'the package compiles on its own');
+  await api('PUT', `${P}/file?path=old.tex`, { content: main.replace('\\input{sections/intro}', 'An earlier paragraph with other words.'), create: true });
+  const marked = await api<{ path: string; level: string; added: number; deleted: number }>('POST', `${P}/changes`, { main: 'main.tex', file: 'old.tex' });
+  step(`marked changes: ${JSON.stringify(marked)}`);
+  assert.ok(marked.added > 0 && marked.deleted > 0);
+  const made = (await api<{ files: { path: string }[] }>('GET', `${P}/files`)).files.map((f) => f.path);
+  assert.ok(made.includes(pack.path) && made.includes(marked.path), 'both are in the project');
+
   await api('DELETE', `${P}/file?path=${encodeURIComponent('sections/intro.tex')}`);
   step('delete to trash: ok');
   console.log('\nSmoke test passed.');

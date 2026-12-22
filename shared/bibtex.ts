@@ -19,8 +19,13 @@ export interface BibEntry {
 
 const SKIP_TYPES = new Set(['comment', 'string', 'preamble']);
 
-export function parseBib(text: string): BibEntry[] {
-  const entries: BibEntry[] = [];
+export const parseBib = (text: string): BibEntry[] => locateBib(text).map(({ type, key, fields }) => ({ type, key, fields }));
+
+/** An entry and its place in the file: from the @ to after the closing brace */
+export type PlacedEntry = BibEntry & { from: number; to: number };
+
+export function locateBib(text: string): PlacedEntry[] {
+  const entries: PlacedEntry[] = [];
   let i = 0;
   while (true) {
     const at = text.indexOf('@', i);
@@ -77,7 +82,7 @@ export function parseBib(text: string): BibEntry[] {
       const raw = text.slice(start, p).trim();
       if (name) fields[name] = unwrap(raw);
     }
-    entries.push({ type, key, fields });
+    entries.push({ type, key, fields, from: at, to: Math.min(p, text.length) });
     i = p;
   }
   return entries;

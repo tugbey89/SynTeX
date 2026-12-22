@@ -15,7 +15,7 @@ interface Props {
   onClose: () => void;
 }
 
-const KIND: Record<FileVersion['kind'], string> = {
+export const KIND: Record<FileVersion['kind'], string> = {
   auto: 'saved',
   manual: 'version',
   original: 'original',
@@ -23,6 +23,7 @@ const KIND: Record<FileVersion['kind'], string> = {
   conflict: 'sync conflict',
   convert: 'before conversion',
   agent: 'before AI change',
+  replace: 'before replace',
 };
 
 const KIND_TITLE: Record<FileVersion['kind'], string> = {
@@ -33,9 +34,10 @@ const KIND_TITLE: Record<FileVersion['kind'], string> = {
   conflict: 'A version Google Drive sync couldn\'t merge with yours: compare and restore what you need',
   convert: 'The text that a journal conversion wrote over',
   agent: 'The text before an agent changed it from the AI assistant',
+  replace: 'The text before a change across the project (replace, or a reference removed)',
 };
 
-function when(t: number): string {
+export function when(t: number): string {
   const d = new Date(t);
   const mins = Math.round((Date.now() - t) / 60000);
   const rel = mins < 1 ? 'just now' : mins < 60 ? `${mins} min ago` : mins < 48 * 60 ? `${Math.round(mins / 60)} h ago` : '';

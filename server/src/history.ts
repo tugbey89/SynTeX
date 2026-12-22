@@ -14,9 +14,10 @@ import { readTextFile, toLF } from './text.ts';
  * saved with the History dialog's button, and "restore" versions hold the text that was replaced
  * by a restore. "conflict" versions keep a text that Google Drive sync couldn't merge, and "convert"
  * versions the text that a journal conversion wrote over, "agent" versions the text that an agent
- * working from the AI assistant changed. Only auto versions are merged.
+ * working from the AI assistant changed, "replace" versions the text before a replace across the
+ * project. Only auto versions are merged.
  */
-export type VersionKind = 'auto' | 'manual' | 'original' | 'restore' | 'conflict' | 'convert' | 'agent';
+export type VersionKind = 'auto' | 'manual' | 'original' | 'restore' | 'conflict' | 'convert' | 'agent' | 'replace';
 
 export interface Version {
   id: string;
@@ -30,7 +31,7 @@ export interface Version {
 export const GAP_MS = 5 * 60 * 1000;
 const MAX_AUTO = 150;
 const MAX_SIZE = 2_000_000;
-const ID_RE = /^(\d{13})-(auto|manual|original|restore|conflict|convert|agent)$/;
+const ID_RE = /^(\d{13})-(auto|manual|original|restore|conflict|convert|agent|replace)$/;
 
 /** Text files with history. */
 export const HISTORY_EXT = /\.(tex|bib|cls|sty|bst|txt|md)$/i;

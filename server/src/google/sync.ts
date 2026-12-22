@@ -23,6 +23,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { merge3 } from '../../../shared/merge.ts';
+import { NOTES_DIR } from '../../../shared/notes.ts';
 import { keepOriginal, recordVersion } from '../history.ts';
 import { linkFolder } from '../links.ts';
 import { HttpError, PROJECTS_DIR, checkNewPath, isValidProjectName, readLinks, safeJoin } from '../paths.ts';
@@ -42,6 +43,8 @@ export const BASE_PROP = 'syntexBase';
 const MAX_FILE_SIZE = 100 * 1024 * 1024;
 const MAX_FILES = 2000;
 const SKIP_DIRS = new Set(['node_modules', '__pycache__']);
+/** Hidden files and folders stay here, except the co-authors' notes */
+const isHidden = (name: string) => name.startsWith('.') && name !== NOTES_DIR;
 
 export const MANIFEST_NAME = '.syntex-project.json';
 
@@ -138,7 +141,7 @@ const mimeOf = (p: string) => MIME[p.slice(p.lastIndexOf('.') + 1).toLowerCase()
 
 /** A Drive name that can be a local file or folder name. */
 function usableName(name: string): boolean {
-  if (!name || name.startsWith('.') || name.includes('/') || SKIP_DIRS.has(name)) return false;
+  if (!name || isHidden(name) || name.includes('/') || SKIP_DIRS.has(name)) return false;
   try {
     checkNewPath(name);
     return true;
@@ -153,12 +156,12 @@ interface LocalFile {
   size: number;
 }
 
-/** Files to sync: as in the file list (hidden files and folders, node_modules and .syntex/ are skipped). */
+/** Files to sync: as in the file list (hidden files and folders, node_modules and .syntex/ are skipped), and the notes. */
 async function scanLocal(dir: string): Promise<Map<string, LocalFile>> {
   let count = 0;
   // Runs every second, so each folder's files are looked at together rather than one after another.
   const walk = async (d: string): Promise<[string, LocalFile][]> => {
-    const entries = (await readdir(d, { withFileTypes: true })).filter((e) => !e.name.startsWith('.') && !SKIP_DIRS.has(e.name));
+    const entries = (await readdir(d, { withFileTypes: true })).filter((e) => !isHidden(e.name) && !SKIP_DIRS.has(e.name));
     const files = entries.filter((e) => e.isFile()).map((e) => join(d, e.name));
     count += files.length;
     if (count > MAX_FILES) throw new HttpError(400, `More than ${MAX_FILES} files; this folder is too large to sync with Google Drive.`);

@@ -1,3 +1,5 @@
+import type { NewNoteEvent, NoteEvent } from '../../shared/notes.ts';
+
 export interface ProjectInfo {
   name: string;
   path: string;
@@ -195,10 +197,48 @@ export interface Journal {
 
 export interface FileVersion {
   id: string;
-  kind: 'auto' | 'manual' | 'original' | 'restore' | 'conflict' | 'convert' | 'agent';
+  kind: 'auto' | 'manual' | 'original' | 'restore' | 'conflict' | 'convert' | 'agent' | 'replace';
   time: number;
   size: number;
   lines: number;
+}
+
+export interface PackageOptions {
+  oneFile?: boolean;
+  stripComments?: boolean;
+  inlineBib?: boolean;
+  withPdf?: boolean;
+}
+
+/** What a submission package holds, and what's wrong with the paper */
+export interface PackagePlan {
+  main: string;
+  files: { name: string; source: string | null; size: number }[];
+  checks: { level: 'error' | 'warning' | 'info' | 'ok'; message: string; file?: string; line?: number }[];
+  zip: string;
+}
+
+export interface PackageResult extends PackagePlan {
+  /** The .zip in the project folder */
+  path: string;
+  full: string;
+  size: number;
+  /** The package compiled on its own */
+  test: { ok: boolean; problems: string[] };
+}
+
+/** A saved version of one of the paper's files */
+export interface ChangePoint extends FileVersion {
+  file: string;
+}
+
+export interface ChangesResult {
+  path: string;
+  full: string;
+  /** Words */
+  added: number;
+  deleted: number;
+  level: 'full' | 'plain-deletions' | 'additions';
 }
 
 export interface ConvertOptions {
@@ -546,7 +586,7 @@ export const api = {
     req<{ versions: FileVersion[] }>(`${p(project)}/history?path=${encodeURIComponent(path)}`).then((r) => r.versions),
   historyVersion: (project: string, path: string, id: string) =>
     req<{ content: string }>(`${p(project)}/history/version?${new URLSearchParams({ path, id })}`).then((r) => r.content),
-  saveVersion: (project: string, path: string, content: string, kind: 'manual' | 'restore' | 'conflict') =>
+  saveVersion: (project: string, path: string, content: string, kind: 'manual' | 'restore' | 'conflict' | 'replace') =>
     req<{ id: string | null }>(`${p(project)}/history?path=${encodeURIComponent(path)}`, json('POST', { content, kind })),
   googleStatus: () => req<GoogleStatus>('/api/google/status'),
   googleSaveClient: (client: { clientId: string; clientSecret: string }) =>
@@ -569,6 +609,16 @@ export const api = {
   joinFromDrive: (folder: string, target?: string) => req<{ name: string }>('/api/gdrive/join', json('POST', { folder, target })),
   /** Copies the compiled PDF into the project folder; returns its name there */
   savePdf: (project: string, main: string) => req<{ path: string; full: string }>(`${p(project)}/pdf/save`, json('POST', { main })),
+  notes: (project: string) => req<{ events: NoteEvent[] }>(`${p(project)}/notes`).then((r) => r.events),
+  addNote: (project: string, event: NewNoteEvent) => req<NoteEvent>(`${p(project)}/notes`, json('POST', event)),
+  submissionCheck: (project: string, main: string, options: PackageOptions) =>
+    req<PackagePlan>(`${p(project)}/submission/check`, json('POST', { main, options })),
+  createSubmission: (project: string, main: string, options: PackageOptions) =>
+    req<PackageResult>(`${p(project)}/submission`, json('POST', { main, options })),
+  changePoints: (project: string, main: string) =>
+    req<{ points: ChangePoint[] }>(`${p(project)}/changes?main=${encodeURIComponent(main)}`).then((r) => r.points),
+  makeChanges: (project: string, main: string, against: { time: number } | { file: string }) =>
+    req<ChangesResult>(`${p(project)}/changes`, json('POST', { main, ...against })),
   pdfUrl: (project: string, main: string, version: number) =>
     `${p(project)}/pdf?main=${encodeURIComponent(main)}&v=${version}`,
 };

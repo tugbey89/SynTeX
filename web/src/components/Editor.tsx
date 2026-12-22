@@ -11,9 +11,10 @@ import type { Diagnostic } from '../api';
 import { latexHighlight, hideComments } from '../lib/comments';
 import { latexCompletionSource, type CompletionData } from '../lib/completions';
 import { macrosFor, mathPreview, mathSourceAt, type MathSource } from '../lib/mathPreview';
+import { canChooseLanguages, misspelledAt, spelling } from '../lib/spelling';
 
 export interface EditorHandle {
-  /** Replaces a document's text from outside (undo history is kept). */
+  /** Changes a document's text from outside, as one step that Ctrl+Z undoes; the cursor stays where it is. */
   setText(docId: string, text: string): void;
   /**
    * Applies text that changed elsewhere (Google Drive, another program) as small changes, so the
@@ -22,7 +23,8 @@ export interface EditorHandle {
    */
   applyRemote(docId: string, text: string): void;
   /** Inserts text at the cursor in the open document; `block`: on lines of its own. */
-  insert(text: string, block?: boolean): void;
+  /** `below`: under the cursor's line, for a table or figure, which has no place inside a sentence */
+  insert(text: string, block?: boolean | 'below'): void;
   /** The formula around the cursor, as written; null when the cursor isn't in one. */
   getMath(): (MathSource & { docId: string }) | null;
   /** Macros for previewing formulas of the open document (its \newcommand …) */
@@ -41,6 +43,10 @@ export interface EditorHandle {
   applyLineEdits(docId: string, edits: LineEdit[]): boolean;
   /** The cursor's line in the open document (1-based). */
   getCursorLine(): { docId: string; line: number } | null;
+  /** The open document's text and cursor. */
+  getDocument(): { docId: string; text: string; pos: number } | null;
+  /** The misspelled word at the cursor with suggestions (desktop app, with spell checking on). */
+  getMisspelled(): { from: number; to: number; word: string; suggestions: string[]; docId: string } | null;
   /** Cut, copy, paste or select all in the open document (the right-click menu); false if it couldn't. */
   edit(command: 'cut' | 'copy' | 'paste' | 'selectAll'): Promise<boolean>;
 }
@@ -88,7 +94,8 @@ interface Props {
    * that they move with the text, while the diagnostics' line numbers stay those of the compiled text.
    */
   compile: unknown;
-  reveal: { line: number; nonce: number } | null;
+  /** Where to jump; with `from` and `to` that text is selected, otherwise the line is shown */
+  reveal: { line: number; nonce: number; from?: number; to?: number } | null;
   onChange: (text: string) => void;
   getCompletionData: () => CompletionData;
   /** Ctrl+Shift+A: writing assistant */
@@ -107,6 +114,20 @@ interface Props {
   onCursorLine?: (line: number) => void;
   /** Right-click in the text, at these screen coordinates (the cursor has moved there if it was outside the selection) */
   onContextMenu?: (x: number, y: number) => void;
+  /** Notes on this document's text, highlighted */
+  notes?: NoteMark[];
+  onNoteClick?: (id: string) => void;
+  /** A picture was pasted (no text with it) */
+  onPasteImage?: (image: Blob) => void;
+  /** Check the spelling */
+  spell?: boolean;
+}
+
+export interface NoteMark {
+  id: string;
+  from: number;
+  to: number;
+  active: boolean;
 }
 
 export interface PeerMark {
@@ -157,6 +178,29 @@ const peersField = StateField.define<DecorationSet>({
   },
   provide: (f) => EditorView.decorations.from(f),
 });
+
+/** Text that has a note; mapped through edits until the next update. */
+const setNotes = StateEffect.define<NoteMark[]>();
+const notesField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const e of tr.effects) {
+      if (!e.is(setNotes)) continue;
+      const max = tr.state.doc.length;
+      deco = Decoration.set(
+        e.value
+          .filter((n) => n.from < n.to && n.to <= max)
+          .map((n) => Decoration.mark({ class: `cm-note${n.active ? ' cm-note-active' : ''}`, attributes: { 'data-note': n.id } }).range(n.from, n.to)),
+        true,
+      );
+    }
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+const imageIn = (types: readonly string[]) => types.find((t) => t.startsWith('image/'));
 
 /** CodeMirror changes for the edits that turn `from` into `to`. */
 function remoteChanges(from: string, to: string): ChangeSpec[] {
@@ -212,7 +256,7 @@ const theme = EditorView.theme({
 /** Documents whose state (undo history, cursor) is kept; the ones not opened for longest go first. */
 const MAX_STATES = 40;
 
-export const Editor = memo(function Editor({ ref, docId, content, diagnostics, compile, reveal, onChange, getCompletionData, onAssist, onFormula, onSyncToPdf, hideComments: hide = false, onShowComments, peers, onCursorLine, onContextMenu }: Props) {
+export const Editor = memo(function Editor({ ref, docId, content, diagnostics, compile, reveal, onChange, getCompletionData, onAssist, onFormula, onSyncToPdf, hideComments: hide = false, onShowComments, peers, onCursorLine, onContextMenu, notes, onNoteClick, onPasteImage, spell = false }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   // Each document's own state (undo history, cursor) is kept when switching files.
@@ -241,6 +285,13 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
   cursorRef.current = onCursorLine;
   const menuRef = useRef(onContextMenu);
   menuRef.current = onContextMenu;
+  const noteRef = useRef(onNoteClick);
+  noteRef.current = onNoteClick;
+  const imageRef = useRef(onPasteImage);
+  imageRef.current = onPasteImage;
+  const spellSlot = useRef(new Compartment()).current;
+  const spellRef = useRef(spell);
+  spellRef.current = spell;
   const lastLine = useRef(0);
   // One compartment and extension for all documents; switching files re-applies the current setting.
   const commentsSlot = useRef(new Compartment()).current;
@@ -258,11 +309,11 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
     setText(id, text) {
       const v = view.current;
       if (v && current.current === id) {
-        v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: text } });
+        v.dispatch({ changes: remoteChanges(v.state.doc.toString(), text) });
         return;
       }
       const saved = states.current.get(id);
-      if (saved) states.current.set(id, saved.update({ changes: { from: 0, to: saved.doc.length, insert: text } }).state);
+      if (saved) states.current.set(id, saved.update({ changes: remoteChanges(saved.doc.toString(), text) }).state);
     },
     applyRemote(id, text) {
       const v = view.current;
@@ -290,6 +341,8 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
         if (!text.endsWith('\n')) text += '\n';
         text += '\n';
       } else if (block) {
+        const line = v.state.doc.lineAt(to);
+        if (block === 'below' && line.text.trim()) from = to = line.to;
         // A display formula or a figure goes on lines of its own
         if (from > 0 && v.state.sliceDoc(from - 1, from) !== '\n') text = '\n' + text;
         if (to < v.state.doc.length && v.state.sliceDoc(to, to + 1) !== '\n') text += '\n';
@@ -390,6 +443,14 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
       }
       try {
         if (command === 'paste') {
+          if (imageRef.current && navigator.clipboard.read) {
+            for (const item of await navigator.clipboard.read().catch(() => [])) {
+              const type = imageIn(item.types);
+              if (!type || item.types.includes('text/plain')) continue;
+              imageRef.current(await item.getType(type));
+              return true;
+            }
+          }
           const text = await navigator.clipboard.readText();
           v.dispatch({ ...v.state.replaceSelection(text), userEvent: 'input.paste', scrollIntoView: true });
           return true;
@@ -402,6 +463,17 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
       } catch {
         return false; // the clipboard was refused (the browser may ask for permission)
       }
+    },
+    getDocument() {
+      const v = view.current;
+      return v && current.current ? { docId: current.current, text: v.state.doc.toString(), pos: v.state.selection.main.head } : null;
+    },
+    getMisspelled() {
+      const v = view.current;
+      if (!v || !current.current || !spellRef.current) return null;
+      const { from, to } = v.state.selection.main;
+      const hit = misspelledAt(v, from);
+      return hit && to <= hit.to ? { ...hit, docId: current.current } : null;
     },
     getCursorLine() {
       const v = view.current;
@@ -508,16 +580,35 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
             lintGutter(),
             flashField,
             peersField,
+            notesField,
+            spellSlot.of(spellRef.current ? spelling : []),
             theme,
             EditorView.domEventHandlers({
               contextmenu(e, view) {
                 if (!menuRef.current) return false;
+                // The browser's own menu has its spelling suggestions
+                if (e.shiftKey && spellRef.current && !canChooseLanguages) return false;
                 e.preventDefault();
                 // Right-clicking outside the selection moves the cursor there, as in other editors.
                 const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
                 const sel = view.state.selection.main;
                 if (pos !== null && (pos < sel.from || pos > sel.to)) view.dispatch({ selection: { anchor: pos } });
                 menuRef.current(e.clientX, e.clientY);
+                return true;
+              },
+              click(e) {
+                const id = (e.target as HTMLElement).closest<HTMLElement>('[data-note]')?.dataset.note;
+                if (id) noteRef.current?.(id);
+                return false;
+              },
+              paste(e) {
+                // Cells copied from a spreadsheet come as text and as a picture: the text is meant.
+                const data = e.clipboardData;
+                if (!imageRef.current || !data || data.types.includes('text/plain')) return false;
+                const image = [...data.files].find((f) => f.type.startsWith('image/'));
+                if (!image) return false;
+                e.preventDefault();
+                imageRef.current(image);
                 return true;
               },
             }),
@@ -552,6 +643,18 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
   useEffect(() => {
     const v = view.current;
     if (!v || !docId || current.current !== docId) return;
+    v.dispatch({ effects: spellSlot.reconfigure(spell ? spelling : []) });
+  }, [spell, docId, content, spellSlot]);
+
+  useEffect(() => {
+    const v = view.current;
+    if (!v || !docId || current.current !== docId) return;
+    v.dispatch({ effects: setNotes.of(notes ?? []) });
+  }, [notes, docId, content]);
+
+  useEffect(() => {
+    const v = view.current;
+    if (!v || !docId || current.current !== docId) return;
     if (marked.current.has(docId) && marked.current.get(docId) === compile) return;
     marked.current.set(docId, compile);
     const doc = v.state.doc;
@@ -577,10 +680,12 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
     if (!v || !docId || !reveal || current.current !== docId || revealed.current === reveal.nonce) return;
     revealed.current = reveal.nonce;
     const doc = v.state.doc;
-    const line = doc.line(Math.min(Math.max(reveal.line, 1), doc.lines));
+    const { from, to } = reveal;
+    const exact = from !== undefined && to !== undefined && to <= doc.length ? { anchor: from, head: to } : null;
+    const line = exact ? doc.lineAt(exact.anchor) : doc.line(Math.min(Math.max(reveal.line, 1), doc.lines));
     v.dispatch({
-      selection: { anchor: line.from },
-      effects: [EditorView.scrollIntoView(line.from, { y: 'center' }), flashLine.of(line.from)],
+      selection: exact ?? { anchor: line.from },
+      effects: [EditorView.scrollIntoView(exact?.anchor ?? line.from, { y: 'center' }), flashLine.of(line.from)],
     });
     v.focus();
     window.setTimeout(() => v.dispatch({ effects: flashLine.of(null) }), 1500);

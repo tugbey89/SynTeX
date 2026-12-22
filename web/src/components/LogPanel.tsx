@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import type { CompileResult, Diagnostic } from '../api';
+import type { DocumentWords } from '../../../shared/wordCount.ts';
 import { Icon } from './Icon';
+import { WordCount } from './WordCount';
 
 interface Props {
   result: CompileResult | null;
@@ -10,12 +12,13 @@ interface Props {
   onAiFix?: (d?: Diagnostic) => void;
   /** The agent that "Fix with AI" runs on (AI settings), by name; null: an API model */
   fixAgent?: string | null;
+  words?: DocumentWords | null;
 }
 
 const MIN_HEIGHT = 34; // header only
 const DEFAULT_HEIGHT = 170;
 
-export function LogPanel({ result, compiling, onJump, onAiFix, fixAgent }: Props) {
+export function LogPanel({ result, compiling, onJump, onAiFix, fixAgent, words }: Props) {
   const fixUses = fixAgent
     ? `Runs ${fixAgent} on this computer, with its own sign-in (no API key).`
     : 'Uses the API key set in AI settings; each request is billed by the provider.';
@@ -81,6 +84,7 @@ export function LogPanel({ result, compiling, onJump, onAiFix, fixAgent }: Props
         <span className={`dot ${compiling ? 'busy' : result ? (result.ok ? 'ok' : 'fail') : ''}`} />
         <span title={summary}>{summary}</span>
         <span className="spacer" />
+        {words && <WordCount words={words} />}
         {!compiling && errors.length + warnings.length > 0 && onAiFix && (
           <button
             className="ai-fix"

@@ -3,7 +3,7 @@ import { GlobalWorkerOptions, getDocument, type PDFDocumentLoadingTask, type PDF
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { CiteEntry } from '../lib/bibDisplay';
 import { detectOnPage } from '../../../shared/languages.ts';
-import { WORD_RE, glyphNear, selectRange, sentenceAround, textOf, wordAt, type Box, type Glyph, type TextSelection, type WordHit } from '../../../shared/pdfWords.ts';
+import { WORD_RE, findInGlyphs, glyphNear, rangeBoxes, selectRange, sentenceAround, textOf, wordAt, type Box, type Glyph, type TextSelection, type WordHit } from '../../../shared/pdfWords.ts';
 import { addLinkLayer, bibliographyOrder, resolveDest } from '../lib/pdfLinks';
 import { pageGlyphs } from '../lib/pdfText';
 import { usePdfTranslate } from '../lib/pdfTranslate';
@@ -28,6 +28,13 @@ export interface PdfViewerHandle {
   /** Scroll the boxes into view and briefly highlight them (source → PDF). */
   showBoxes(boxes: PdfBox[]): void;
 }
+
+/** A place the searched text stands: a page (from 1) and its boxes there */
+interface FindHit {
+  page: number;
+  boxes: Box[];
+}
+const MAX_HITS = 2000;
 
 interface Props {
   ref?: Ref<PdfViewerHandle>;
@@ -187,6 +194,19 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   /** Each page's characters, read once per PDF for the word popup */
   const glyphs = useRef<{ doc: PDFDocumentProxy; pages: Map<number, Promise<Glyph[]>> } | null>(null);
 
+  // --- Search in the PDF ---
+  const [finding, setFinding] = useState(false);
+  const [query, setQuery] = useState('');
+  const [hits, setHits] = useState<FindHit[]>([]);
+  const [hit, setHit] = useState(0);
+  const findInput = useRef<HTMLInputElement>(null);
+  const viewer = useRef<HTMLDivElement>(null);
+  /** Bumped when another PDF is shown, and when the pages are laid out again */
+  const [docVersion, setDocVersion] = useState(0);
+  const [layoutVersion, setLayoutVersion] = useState(0);
+  /** The hit to scroll to; zooming or compiling again only draws the marks */
+  const scrollToHit = useRef(false);
+
   /** The pages on screen, and what draws them as they come into view */
   const shown = useRef<{ slots: PageSlot[]; observer: IntersectionObserver } | null>(null);
 
@@ -259,6 +279,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     setPassage(null);
     sc.scrollTop = ratio * sc.scrollHeight;
     snapToPixels(layer);
+    setLayoutVersion((v) => v + 1);
 
     const byWrap = new Map(slots.map((s) => [s.wrap as Element, s]));
     const observer = new IntersectionObserver(
@@ -306,6 +327,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
         docRef.current = doc;
         taskRef.current = task;
         setPageCount(doc.numPages);
+        setDocVersion((v) => v + 1);
         setError(null);
         return render().finally(() => oldTask?.destroy());
       })
@@ -464,6 +486,108 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
       glyphs.current.pages.set(n, p);
     }
     return p;
+  };
+
+  const openFind = useCallback(() => {
+    setFinding(true);
+    window.setTimeout(() => {
+      findInput.current?.focus();
+      findInput.current?.select();
+    }, 0);
+  }, []);
+  const closeFind = () => {
+    setFinding(false);
+    setQuery('');
+  };
+
+  // Ctrl+F searches the PDF when it was the last thing clicked, or the only thing shown; in the editor it searches the source.
+  useEffect(() => {
+    let inPdf = false;
+    const onDown = (e: MouseEvent) => (inPdf = !!viewer.current?.contains(e.target as Node));
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'f') return;
+      const visible = !!viewer.current?.offsetWidth;
+      const editorShown = !!document.querySelector<HTMLElement>('.editor-pane')?.offsetWidth;
+      if (!visible || !docRef.current || document.querySelector('.overlay') || !(inPdf || !editorShown)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openFind();
+    };
+    window.addEventListener('mousedown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [openFind]);
+
+  // Find the text on every page, after a pause in typing
+  useEffect(() => {
+    if (!finding || !query.trim() || !docRef.current) {
+      setHits([]);
+      return;
+    }
+    let cancelled = false;
+    const id = window.setTimeout(async () => {
+      const found: FindHit[] = [];
+      const pages = docRef.current?.numPages ?? 0;
+      for (let n = 1; n <= pages && found.length < MAX_HITS; n++) {
+        const gs = await glyphsOf(n);
+        if (cancelled || !gs) return;
+        for (const [a, b] of findInGlyphs(gs, query)) found.push({ page: n, boxes: rangeBoxes(gs, a, b) });
+      }
+      if (cancelled) return;
+      // Start at the first one on the page in view, or after it
+      const sc = scroller.current;
+      const wraps = [...(pagesHost.current?.querySelectorAll<HTMLElement>('.pdf-page-wrap') ?? [])];
+      const top = sc?.getBoundingClientRect().top ?? 0;
+      const page = Number(wraps.find((w) => w.getBoundingClientRect().bottom > top + 40)?.dataset.page ?? 1);
+      scrollToHit.current = true;
+      setHits(found);
+      setHit(Math.max(0, found.findIndex((h) => h.page >= page)));
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(id);
+    };
+    // glyphsOf only reads refs
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finding, query, docVersion]);
+
+  // Draw the marks; the pages keep them while they're laid out
+  useEffect(() => {
+    const host = pagesHost.current;
+    const sc = scroller.current;
+    if (!host || !sc) return;
+    host.querySelectorAll('.pdf-find').forEach((el) => el.remove());
+    let current: HTMLElement | null = null;
+    hits.forEach((h, i) => {
+      const wrap = host.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${h.page}"]`);
+      if (!wrap) return;
+      const k = Number(wrap.dataset.scale);
+      for (const b of h.boxes) {
+        const el = document.createElement('div');
+        el.className = `pdf-find${i === hit ? ' current' : ''}`;
+        el.style.left = `${b.x * k - 1}px`;
+        el.style.top = `${b.y * k}px`;
+        el.style.width = `${b.w * k + 2}px`;
+        el.style.height = `${b.h * k}px`;
+        wrap.appendChild(el);
+        if (i === hit) current ??= el;
+      }
+    });
+    if (current && scrollToHit.current) {
+      const r = (current as HTMLElement).getBoundingClientRect();
+      const s = sc.getBoundingClientRect();
+      if (r.top < s.top + 20 || r.bottom > s.bottom - 20) sc.scrollTo({ top: sc.scrollTop + r.top - s.top - sc.clientHeight / 3 });
+    }
+    scrollToHit.current = false;
+  }, [hits, hit, layoutVersion]);
+
+  const step = (by: number) => {
+    if (!hits.length) return;
+    scrollToHit.current = true;
+    setHit((h) => (h + by + hits.length) % hits.length);
   };
 
   /** Marks the boxes (page points) on the page; returns where a popup below (or above) them goes */
@@ -627,7 +751,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   }, [render]);
 
   return (
-    <div className="pdf-viewer">
+    <div className="pdf-viewer" ref={viewer}>
       <div className="pdf-toolbar">
         <button className="pane-btn icon-only" onClick={() => setZoom((z) => Math.max(0.3, +(z - 0.1).toFixed(2)))} title="Zoom out">
           <Icon name="minus" size={15} />
@@ -639,6 +763,11 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
         <button className="pane-btn" onClick={() => setZoom(1)} title="Fit to width">
           <Icon name="fit" size={14} /> Fit
         </button>
+        {url && (
+          <button className={`pane-btn icon-only${finding ? ' on' : ''}`} onClick={() => (finding ? closeFind() : openFind())} title={keys('Search in the PDF (Ctrl+F after clicking the PDF)')} aria-label="Search in the PDF">
+            <Icon name="search" size={15} />
+          </button>
+        )}
         <span className="spacer" />
         {pageCount > 0 && <span className="muted">{pageCount} {pageCount === 1 ? "page" : "pages"}</span>}
         {url && (
@@ -654,6 +783,32 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
           </>
         )}
       </div>
+      {finding && url && (
+        <div className="pdf-find-bar">
+          <input
+            ref={findInput}
+            value={query}
+            placeholder="Search in the PDF"
+            aria-label="Search in the PDF"
+            spellCheck={false}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') step(e.shiftKey ? -1 : 1);
+              if (e.key === 'Escape') closeFind();
+            }}
+          />
+          <span className="muted">{!query.trim() ? '' : hits.length ? `${hit + 1} of ${hits.length}${hits.length >= MAX_HITS ? '+' : ''}` : 'Not found'}</span>
+          <button className="icon-btn" onClick={() => step(-1)} disabled={!hits.length} title="Previous (Shift+Enter)">
+            <Icon name="chevron" size={13} className="up" />
+          </button>
+          <button className="icon-btn" onClick={() => step(1)} disabled={!hits.length} title="Next (Enter)">
+            <Icon name="chevron" size={13} className="down" />
+          </button>
+          <button className="icon-btn" onClick={closeFind} title="Close (Esc)">
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      )}
       <div className="pdf-scroll" ref={scroller}>
         {!url && <div className="placeholder">No PDF yet. Press {keys('Ctrl+S')} to compile.</div>}
         {error && <div className="placeholder error">Couldn't load the PDF: {error}</div>}

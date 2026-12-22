@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { asciiFold, parseBib, type BibEntry } from '../../shared/bibtex.ts';
+import { bibFilesOf, checkBibliography, removeEntries, type BibIssue } from '../../shared/bibCheck.ts';
+import { lineAt } from '../../shared/latexText.ts';
 import { merge3 } from '../../shared/merge.ts';
+import { anchorAt, locateAnchor, noteThreads, type NewNoteEvent, type NoteEvent } from '../../shared/notes.ts';
+import { documentFiles } from '../../shared/project.ts';
+import { tableAt } from '../../shared/table.ts';
+import { countDocument } from '../../shared/wordCount.ts';
 import {
   ChangedOnDisk,
   api,
@@ -24,7 +30,13 @@ import { GoogleDialog } from './components/GoogleDialog';
 import { AiSettingsDialog, FixDialog } from './components/AiDialogs';
 import { AssistDialog, actionLabel } from './components/AssistDialog';
 import { isRunning, onAssistFinished, rewriteText, useAssistChat } from './lib/assistChat';
+import { BibCheckDialog } from './components/BibCheckDialog';
+import { ChangesDialog } from './components/ChangesDialog';
 import { ConvertDialog } from './components/ConvertDialog';
+import { NotesPanel, type NoteDraft, type PlacedNote } from './components/NotesPanel';
+import { SearchPanel } from './components/SearchPanel';
+import { SubmissionDialog } from './components/SubmissionDialog';
+import { TableDialog } from './components/TableDialog';
 import { ConfirmDialog, PromptDialog } from './components/Dialog';
 import { ContextMenu, type MenuEntry } from './components/ContextMenu';
 import { Icon } from './components/Icon';
@@ -49,6 +61,8 @@ import { UpdateDialog } from './components/UpdateDialog';
 import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import { toCiteEntry, type CiteEntry } from './lib/bibDisplay';
 import { extractLabels, type CompletionData } from './lib/completions';
+import { latexImage } from './lib/pastedImage';
+import { SPELL_LANGUAGES, canChooseLanguages, isProse, loadSpelling, recheckSpelling, saveSpelling, type SpellSettings } from './lib/spelling';
 import { IS_MAC, keys } from './lib/platform';
 
 const AUTO_COMPILE_DELAY = 1500;
@@ -142,7 +156,7 @@ export function App() {
   /** The .tex file of the last compile, whose diagnostics the log shows */
   const compiledFile = useRef<string | null>(null);
   const [fileVersion, setFileVersion] = useState(0);
-  const [reveal, setReveal] = useState<{ line: number; nonce: number } | null>(null);
+  const [reveal, setReveal] = useState<{ line: number; nonce: number; from?: number; to?: number } | null>(null);
   const [autoCompile, setAutoCompile] = useState(() => localStorage.getItem('syntex.auto') === '1');
   const [message, setMessage] = useState<string | null>(null);
   /** A button shown in the banner while it still shows the message it was made for */
@@ -407,6 +421,8 @@ export function App() {
 
   /** Set below: reloads files changed on disk (merging them into unsaved edits in a Drive project). */
   const syncFromDiskRef = useRef<() => Promise<void>>(async () => {});
+  /** Set below: opens the search in all files */
+  const openSearchRef = useRef<() => void>(() => {});
 
   /**
    * Writes a file and remembers its text as what's on disk. In a project synced with Google Drive
@@ -514,7 +530,7 @@ export function App() {
     (text: string) => {
       if (!editorPath) return;
       buffers.current.set(editorPath, text);
-      if (editorPath.endsWith('.tex')) textsChanged(400);
+      textsChanged(400);
       // Back to the saved text (undone with Ctrl+Z): nothing is left to save, so closing doesn't ask.
       // (Decided on the state itself: `dirtyRef` is behind when two changes come before a render.)
       if (text === onDisk.current.get(editorPath)) markClean([editorPath]);
@@ -1092,6 +1108,10 @@ export function App() {
         e.preventDefault();
         toggleFiles();
       }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        openSearchRef.current();
+      }
       // On desktop Ctrl+O comes from the menu; in the browser it's caught here.
       if (!desktop && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
         e.preventDefault();
@@ -1582,6 +1602,359 @@ export function App() {
     );
   };
 
+  // --- Whole-paper tools ------------------------------------------------------
+
+  /** The .tex files that are documents of their own, the main file first */
+  const documents = () => {
+    const all = files.filter((f) => f.path.endsWith('.tex') && isDocument(buffers.current.get(f.path) ?? '')).map((f) => f.path);
+    const first = all.includes(main ?? '') ? main! : null;
+    return first ? [first, ...all.filter((p) => p !== first)] : all;
+  };
+  const readBuffer = (path: string) => buffers.current.get(path);
+
+  /** Opens a file at a line, or with a part of its text selected. */
+  const goTo = async (path: string, at: { line?: number; from?: number; to?: number }) => {
+    const f = files.find((x) => x.path === path);
+    if (!project || !f) return;
+    if (f.path !== editorPath || selected !== f.path) await openFile(project, f);
+    showSide('tex');
+    if (at.line || at.from !== undefined) setReveal({ line: at.line ?? 1, from: at.from, to: at.to, nonce: Date.now() });
+  };
+  const showFile = (full: string) => void desktop?.showFolder?.(full.slice(0, Math.max(full.lastIndexOf('/'), full.lastIndexOf('\\'))));
+
+  const openSubmission = () => {
+    const docs = documents();
+    if (!project || !docs.length) return setMessage('There’s no document to pack yet (a .tex file with \\documentclass).');
+    setDialog(
+      <SubmissionDialog
+        project={project}
+        documents={docs}
+        beforeCheck={saveAll}
+        onGoTo={(file, line) => {
+          closeDialog();
+          void goTo(file, { line });
+        }}
+        onDone={async () => {
+          await refreshFiles(project);
+        }}
+        onShow={desktop?.showFolder ? showFile : undefined}
+        onClose={closeDialog}
+      />,
+    );
+  };
+
+  const openChanges = () => {
+    const docs = documents();
+    if (!project || !docs.length) return setMessage('There’s no document to compare yet (a .tex file with \\documentclass).');
+    setDialog(
+      <ChangesDialog
+        project={project}
+        documents={docs}
+        beforeStart={saveAll}
+        onDone={async (r) => {
+          closeDialog();
+          const list = await refreshFiles(project);
+          setFileVersion((v) => v + 1);
+          const f = list.files.find((x) => x.path === r.path);
+          if (f) await openFile(project, f);
+          showSide('tex');
+          const left = r.level === 'full' ? '' : r.level === 'additions' ? ' Deleted text couldn’t be shown in this document, so only the additions are marked.' : ' Deleted formulas are shown as [formula].';
+          const text = `Marked changes saved as ${r.path}: about ${r.added} words added, ${r.deleted} deleted.${left}`;
+          setMessage(text);
+          if (desktop?.showFolder) setMessageAction({ for: text, label: 'Show in folder', run: () => showFile(r.full) });
+        }}
+        onClose={closeDialog}
+      />,
+    );
+  };
+
+  /**
+   * Writes new texts to several files at once: the texts they replace stay in the files' History,
+   * open files can also be undone in the editor. Returns the texts as they were.
+   */
+  const rewriteFiles = async (next: Map<string, string>): Promise<Map<string, string>> => {
+    const before = new Map<string, string>();
+    if (!project) return before;
+    for (const [path, text] of next) {
+      const now = buffers.current.get(path);
+      if (now === undefined || now === text) continue;
+      await api.saveVersion(project, path, now, 'replace');
+      if (project !== currentProject.current) return before;
+      // Typed in meanwhile: that text isn't the one the change was made for
+      if (buffers.current.get(path) !== now) throw new Error(`${path} changed in the meantime, so it was left as it is.`);
+      before.set(path, now);
+      editor.current?.setText(docId(path), text);
+      buffers.current.set(path, text);
+      bibCache.current.delete(path);
+      await writeFile(project, path, text);
+      markClean([path]);
+    }
+    textsChanged();
+    return before;
+  };
+
+  /** After a change to several files: what was done, with a way back. */
+  const offerUndo = (text: string, before: Map<string, string>, after: Map<string, string>) => {
+    setMessage(text);
+    setMessageAction({
+      for: text,
+      label: 'Undo',
+      run: () => {
+        const back = new Map([...before].filter(([path]) => buffers.current.get(path) === after.get(path)));
+        const kept = before.size - back.size;
+        rewriteFiles(back)
+          .then(() => setMessage(kept ? `Undone, except in ${kept} ${kept === 1 ? 'file' : 'files'} changed since. Earlier texts are in the files’ History.` : 'Undone.'))
+          .catch((e) => setMessage((e as Error).message));
+      },
+    });
+  };
+
+  const openBibCheck = () => {
+    if (!project || !main) return;
+    const check = () => {
+      const docs = documentFiles(main, readBuffer);
+      const bibs = [...buffers.current.keys()].filter((p) => p.endsWith('.bib'));
+      return checkBibliography(docs, bibFilesOf(main, docs, bibs).map((path) => ({ path, text: buffers.current.get(path) ?? '' })));
+    };
+    setDialog(
+      <BibCheckDialog
+        check={check}
+        onGoTo={(file, line) => {
+          closeDialog();
+          void goTo(file, { line });
+        }}
+        onRemove={async (issues: BibIssue[]) => {
+          const next = new Map<string, string>();
+          for (const path of new Set(issues.map((i) => i.file))) {
+            const spans = issues.filter((i) => i.file === path && i.entry).map((i) => i.entry!);
+            next.set(path, removeEntries(buffers.current.get(path) ?? '', spans));
+          }
+          const before = await rewriteFiles(next);
+          offerUndo(`Removed ${issues.length} ${issues.length === 1 ? 'entry' : 'entries'} from ${[...next.keys()].join(', ')}.`, before, next);
+        }}
+        onClose={closeDialog}
+      />,
+    );
+  };
+
+  // --- Table ---
+
+  /** Loads a package in the main file, unless something in the project does. */
+  const loads = (name: string) =>
+    [...buffers.current].some(([path, text]) => /\.(tex|sty|cls)$/.test(path) && new RegExp(`^[^%\\n]*\\\\(?:usepackage|RequirePackage)\\s*(?:\\[[^\\]]*\\])?\\s*\\{[^}]*\\b${name}\\b`, 'm').test(text));
+  const addPackage = (name: string) => {
+    const text = main ? buffers.current.get(main) : undefined;
+    if (!main || text === undefined || loads(name)) return;
+    const begin = text.indexOf('\\begin{document}');
+    const preamble = begin < 0 ? text : text.slice(0, begin);
+    const last = [...preamble.matchAll(/^[ \t]*\\(?:usepackage|documentclass)\b.*$/gm)].filter((m) => (m[0].match(/\{/g)?.length ?? 0) === (m[0].match(/\}/g)?.length ?? 0)).at(-1);
+    const at = last ? last.index + last[0].length : Math.max(0, begin);
+    const next = `${text.slice(0, at)}${last ? '\n' : ''}\\usepackage{${name}}${last ? '' : '\n'}${text.slice(at)}`;
+    editor.current?.setText(docId(main), next);
+    buffers.current.set(main, next);
+    setDirty((d) => new Set(d).add(main));
+  };
+
+  const openTable = () => {
+    const doc = previewing ? null : editor.current?.getDocument();
+    if (!doc || !editorPath?.endsWith('.tex')) return setMessage('Open a .tex file in the editor to insert a table.');
+    const found = tableAt(doc.text, doc.pos);
+    if (typeof found === 'string') return setMessage(found);
+    const labels = new Set(getCompletionData().labels.map((l) => l.label));
+    setDialog(
+      <TableDialog
+        start={found?.model ?? null}
+        hasBooktabs={loads('booktabs')}
+        labels={labels}
+        onClose={closeDialog}
+        onDone={(latex, needsBooktabs) => {
+          if (found) {
+            // The new lines keep the old table's indentation
+            const indent = /[ \t]*$/.exec(doc.text.slice(0, found.from))![0];
+            if (!editor.current?.replaceRange(doc.docId, found.from, found.to, found.source, latex.replace(/\n/g, `\n${indent}`))) {
+              return setMessage('The text changed in the meantime, so the table couldn’t be put back. Copy it with Copy LaTeX and paste it.');
+            }
+          } else editor.current?.insert(latex, 'below');
+          if (needsBooktabs) addPackage('booktabs');
+          closeDialog();
+        }}
+      />,
+    );
+  };
+
+  /** A picture pasted into the editor: saved in figures/ and shown at the cursor. */
+  const pasteImage = useStable((picture: Blob) => {
+    if (!project || !editorPath?.endsWith('.tex')) return setMessage('Open a .tex file to paste a picture into it.');
+    const taken = new Set(files.map((f) => f.path.toLowerCase()));
+    let n = 1;
+    while (['png', 'jpg'].some((ext) => taken.has(`figures/figure-${n}.${ext}`))) n++;
+    setDialog(
+      <PromptDialog
+        title="Paste picture"
+        label="File name"
+        initial={`figures/figure-${n}`}
+        hint="The picture is saved in the project, and a figure with it goes in at the cursor. For graphs, a PDF or a picture exported at high resolution prints sharper than a screenshot."
+        confirmLabel="Insert figure"
+        onClose={closeDialog}
+        onSubmit={async (name) => {
+          const { blob, ext } = await latexImage(picture);
+          const slash = name.lastIndexOf('/') + 1;
+          const path = `${name.slice(0, slash)}${safeFileName(`${name.slice(slash).replace(/\.(png|jpe?g)$/i, '')}.${ext}`)}`;
+          if (taken.has(path.toLowerCase())) throw new Error(`${path} exists already. Choose another name.`);
+          await api.upload(project, path, blob);
+          if (project !== currentProject.current) return;
+          await refreshFiles(project);
+          closeDialog();
+          editor.current?.insert(referenceTo(path)!.replace(/\n+$/, ''), 'below');
+        }}
+      />,
+    );
+  });
+
+  // --- Files column: files, search, notes ---
+
+  const [sideView, setSideView] = useState<'files' | 'search' | 'notes'>('files');
+  const [searchStart, setSearchStart] = useState<{ text: string; nonce: number } | null>(null);
+  const openSearch = () => {
+    const sel = previewing ? null : editor.current?.getSelection();
+    setFilesHidden(false);
+    setSideView('search');
+    setSearchStart({ text: sel && !sel.paragraph && !sel.text.includes('\n') ? sel.text : '', nonce: Date.now() });
+  };
+  openSearchRef.current = openSearch;
+  const searchTexts = useCallback(() => buffers.current, []);
+
+  const [noteEvents, setNoteEvents] = useState<NoteEvent[]>([]);
+  const [noteDraft, setNoteDraft] = useState<NoteDraft | null>(null);
+  const [activeNote, setActiveNote] = useState<string | null>(null);
+  const [author, setAuthor] = useState(() => localStorage.getItem('syntex.author') ?? '');
+  useEffect(() => {
+    // Signed in with Google: notes carry that name unless another was given
+    if (!author) api.googleStatus().then((g) => g.name && setAuthor((a) => a || g.name!)).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const loadNotes = useCallback(async () => {
+    if (!project) return;
+    const events = await api.notes(project).catch(() => null);
+    // Notes are only ever added, so the same number means the same notes
+    if (events && project === currentProject.current) setNoteEvents((old) => (old.length === events.length ? old : events));
+  }, [project]);
+  useEffect(() => {
+    setNoteEvents([]);
+    setNoteDraft(null);
+    setActiveNote(null);
+    void loadNotes();
+    const id = window.setInterval(() => !document.hidden && void loadNotes(), driveLinked ? 4000 : 15000);
+    return () => window.clearInterval(id);
+  }, [loadNotes, driveLinked]);
+
+  /** Each note with its words' place now, in reading order */
+  const notes = useMemo<PlacedNote[]>(() => {
+    const order = main ? documentFiles(main, (p) => buffers.current.get(p)).map((d) => d.path) : [];
+    const rank = (file: string) => (order.includes(file) ? order.indexOf(file) : order.length);
+    return noteThreads(noteEvents)
+      .map((n) => {
+        const text = buffers.current.get(n.file);
+        const at = text === undefined ? null : locateAnchor(text, n.anchor);
+        return { ...n, place: at && { ...at, line: lineAt(text!, at.from) } };
+      })
+      .sort((a, b) => rank(a.file) - rank(b.file) || a.file.localeCompare(b.file) || (a.place?.from ?? Infinity) - (b.place?.from ?? Infinity));
+    // buffers isn't state: textsVersion, files and dirty say when its texts changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [noteEvents, textsVersion, files, dirty, main]);
+  const openNotes = notes.filter((n) => !n.resolved).length;
+  const editorNotes = useMemo(
+    () => notes.filter((n) => n.file === editorPath && n.place && (!n.resolved || n.id === activeNote)).map((n) => ({ id: n.id, from: n.place!.from, to: n.place!.to, active: n.id === activeNote })),
+    [notes, editorPath, activeNote],
+  );
+  const onNoteClick = useStable((id: string) => {
+    setActiveNote(id);
+    setFilesHidden(false);
+    setSideView('notes');
+  });
+  const addNoteEvent = async (event: NewNoteEvent): Promise<NoteEvent | null> => {
+    if (!project) return null;
+    try {
+      const e = await api.addNote(project, event);
+      await loadNotes();
+      return e;
+    } catch (e) {
+      setMessage(`Couldn't save the note: ${(e as Error).message}`);
+      return null;
+    }
+  };
+  /** Starts a note on the selected text. */
+  const startNote = (): boolean => {
+    const sel = previewing ? null : editor.current?.getSelection();
+    const text = editorPath ? buffers.current.get(editorPath) : undefined;
+    if (!sel || sel.paragraph || !sel.text.trim() || !editorPath || text === undefined) return false;
+    const lead = sel.text.length - sel.text.trimStart().length;
+    const quote = sel.text.trim().slice(0, 2000);
+    setNoteDraft({ file: editorPath, anchor: anchorAt(text, sel.from + lead, sel.from + lead + quote.length) });
+    setFilesHidden(false);
+    setSideView('notes');
+    return true;
+  };
+
+  /** Words of the document that's compiled */
+  const words = useMemo(
+    () => {
+      const target = compileTarget();
+      return target ? countDocument(target, (p) => buffers.current.get(p)) : null;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [compileTarget, editorPath, textsVersion, files, dirty],
+  );
+
+  // --- Spelling ---
+
+  const [spell, setSpell] = useState<SpellSettings>(loadSpelling);
+  const changeSpell = (s: SpellSettings) => {
+    setSpell(s);
+    saveSpelling(s);
+  };
+  useEffect(() => {
+    if (!desktop?.setSpelling) return;
+    void desktop.setSpelling(spell.on, spell.languages).then((used) => {
+      recheckSpelling();
+      const missing = spell.on ? spell.languages.filter((l) => !used.includes(l)) : [];
+      if (missing.length) setMessage(`No spelling dictionary for ${missing.join(', ')} here.`);
+    });
+  }, [spell]);
+
+  /** A menu below a button */
+  const [buttonMenu, setButtonMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null);
+  const menuBelow = (e: React.MouseEvent, items: MenuEntry[]) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setButtonMenu({ x: r.left, y: r.bottom + 4, items });
+  };
+  const paperMenu = (): MenuEntry[] => [
+    { label: 'Submission package (.zip)…', run: openSubmission },
+    { label: 'PDF with marked changes…', run: openChanges },
+    'separator',
+    { label: 'Check the references…', run: openBibCheck },
+  ];
+  const spellMenu = (): MenuEntry[] => {
+    if (!canChooseLanguages) {
+      return [
+        { label: spell.on ? 'Turn off spell checking' : 'Check spelling as you type', run: () => changeSpell({ ...spell, on: !spell.on }) },
+        { heading: 'Uses your browser’s dictionaries. Suggestions: Shift + right-click.' },
+      ];
+    }
+    const toggle = (id: string) => {
+      const on = spell.on && spell.languages.includes(id);
+      const languages = on ? spell.languages.filter((l) => l !== id) : [...(spell.on ? spell.languages : []), id];
+      changeSpell({ on: languages.length > 0, languages: languages.length ? languages : [id] });
+    };
+    return [
+      { heading: 'Check spelling in' },
+      ...SPELL_LANGUAGES.map(([id, name]) => ({ label: name, hint: spell.on && spell.languages.includes(id) ? '✓' : '', run: () => toggle(id) })),
+      'separator',
+      { label: spell.on ? 'Turn off' : 'Turn on', run: () => changeSpell({ ...spell, on: !spell.on }) },
+    ];
+  };
+
   /** Right-click in the editor: AI on the selection (or paragraph), and the clipboard. */
   const [editorMenu, setEditorMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null);
   const openEditorMenu = (x: number, y: number) => {
@@ -1593,8 +1966,25 @@ export function App() {
         if (!ok && command === 'paste') setMessage(`Paste with ${key}: the clipboard can't be read from the menu here.`);
       });
     const items: MenuEntry[] = [];
+    const wrong = editor.current?.getMisspelled();
+    if (wrong) {
+      const { docId: id, from, to, word } = wrong;
+      items.push({ heading: `Spelling · ${word}` });
+      for (const s of wrong.suggestions.slice(0, 5)) items.push({ label: s, run: () => void editor.current?.replaceRange(id, from, to, word, s) });
+      items.push(
+        {
+          label: 'Add to dictionary',
+          run: () => void desktop?.addWord?.(word).then(recheckSpelling),
+        },
+        'separator',
+      );
+    }
     const inMath = !!editor.current?.getMath();
-    items.push({ label: inMath ? 'Edit formula…' : explicit ? 'Make a formula of the selection…' : 'Insert formula…', hint: keys('Ctrl+Shift+M'), run: openFormula }, 'separator');
+    items.push({ label: inMath ? 'Edit formula…' : explicit ? 'Make a formula of the selection…' : 'Insert formula…', hint: keys('Ctrl+Shift+M'), run: openFormula });
+    const doc = editor.current?.getDocument();
+    if (editorPath?.endsWith('.tex')) items.push({ label: doc && tableAt(doc.text, doc.pos) ? 'Edit table…' : 'Insert table…', run: openTable });
+    if (explicit) items.push({ label: 'Add a note…', run: () => void startNote() });
+    items.push('separator');
     if (sel && sel.text.trim()) {
       const words = sel.text.split(/\s+/).filter(Boolean).length;
       items.push(
@@ -1846,12 +2236,20 @@ export function App() {
               <Icon name="sigma" />
               <span className="label">Formula</span>
             </button>
+            <button className="tb-btn tb-extra" onClick={openTable} disabled={!editorDoc || previewing} title="Table editor: type or paste from Excel; with the cursor in a table, edit it">
+              <Icon name="table" />
+              <span className="label">Table</span>
+            </button>
             <button className="tb-btn" onClick={openConvert} disabled={!project || !main} title="Convert the draft to a journal format">
               <Icon name="convert" />
               <span className="label">Journal</span>
             </button>
+            <button className="tb-btn" onClick={(e) => menuBelow(e, paperMenu())} disabled={!project || !main} aria-haspopup="menu" title="For submitting: the .zip package, a PDF with marked changes, and a check of the references">
+              <Icon name="package" />
+              <span className="label">Submit</span>
+            </button>
             <button
-              className={`tb-btn${terminal === 'open' ? ' on' : ''}`}
+              className={`tb-btn tb-extra${terminal === 'open' ? ' on' : ''}`}
               onClick={toggleTerminal}
               disabled={!project}
               title="Terminal in the project folder (Ctrl+`)"
@@ -1937,8 +2335,72 @@ export function App() {
       )}
 
       <div className="workspace">
-        <aside className="sidebar" hidden={filesHidden}>
-          <div className="sidebar-scroll">
+        <aside className={`sidebar${sideView === 'files' ? '' : ' wide'}`} hidden={filesHidden}>
+          {project && (
+            <div className="side-tabs" role="tablist">
+              {(
+                [
+                  ['files', 'Files', 'folder', 'The project’s files'],
+                  ['search', 'Search', 'search', keys('Search and replace in all files (Ctrl+Shift+F)')],
+                  ['notes', 'Notes', 'note', 'Notes on the text, for you and your co-authors'],
+                ] as const
+              ).map(([id, label, icon, title]) => (
+                <button key={id} role="tab" aria-selected={sideView === id} className={sideView === id ? 'on' : ''} title={title} onClick={() => (id === 'search' ? openSearch() : setSideView(id))}>
+                  <Icon name={icon} size={14} />
+                  <span>{label}</span>
+                  {id === 'notes' && openNotes > 0 && <span className="count">{openNotes}</span>}
+                </button>
+              ))}
+            </div>
+          )}
+          {project && sideView === 'search' && (
+            <SearchPanel
+              key={project}
+              texts={searchTexts}
+              version={`${textsVersion}/${files.length}/${dirty.size}`}
+              start={searchStart}
+              onOpen={(file, from, to) => void goTo(file, { from, to })}
+              onReplace={async (next, count) => {
+                try {
+                  const before = await rewriteFiles(next);
+                  offerUndo(`Replaced ${count} ${count === 1 ? 'match' : 'matches'} in ${next.size} ${next.size === 1 ? 'file' : 'files'}.`, before, next);
+                } catch (e) {
+                  setMessage(`Couldn't replace: ${(e as Error).message}`);
+                }
+              }}
+            />
+          )}
+          {project && sideView === 'notes' && (
+            <NotesPanel
+              notes={notes}
+              author={author}
+              onAuthor={(name) => {
+                setAuthor(name);
+                localStorage.setItem('syntex.author', name);
+              }}
+              draft={noteDraft}
+              onDraft={setNoteDraft}
+              onNew={startNote}
+              active={activeNote}
+              onActivate={setActiveNote}
+              onOpen={(n) => void goTo(n.file, n.place ? { from: n.place.from, to: n.place.to } : { line: n.anchor.line })}
+              onAdd={async (d, text) => {
+                const e = await addNoteEvent({ type: 'note', thread: '', by: author, file: d.file, anchor: d.anchor, text });
+                if (!e) return false;
+                setNoteDraft(null);
+                setActiveNote(e.id);
+                return true;
+              }}
+              onReply={async (n, text) => !!(await addNoteEvent({ type: 'reply', thread: n.id, by: author, text }))}
+              onAct={async (n, what) => {
+                if (!(await addNoteEvent({ type: what, thread: n.id, by: author }))) return false;
+                if (what !== 'reopen') setActiveNote(null);
+                return true;
+              }}
+              shared={driveLinked}
+            />
+          )}
+          <div className="sidebar-scroll" hidden={sideView !== 'files'}>
             {peers.length > 0 && (
               <div className="here-now">
                 <div className="sidebar-title">Here now</div>
@@ -1992,7 +2454,7 @@ export function App() {
                 insertTarget={editorPath?.endsWith('.tex') ? editorPath : null}
                 onInsert={(path) => {
                   const text = referenceTo(path);
-                  if (text) editor.current?.insert(text.replace(/\n+$/, ''), true);
+                  if (text) editor.current?.insert(text.replace(/\n+$/, ''), 'below');
                 }}
                 canInsert={(path) => referenceTo(path) !== null}
                 onReveal={desktop?.showFolder && projectPath ? revealPath : undefined}
@@ -2000,7 +2462,7 @@ export function App() {
               />
             )}
           </div>
-          {project && (
+          {project && sideView === 'files' && (
             <Outline
               items={outline}
               current={outlineCurrent}
@@ -2046,6 +2508,12 @@ export function App() {
                     <Icon name="comment" size={14} />
                     {hideComments ? 'Show comments' : 'Hide comments'}
                   </button>
+                  {isProse(editorPath) && (
+                    <button className={`pane-btn${spell.on ? ' on' : ''}`} onClick={(e) => menuBelow(e, spellMenu())} aria-haspopup="menu" title="Check the spelling as you type (commands and formulas are left alone)">
+                      <Icon name="spell" size={14} />
+                      Spelling
+                    </button>
+                  )}
                   <button className="pane-btn" onClick={openHistory} title="Earlier versions of this file">
                     <Icon name="history" size={14} />
                     History
@@ -2085,6 +2553,10 @@ export function App() {
                 peers={editorPeers}
                 onCursorLine={onCursorLine}
                 onContextMenu={editorContextMenu}
+                notes={editorNotes}
+                onNoteClick={onNoteClick}
+                onPasteImage={pasteImage}
+                spell={spell.on && isProse(editorPath)}
               />
               {editorMenu && <ContextMenu {...editorMenu} onClose={() => setEditorMenu(null)} />}
             </div>
@@ -2092,6 +2564,7 @@ export function App() {
               result={result}
               compiling={compiling}
               onJump={jumpTo}
+              words={words}
               onAiFix={aiFix}
               fixAgent={fixRoute?.via === 'agent' ? (agents?.find((a) => a.id === fixRoute.agent)?.name ?? fixRoute.agent) : null}
             />
@@ -2124,6 +2597,7 @@ export function App() {
           </section>
         </div>
       </div>
+      {buttonMenu && <ContextMenu {...buttonMenu} onClose={() => setButtonMenu(null)} />}
       {dialog}
     </div>
   );
