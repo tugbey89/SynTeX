@@ -27,6 +27,14 @@ const LEVELS: Record<string, number> = {
 const COMMAND =
   /\\(part|chapter|section|subsection|subsubsection|paragraph|subparagraph|input|include|subfile|import|subimport|inputfrom|subinputfrom|includefrom|subincludefrom)\b(\*?)/g;
 
+/**
+ * Text that ends right where a definition or styling command names its target: in
+ * \renewcommand\section{…}, \titleformat\section{…} or \let\old\section the group that follows is
+ * code, not a heading's title.
+ */
+const DEFINES =
+  /\\(?:(?:re|provide)?newcommand|(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand|DeclareRobustCommand|[gex]?def|let|titleformat|titlespacing|(?:pre|app)tocmd|patchcmd)\*?\s*\{?\s*$|\\let\s*\\[a-zA-Z@]+\s*=?\s*$/;
+
 /** The line without its comment (an unescaped %), same length so offsets stay valid. */
 function stripComment(line: string): string {
   for (let i = 0; i < line.length; i++) {
@@ -166,6 +174,7 @@ export function buildOutline(main: string, read: (path: string) => string | null
       const cmd = m[1];
       let i = skipSpace(clean, m.index + m[0].length);
       if (cmd in LEVELS) {
+        if (DEFINES.test(clean.slice(Math.max(0, m.index - 100), m.index))) continue;
         let short: string | null = null;
         const opt = group(clean, i, '[', ']');
         if (opt) {
@@ -174,6 +183,8 @@ export function buildOutline(main: string, read: (path: string) => string | null
         }
         const arg = group(clean, i, '{', '}');
         if (!arg) continue;
+        // \newcommand{\mysection}[1]{\section{#1}}: a macro's body, the title is its parameter.
+        if (/(^|[^\\])#\d/.test(arg.body)) continue;
         const title = plainTitle(arg.body) || (short ? plainTitle(short) : '');
         items.push({ level: LEVELS[cmd], title: title || '(untitled)', file, line: lineAt(m.index), starred: m[2] === '*' });
         COMMAND.lastIndex = arg.end;
