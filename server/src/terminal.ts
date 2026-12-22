@@ -199,7 +199,8 @@ export async function registerTerminal(app: FastifyInstance) {
           if (socket.readyState === socket.OPEN) socket.send(data);
         });
         term.onExit(({ exitCode }) => {
-          term = null; // writing to it or resizing it from now on would throw
+          // `term` stays: closing the socket kills it, which on Windows also ends its console process
+          // (conhost). Until then a write or resize throws, which is caught below.
           if (socket.readyState === socket.OPEN) socket.close(1000, `exit ${exitCode}`);
         });
       };
