@@ -208,7 +208,7 @@ export function AiSettingsDialog({ onChanged, onClose }: { onChanged: (s: Source
         <input type="checkbox" checked={pdfTranslate} onChange={(e) => setPdfTranslate(e.target.checked)} />
         <span>
           <b>Translate text on the PDF</b>: drag over a passage, or {keys('Alt+double-click')} a word. When off,
-          dragging over the PDF does nothing and a double-click always jumps to the source line.
+          dragging only selects the text, to ask AI about it or copy it.
         </span>
       </label>
       {pdfTranslate && (

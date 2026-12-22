@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parseInline, parseMarkdown } from '../../../shared/markdown.ts';
+import { describePassage, paragraphAround } from '../../../shared/pdfPassage.ts';
+import { chatMessage } from './agentChat.ts';
 import { askPrompt, recentTurns } from './features.ts';
 import { projectContext } from './projectContext.ts';
 
@@ -36,6 +38,20 @@ test('question prompt: files, selection, conversation, then the question', () =>
   assert.equal(recentTurns(Array.from({ length: 15 }, (_, i) => ({ question: `${i}`, answer: '' })))[0].question, '5');
   assert.deepEqual(recentTurns('nonsense'), []);
   assert.deepEqual(recentTurns([null, { question: 1 }]), []);
+});
+
+test('a passage selected in the PDF: as printed, its sentence, and the LaTeX around it', () => {
+  const tex = 'Intro.\n\nThe gap is $E_g$,\nas in \\cite{a}.\n\nNext.';
+  // SyncTeX may name only the last line, or the empty line after the paragraph
+  for (const line of [3, 4, 5]) assert.deepEqual(paragraphAround(tex, line, line), { fromLine: 3, toLine: 4, text: 'The gap is $E_g$,\nas in \\cite{a}.' });
+  assert.equal(paragraphAround(tex, 1, 99)!.toLine, 6);
+  assert.equal(paragraphAround('\n\n', 2, 2), null);
+  const pdf = { text: 'Eg', page: 3, sentence: 'The gap is Eg , as in [1].', source: { file: 'a.tex', ...paragraphAround(tex, 4, 4)! } };
+  const { user } = askPrompt({ question: 'What is this?', pdf });
+  assert.match(user, /^<selection>\nSelected in the compiled PDF, page 3 [^\n]*:\n<<<\nEg\n>>>\nIt stands in this sentence:[\s\S]*\(a\.tex, about lines 3–4\):\n<<<\nThe gap is \$E_g\$,[\s\S]*<\/selection>\n\n<question>/);
+  assert.match(chatMessage({ message: 'why?', session: 's', pdf }), /^Selected in the compiled PDF, page 3 [\s\S]*Request: why\?$/);
+  assert.equal(describePassage({ text: ' ', page: 1 }), '');
+  assert.equal(describePassage({ text: 5, page: 'x', source: 7 } as never), '');
 });
 
 test('questions use the model chosen for "your own instruction" until they have their own', async () => {

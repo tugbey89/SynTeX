@@ -1205,3 +1205,16 @@ a.cite-title:hover { text-decoration: underline; }
 .dialog-footer button { white-space: nowrap; flex-shrink: 0; }
 
 .cm-misspelled { text-decoration: underline wavy var(--fail) 1px; text-decoration-skip-ink: none; text-underline-offset: 3px; }
+
+/* Asking AI about text selected in the PDF */
+.pdf-ask { display: flex; flex-direction: column; gap: 12px; }
+.pdf-ask .md > :last-child { margin-bottom: 0; }
+.pdf-ask .ai-busy { margin: 0; }
+.pdf-ask-box { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 8px 14px 12px; }
+.pdf-ask-box p { margin: 0; }
+.pdf-ask-box .ask-input textarea { font-size: 13px; padding: 6px 9px; field-sizing: content; min-height: 32px; max-height: 120px; resize: none; }
+.pdf-ask-box .ask-input button { font-size: 13px; }
+.pdf-ask-quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.pdf-ask-quick button { font-size: 12px; padding: 3px 10px; border-radius: 999px; }
+.pdf-ask-open, .pdf-ask-box > .link { align-self: flex-start; font-size: 12px; }
+.pdf-ask-box .ask-input { align-items: center; }

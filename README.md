@@ -198,10 +198,18 @@ to different journal formats in one click.
 - Positions come from the last compile; unsaved changes can shift lines, so compile with Ctrl+S first.
   Clicking a compile error also highlights its line.
 
+**Asking AI about text on the PDF**
+- Drag over a passage, a formula or a word in the PDF preview: a small window opens under it, where you can ask about it
+  (or copy it). The answer appears there, so the page stays in view, and you can go on asking.
+- The AI gets the selected text, the LaTeX behind it (found with SyncTeX, as formulas come out garbled in a PDF) and the
+  project's files. It's the AI assistant's conversation: **Open in the assistant** continues it there, for example to
+  have something changed; from the PDF, questions are only answered. Pictures aren't sent.
+
 **Translating text on the PDF (optional)**
 - Off by default; turn on **Translate text on the PDF** in AI settings. Then drag over a passage, or
   <kbd>Alt</kbd>+double-click a word: its language is detected, and you choose the language to translate into in the popup
-  (remembered) or in the settings. The free translation sends the selected text to MyMemory; **Ask** uses your AI settings.
+  (remembered) or in the settings. The free translation sends the selected text to MyMemory; **AI translation** uses your AI
+  settings. The box for questions is in the same popup.
 
 **Submitting and revising** (**Submit** in the top bar)
 - **Submission package**: a `.zip` with only the files the paper uses, ready for a journal or arXiv. By default sections

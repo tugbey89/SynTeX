@@ -4,6 +4,7 @@ import { bibFilesOf, checkBibliography, removeEntries, type BibIssue } from '../
 import { lineAt } from '../../shared/latexText.ts';
 import { merge3 } from '../../shared/merge.ts';
 import { anchorAt, locateAnchor, noteThreads, type NewNoteEvent, type NoteEvent } from '../../shared/notes.ts';
+import { paragraphAround, type PdfPassage } from '../../shared/pdfPassage.ts';
 import { documentFiles } from '../../shared/project.ts';
 import { tableAt } from '../../shared/table.ts';
 import { countDocument } from '../../shared/wordCount.ts';
@@ -29,10 +30,11 @@ import { ProjectMenu } from './components/ProjectMenu';
 import { GoogleDialog } from './components/GoogleDialog';
 import { AiSettingsDialog, FixDialog } from './components/AiDialogs';
 import { AssistDialog, actionLabel } from './components/AssistDialog';
-import { isRunning, onAssistFinished, rewriteText, useAssistChat } from './lib/assistChat';
+import { askProject, isRunning, onAssistFinished, rewriteText, sendToAgent, useAssistChat } from './lib/assistChat';
 import { BibCheckDialog } from './components/BibCheckDialog';
 import { ChangesDialog } from './components/ChangesDialog';
 import { ConvertDialog } from './components/ConvertDialog';
+import { passageOf, type PdfAsk, type PdfSelection } from './components/PdfAsk';
 import { NotesPanel, type NoteDraft, type PlacedNote } from './components/NotesPanel';
 import { SearchPanel } from './components/SearchPanel';
 import { SubmissionDialog } from './components/SubmissionDialog';
@@ -1522,7 +1524,7 @@ export function App() {
         if (proj !== currentProject.current) return;
         if (turn.kind === 'agent') void syncFromDisk();
         if (turn.status === 'stopped' && turn.kind !== 'agent') return;
-        if (document.querySelector('.ask-turns')) return; // shown in the window already
+        if (document.querySelector(`.ask-turns, .pdf-ask [data-turn="${turn.id}"]`)) return; // shown in the window, or on the PDF, already
         if (turn.kind !== 'agent') {
           const what = turn.kind === 'ask' ? 'The answer' : `“${turn.request}”`;
           setMessage(turn.status === 'error' ? `${what} failed. Open the AI assistant for details.` : `${what} is ready. Open the AI assistant to see it.`);
@@ -2044,6 +2046,47 @@ export function App() {
       }
     },
     [project, pdfFile, files, editorPath, selected, openFile, showSide],
+  );
+
+  /** The LaTeX that printed a passage of the PDF: the paragraph SyncTeX gives for its first and last line */
+  const sourceOf = async (s: PdfSelection): Promise<PdfPassage['source']> => {
+    if (!project || !pdfFile || !s.boxes.length) return undefined;
+    const [proj, pdf] = [project, pdfFile];
+    const at = (b: PdfSelection['boxes'][number]) =>
+      api.synctexInverse(proj, pdf, s.page, b.x + b.w / 2, b.y + b.h / 2).then((r) => r.result, () => null);
+    const [first, last] = await Promise.all([at(s.boxes[0]!), at(s.boxes.at(-1)!)]);
+    const start = first ?? last;
+    const text = start?.file ? buffers.current.get(start.file) : undefined;
+    if (!start?.file || text === undefined) return undefined;
+    const part = paragraphAround(text, start.line, last?.file === start.file ? last.line : start.line);
+    return part ? { file: start.file, ...part } : undefined;
+  };
+
+  /** A question about text selected in the PDF: only answered, in the AI assistant's conversation. */
+  const askAboutPdf = useStable(async (s: PdfSelection, question: string) => {
+    if (!project) return;
+    const proj = project;
+    await saveAll().catch((e) => {
+      throw new Error(`Couldn't save: ${(e as Error).message}`);
+    });
+    const passage = passageOf(s, await sourceOf(s));
+    const agent = chatAgent(agents, agentSettings);
+    if (!agent) return void askProject(proj, question, passage.source?.file ?? editorPath ?? undefined, undefined, passage);
+    void sendToAgent(proj, agent.name, {
+      agent: agent.id,
+      model: agentSettings.model[agent.id] || undefined,
+      effort: chosenEffort(agent, agentSettings) || undefined,
+      message: question,
+      answerOnly: true,
+      file: editorPath ?? undefined,
+      main: main ?? undefined,
+      pdf: passage,
+    });
+  });
+  const askVia = chatAgent(agents, agentSettings)?.name ?? 'AI';
+  const pdfAsk = useMemo<PdfAsk | undefined>(
+    () => (project ? { project, ready: assistReady, via: askVia, send: askAboutPdf, openSettings: openAiSettings, openAssistant: assist } : undefined),
+    [project, assistReady, askVia, askAboutPdf, openAiSettings, assist],
   );
 
   /** Show the cursor's line in the PDF. */
@@ -2593,6 +2636,7 @@ export function App() {
               onSave={savePdf}
               lookupCite={lookupCite}
               onShowInBib={showInBib}
+              ask={pdfAsk}
             />
           </section>
         </div>

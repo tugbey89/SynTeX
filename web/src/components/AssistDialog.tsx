@@ -177,6 +177,11 @@ function Turn({ turn: t, via, onOpenSettings, children }: TurnProps) {
     <div className="ask-turn">
       <div className="ask-question">
         {t.request}
+        {t.pdf && (
+          <div className="ask-about">
+            PDF, page {t.pdf.page}: “{excerpt(t.pdf.text)}”
+          </div>
+        )}
         {t.about !== undefined && (
           <div className="ask-about">{t.kind === 'rewrite' ? `${words(t.about)}: “${excerpt(t.selection.text)}”` : `about the selected text (${words(t.about)})`}</div>
         )}

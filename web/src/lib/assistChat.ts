@@ -5,6 +5,7 @@
  * reloaded.
  */
 import { useSyncExternalStore } from 'react';
+import type { PdfPassage } from '../../../shared/pdfPassage.ts';
 import { api, type AgentChatRequest, type FileChange, type RewriteAction } from '../api';
 import type { TextSelection } from '../components/Editor';
 
@@ -13,6 +14,8 @@ interface BaseTurn {
   request: string;
   /** Words of the selection sent with it */
   about?: number;
+  /** The passage of the PDF it's about */
+  pdf?: PdfPassage;
   /** The answer so far; for a quick edit, the new text */
   answer: string;
   status: 'running' | 'done' | 'stopped' | 'error';
@@ -130,7 +133,8 @@ function asHistory(t: AssistTurn): { question: string; answer: string } | null {
     notes.push(`(Files changed: ${t.changes.map((c) => c.path).join(', ')}${t.undone ? '; the author undid this' : ''}.)`);
   }
   const answer = [t.answer, ...notes].filter(Boolean).join('\n');
-  return answer ? { question: t.request, answer } : null;
+  const about = t.pdf ? `\n(about this text on page ${t.pdf.page} of the PDF: "${t.pdf.text.slice(0, 1500)}")` : '';
+  return answer ? { question: t.request + about, answer } : null;
 }
 
 const historyOf = (turns: AssistTurn[]) => turns.map(asHistory).filter((h) => h !== null);
@@ -158,7 +162,7 @@ export async function sendToAgent(project: string, agentName: string, body: Agen
   const missing = before.turns.filter((t) => !known.has(t.id) && asHistory(t));
   const undone = !!before.turns.filter((t) => t.kind === 'agent' && known.has(t.id) && t.changes.length).map((t) => (t as AgentTurn).undone).at(-1);
   const id = ++lastId;
-  const { get, update } = add<AgentTurn>(project, { kind: 'agent', id, request: body.message, about, agentName, answer: '', activity: '', status: 'running', changes: [] });
+  const { get, update } = add<AgentTurn>(project, { kind: 'agent', id, request: body.message, about, pdf: body.pdf, agentName, answer: '', activity: '', status: 'running', changes: [] });
   try {
     for await (const ev of api.agentChat(project, { ...body, session: session?.id, undone, earlier: historyOf(missing) })) {
       if (ev.t === 'run') update({ run: ev.id });
@@ -177,15 +181,15 @@ export async function sendToAgent(project: string, agentName: string, body: Agen
 }
 
 /** Asks about the project without an agent: the AI is given the files and changes nothing. */
-export async function askProject(project: string, question: string, file?: string, selection?: { text: string; words: number }): Promise<void> {
+export async function askProject(project: string, question: string, file?: string, selection?: { text: string; words: number }, pdf?: PdfPassage): Promise<void> {
   const before = getChat(project);
   if (runningMessage(before)) return;
   const id = ++lastId;
   const ctrl = new AbortController();
   aborts.set(id, ctrl);
-  const { get, update } = add<AskTurn>(project, { kind: 'ask', id, request: question, about: selection?.words, answer: '', status: 'running', included: [], omitted: [] });
+  const { get, update } = add<AskTurn>(project, { kind: 'ask', id, request: question, about: selection?.words, pdf, answer: '', status: 'running', included: [], omitted: [] });
   try {
-    for await (const ev of api.aiAsk({ project, file, question, history: historyOf(before.turns), selection: selection?.text }, ctrl.signal)) {
+    for await (const ev of api.aiAsk({ project, file, question, history: historyOf(before.turns), selection: selection?.text, pdf }, ctrl.signal)) {
       if (ev.t === 'context') update({ included: ev.included, omitted: ev.omitted });
       else if (ev.t === 'delta') update({ answer: get().answer + ev.text });
       else if (ev.t === 'done') update({ status: 'done' });

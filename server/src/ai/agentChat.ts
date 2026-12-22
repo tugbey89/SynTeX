@@ -9,6 +9,7 @@
  * The project's text files are read before and after, so the interface can show what changed and
  * undo it, and the earlier texts also go to the files' History.
  */
+import { describePassage, type PdfPassage } from '../../../shared/pdfPassage.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -58,6 +59,8 @@ export interface ChatInput {
   file?: string;
   main?: string;
   selection?: { text: string; fromLine: number; toLine: number };
+  /** A passage selected in the PDF that the message is about */
+  pdf?: PdfPassage;
 }
 
 /** One state of the project's files: the text of text files, size and time of the others. */
@@ -119,6 +122,8 @@ Guidelines:
     const text = sel.length > MAX_SELECTION ? `${sel.slice(0, MAX_SELECTION)}\n[… cut: the selection is longer]` : sel;
     parts.push(`Text selected in it (lines ${Number(input.selection!.fromLine) || 1}–${Number(input.selection!.toLine) || 1}):\n<<<\n${text}\n>>>`);
   }
+  const passage = describePassage(input.pdf);
+  if (passage) parts.push(passage);
   if (input.answerOnly) {
     parts.push("The author wants only an answer to this message: you can read the files but not change them this time. If a change is needed, say what you would change and where; don't ask for permission.");
   }

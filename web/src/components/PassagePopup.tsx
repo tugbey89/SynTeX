@@ -4,6 +4,7 @@ import { api, type PassageExplanation, type PassageTranslation } from '../api';
 import { useTranslateTarget } from '../lib/pdfTranslate';
 import { FreeLimit } from './FreeLimit';
 import { Icon } from './Icon';
+import { PdfAnswers, PdfAskBox, type PdfAsk, type PdfSelection } from './PdfAsk';
 import { LanguageBar } from './TargetLanguage';
 import { ALWAYS_AI, cached } from './WordPopup';
 
@@ -14,6 +15,9 @@ interface Props {
   source: string | null;
   /** Position in the scroller's content; above: the popup's bottom edge is at top */
   pos: { left: number; top: number; above: boolean; width: number };
+  /** For asking about it */
+  ask?: PdfAsk;
+  selection: PdfSelection;
   onClose: () => void;
 }
 
@@ -24,7 +28,7 @@ const explanations = new Map<string, Promise<PassageExplanation>>();
  * Text dragged over in the PDF: its translation from a free service at once, and on
  * request (or always) an AI translation with a plain-English explanation and the key terms.
  */
-export function PassagePopup({ text, source, pos, onClose }: Props) {
+export function PassagePopup({ text, source, pos, ask, selection, onClose }: Props) {
   const target = useTranslateTarget();
   const [free, setFree] = useState<PassageTranslation | null>(null);
   const [freeError, setFreeError] = useState<string | null>(null);
@@ -151,18 +155,20 @@ export function PassagePopup({ text, source, pos, onClose }: Props) {
           )}
         </section>
         <FreeLimit />
+        {ask && <PdfAnswers ask={ask} selection={selection} />}
       </div>
 
       <div className="cite-actions word-actions">
         {!ai && (
           <button className="cite-btn primary" disabled={aiState === 'loading'} onClick={() => askAi()} title="Translate with your AI settings (the Translate option's model), with a plain-English explanation and the key terms">
-            <Icon name="ai" size={14} /> {aiState === 'loading' ? 'Asking…' : 'Ask'}
+            <Icon name="ai" size={14} /> {aiState === 'loading' ? 'Asking…' : 'AI translation'}
           </button>
         )}
         <label className="word-always" title="Ask AI for every word and passage you look up">
           <input type="checkbox" checked={alwaysAi} onChange={(e) => toggleAlways(e.target.checked)} /> Always ask AI
         </label>
       </div>
+      {ask && <PdfAskBox ask={ask} selection={selection} />}
     </div>
   );
 }

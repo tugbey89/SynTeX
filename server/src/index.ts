@@ -623,12 +623,12 @@ app.post<{ Body: Omit<RewriteInput, 'context'> & { project?: string; file?: stri
 
 /** A question about the project; the AI reads its files and changes nothing. */
 app.post<{ Body: Omit<AskInput, 'context'> & { project?: string; file?: string } }>('/api/ai/ask', async (req, reply) => {
-  const { project, file, question, history, selection } = req.body ?? {};
+  const { project, file, question, history, selection, pdf } = req.body ?? {};
   if (!project) throw new HttpError(400, 'Open a project first.');
   // A file named in an earlier question is still the subject of a follow-up
   const asked = [...recentTurns(history).map((h) => h.question), question].join('\n');
   const context = await aiContext(project, file, asked, true);
-  return sendEvents(reply, ask({ question, history, selection, context }));
+  return sendEvents(reply, ask({ question, history, selection, pdf, context }));
 });
 
 /** The project's files as they are now, to find what an agent changed. */

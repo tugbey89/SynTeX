@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
 import { GlobalWorkerOptions, getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { CiteEntry } from '../lib/bibDisplay';
@@ -6,6 +6,7 @@ import { detectOnPage } from '../../../shared/languages.ts';
 import { WORD_RE, findInGlyphs, glyphNear, rangeBoxes, selectRange, sentenceAround, textOf, wordAt, type Box, type Glyph, type TextSelection, type WordHit } from '../../../shared/pdfWords.ts';
 import { addLinkLayer, bibliographyOrder, resolveDest } from '../lib/pdfLinks';
 import { pageGlyphs } from '../lib/pdfText';
+import { SelectionPopup, type PdfAsk, type PdfSelection } from './PdfAsk';
 import { usePdfTranslate } from '../lib/pdfTranslate';
 import { keys } from '../lib/platform';
 import { CitePopup, type CiteLinkInfo } from './CitePopup';
@@ -47,6 +48,8 @@ interface Props {
   lookupCite?: (key: string) => CiteEntry | null;
   /** Open the .bib file at this entry */
   onShowInBib?: (entry: CiteEntry) => void;
+  /** Asking AI about text selected in the PDF */
+  ask?: PdfAsk;
 }
 
 type PopupPos = { left: number; top: number; above: boolean; width: number };
@@ -56,7 +59,17 @@ interface OpenWord {
   context: string;
   /** Its language, when the sentence or the page tells */
   source: string | null;
+  selection: PdfSelection;
   pos: PopupPos;
+}
+
+interface OpenPassage {
+  /** Its language, when the page tells */
+  source: string | null;
+  selection: PdfSelection;
+  pos: PopupPos;
+  /** Only to ask about: translating is off, or there's nothing to translate (a formula) */
+  plain: boolean;
 }
 
 interface OpenCite {
@@ -74,8 +87,8 @@ const HIGHLIGHT_MS = 2500;
 /** A page's tooltip: what a double-click does, and how to translate when that's on */
 const pageTitle = (translate: boolean) =>
   translate
-    ? `Double-click: jump to the source line\nDrag over text: translate it\n${keys('Alt+double-click')}: translate the word`
-    : 'Double-click: jump to the source line';
+    ? `Double-click: jump to the source line\nDrag over text: translate it, or ask AI about it\n${keys('Alt+double-click')}: translate the word`
+    : 'Double-click: jump to the source line\nDrag over text: ask AI about it, or copy it';
 
 /**
  * Shifts each page canvas by the sub-pixel remainder of its position. The panes are sized in
@@ -171,7 +184,7 @@ function releasePage(slot: PageSlot) {
   }
 }
 
-export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, lookupCite, onShowInBib }: Props) {
+export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, lookupCite, onShowInBib, ask }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const pagesHost = useRef<HTMLDivElement>(null);
   const docRef = useRef<PDFDocumentProxy | null>(null);
@@ -186,7 +199,9 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   const openTimer = useRef<number | undefined>(undefined);
   const closeTimer = useRef<number | undefined>(undefined);
   const [word, setWord] = useState<OpenWord | null>(null);
-  const [passage, setPassage] = useState<{ text: string; source: string | null; pos: PopupPos } | null>(null);
+  const [passage, setPassage] = useState<OpenPassage | null>(null);
+  /** Something was asked in the open popup: it stays while the pages are laid out again */
+  const asked = useRef(false);
   /** Translating by dragging over the text or Alt+double-clicking a word (can be turned off in the settings) */
   const translate = usePdfTranslate();
   const translateRef = useRef(translate);
@@ -275,8 +290,10 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     layer.classList.remove('staging');
     host.replaceChildren(layer);
     setCite(null);
-    setWord(null);
-    setPassage(null);
+    if (!asked.current) {
+      setWord(null);
+      setPassage(null);
+    }
     sc.scrollTop = ratio * sc.scrollHeight;
     snapToPixels(layer);
     setLayoutVersion((v) => v + 1);
@@ -312,6 +329,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
       setPageCount(0);
       setError(null);
       setCite(null);
+      asked.current = false;
       setWord(null);
       setPassage(null);
       return;
@@ -464,6 +482,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   };
 
   const closeLookup = useCallback(() => {
+    asked.current = false;
     pagesHost.current?.querySelectorAll('.pdf-word-mark').forEach((el) => el.remove());
     setWord(null);
     setPassage(null);
@@ -617,6 +636,31 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     return { left, top, above, width };
   };
 
+  // Zoomed, resized or compiled again while a question is being answered: the popup keeps to its text
+  useEffect(() => {
+    const open = word ?? passage;
+    if (!asked.current || !open) return;
+    const wrap = pagesHost.current?.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${open.selection.page}"]`);
+    const pos = wrap && markAndPlace(wrap, open.selection.boxes);
+    if (!pos) return closeLookup();
+    if (word) setWord({ ...word, pos });
+    if (passage) setPassage({ ...passage, pos });
+    // Only when the pages are laid out again
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layoutVersion]);
+
+  const popupAsk = useMemo<PdfAsk | undefined>(
+    () =>
+      ask && {
+        ...ask,
+        send: (selection, question) => {
+          asked.current = true;
+          return ask.send(selection, question);
+        },
+      },
+    [ask],
+  );
+
   /** The language of text on a page, as far as the page tells */
   const languageOf = (text: string, gs: Glyph[]) => detectOnPage(text, textOf(gs, 0, gs.length - 1));
 
@@ -625,7 +669,8 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     if (!pos) return;
     setCite(null);
     setPassage(null);
-    setWord({ word: hit.word, context: hit.context, source: languageOf(hit.context, gs), pos });
+    const selection = { text: hit.word, page: Number(wrap.dataset.page), sentence: hit.context, boxes: hit.boxes };
+    setWord({ word: hit.word, context: hit.context, source: languageOf(hit.context, gs), selection, pos });
   };
 
   /** Alt+double-click: the word under the pointer, marked on the page, with its translation below it */
@@ -638,7 +683,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     if (hit && wrap.isConnected) showWord(wrap, hit, gs);
   };
 
-  /** Dragging over the text selects it (whole words); on release its translation opens. */
+  /** Dragging over the text selects it (whole words); on release its translation opens, or the box to ask about it. */
   const drag = useRef<{ wrap: HTMLElement; startX: number; startY: number; glyphs: Glyph[] | null; a: number; moved: boolean; sel: TextSelection | null } | null>(null);
   /** The click that ends a drag mustn't close the popup the drag opened */
   const skipClick = useRef(false);
@@ -652,7 +697,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   };
 
   const onMouseDown = (e: React.MouseEvent) => {
-    if (!translate || e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if ((!translate && !ask) || e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if ((e.target as HTMLElement).closest('.pdf-link')) return;
     const wrap = (e.target as HTMLElement).closest<HTMLElement>('.pdf-page-wrap');
     const p = wrap && glyphsOf(Number(wrap.dataset.page));
@@ -688,13 +733,16 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
       const sel = d.sel;
       if (!sel || !d.glyphs || !d.wrap.isConnected) return closeLookup();
       const one = sel.text.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
-      if (WORD_RE.test(one)) {
+      if (translate && WORD_RE.test(one)) {
         // One word: the word popup, with its sentence for the AI
         return showWord(d.wrap, { word: one.replace(/['’]s$/i, ''), boxes: sel.boxes, context: sentenceAround(d.glyphs, sel.start, sel.end) }, d.glyphs);
       }
-      if (!/\p{L}{2}/u.test(sel.text)) return closeLookup();
+      const plain = !translate || !/\p{L}{2}/u.test(sel.text);
+      if (!sel.text.trim() || (plain && !ask)) return closeLookup();
       const pos = markAndPlace(d.wrap, sel.boxes);
-      if (pos) setPassage({ text: sel.text, source: languageOf(sel.text, d.glyphs), pos });
+      if (!pos) return;
+      const sentence = WORD_RE.test(one) ? sentenceAround(d.glyphs, sel.start, sel.end) : undefined;
+      setPassage({ source: languageOf(sel.text, d.glyphs), selection: { text: sel.text, page: Number(d.wrap.dataset.page), sentence, boxes: sel.boxes }, pos, plain });
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -820,8 +868,13 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
           onMouseOut={onMouseOut}
           onClick={onClick}
         />
-        {word && <WordPopup word={word.word} context={word.context} source={word.source} pos={word.pos} onClose={closeLookup} />}
-        {passage && <PassagePopup text={passage.text} source={passage.source} pos={passage.pos} onClose={closeLookup} />}
+        {word && (
+          <WordPopup word={word.word} context={word.context} source={word.source} pos={word.pos} ask={popupAsk} selection={word.selection} onClose={closeLookup} />
+        )}
+        {passage && !passage.plain && (
+          <PassagePopup text={passage.selection.text} source={passage.source} pos={passage.pos} ask={popupAsk} selection={passage.selection} onClose={closeLookup} />
+        )}
+        {passage?.plain && popupAsk && <SelectionPopup ask={popupAsk} selection={passage.selection} pos={passage.pos} onClose={closeLookup} />}
         {cite && lookupCite && (
           <CitePopup
             links={cite.links}

@@ -1,3 +1,4 @@
+import type { PdfPassage } from '../../shared/pdfPassage.ts';
 import type { NewNoteEvent, NoteEvent } from '../../shared/notes.ts';
 
 export interface ProjectInfo {
@@ -363,6 +364,8 @@ export interface AgentChatRequest {
   file?: string;
   main?: string;
   selection?: { text: string; fromLine: number; toLine: number };
+  /** A passage selected in the PDF */
+  pdf?: PdfPassage;
 }
 
 export type AgentChatEvent =
@@ -541,7 +544,7 @@ export const api = {
   ) => ndjson<RewriteEvent>('/api/ai/rewrite', json('POST', body), signal),
   /** A question about the project; the AI reads its files (as saved on disk) and changes nothing. */
   aiAsk: (
-    body: { project: string; file?: string; question: string; history?: { question: string; answer: string }[]; selection?: string },
+    body: { project: string; file?: string; question: string; history?: { question: string; answer: string }[]; selection?: string; pdf?: PdfPassage },
     signal?: AbortSignal,
   ) => ndjson<AskEvent>('/api/ai/ask', json('POST', body), signal),
   /** A coding agent works on the project's files; leaving the page stops it. */
