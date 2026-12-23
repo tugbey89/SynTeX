@@ -537,6 +537,7 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .drive-dialog .key-row { align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .drive-dialog .key-row .grow { flex: 1; }
 .drive-dialog .warn-box p { margin: 4px 0; }
+.drive-dialog .warn-box + button { margin-top: 10px; }
 /* "· API key" on the AI fix buttons: they use the provider's API key, unlike Claude Code */
 /* The AI mark and the text side by side */
 .ai-fix:not(.claude-code), .row-ai-fix, .ai-review-btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }

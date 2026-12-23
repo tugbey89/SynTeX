@@ -172,8 +172,7 @@ export async function finishSignIn(code: string, state: string): Promise<GoogleA
   const c = claims(t.id_token);
   if (!c.sub) throw new HttpError(502, 'Google didn\'t say which account signed in.');
   if (!grantsDrive(t.scope)) {
-    // Without Drive access the connection is useless: don't keep it.
-    await revoke(t.refresh_token);
+    // Without Drive access the connection is useless: don't keep it (nor revoke it, see disconnect).
     throw new HttpError(400, NO_DRIVE_ACCESS);
   }
   await save({
@@ -236,21 +235,11 @@ export async function accessToken(): Promise<string> {
   return refreshing;
 }
 
-/** Forgets the token after revoking it with Google (revoking is best effort when offline). */
-export async function disconnect() {
-  const t = await load();
-  await save(null);
-  if (t) await revoke(t.refreshToken);
-}
-
-async function revoke(token: string) {
-  await fetch(endpoints().revoke, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ token }),
-    signal: AbortSignal.timeout(10_000),
-  }).catch(() => {});
-}
+/**
+ * Signs out this computer by forgetting its token. The token isn't revoked with Google: revoking one
+ * ends every sign-in the account has with SynTeX's Google project, on all its other computers too.
+ */
+export const disconnect = () => save(null);
 
 /** For tests: forget the cached token so the file is read again. */
 export function resetAuthCache() {

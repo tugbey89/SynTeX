@@ -11,7 +11,7 @@ process.env.SYNTEX_GOOGLE_CLIENT_SECRET = 'not-secret';
 
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
-test('Google sign-in: PKCE and state, token kept private, refreshed, revoked on disconnect', async () => {
+test('Google sign-in: PKCE and state, token kept private, refreshed, forgotten on disconnect', async () => {
   const { startFakeGoogle } = await import('./fake-google.ts');
   const fake = await startFakeGoogle();
   process.env.SYNTEX_GOOGLE_TEST_BASE = fake.url;
@@ -34,10 +34,9 @@ test('Google sign-in: PKCE and state, token kept private, refreshed, revoked on 
     // A state can't be used twice
     await assert.rejects(auth.finishSignIn('good-code', state), /expired/);
 
-    // Drive access unticked on Google's page: refused with an explanation, and the token revoked
+    // Drive access unticked on Google's page: refused with an explanation
     const state1 = new URL(auth.startSignIn('http://127.0.0.1:41731')).searchParams.get('state')!;
     await assert.rejects(auth.finishSignIn('no-drive-code', state1), /tick/);
-    assert.ok(fake.tokenRequests.some((r) => r.revoked === 'refresh-nodrive'));
     assert.equal(await auth.account(), null);
 
     const state2 = new URL(auth.startSignIn('http://127.0.0.1:41731')).searchParams.get('state')!;
@@ -80,9 +79,10 @@ test('Google sign-in: PKCE and state, token kept private, refreshed, revoked on 
     assert.match(auth.offline(new DOMException('x', 'TimeoutError')).message, /didn't answer in time/);
 
     await auth.disconnect();
-    assert.ok(fake.tokenRequests.some((r) => r.revoked === 'refresh-1'));
     assert.ok(!existsSync(process.env.SYNTEX_GOOGLE_TOKEN_FILE!));
     assert.equal(await auth.account(), null);
+    // Revoking any token would sign the account out on its other computers as well
+    assert.ok(!fake.tokenRequests.some((r) => r.revoked !== undefined), 'no token is revoked with Google');
   } finally {
     await fake.close();
   }

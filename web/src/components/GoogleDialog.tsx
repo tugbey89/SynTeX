@@ -149,7 +149,7 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
               <span className="grow">
                 Connected as <b>{g.name || g.email}</b> {g.name && g.email && <span className="muted">({g.email})</span>}
               </span>
-              <button className="danger-text" disabled={act.busy} onClick={disconnect}>
+              <button className="danger-text" disabled={act.busy} onClick={disconnect} title="Signs out this computer only; your other computers stay connected">
                 Disconnect
               </button>
             </div>
@@ -173,6 +173,12 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
                 project folder, also the ones co-authors add; it only opens SynTeX project folders. If Google says it hasn't
                 verified the app, choose <i>Advanced → Go to SynTeX</i>. The connection stays on this computer.
               </p>
+              <div className="warn-box">
+                <p>
+                  On Google's last page, tick <b>See, edit, create and delete all of your Google Drive files</b> before you
+                  press <i>Continue</i>: Google leaves it unticked, and without it SynTeX can't connect.
+                </p>
+              </div>
               <button className="primary" disabled={act.busy || waiting} onClick={connect}>
                 {waiting ? 'Waiting for Google sign-in in your browser…' : 'Connect Google account'}
               </button>

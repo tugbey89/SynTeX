@@ -295,8 +295,11 @@ to different journal formats in one click.
 > 5. **☁ Drive → Connect Google account** opens Google's sign-in in your browser and comes back to SynTeX on
 >    `http://127.0.0.1:<port>/api/google/callback`. The connection (refresh token) is stored in
 >    `~/.config/syntex/google.json` (`%APPDATA%\SynTeX\google.json` on Windows), readable only by you; the interface
->    never receives it. **Disconnect** revokes it with Google and deletes it. A connection made by an earlier SynTeX
->    (which asked only for its own files) has to be made again; SynTeX says so.
+>    never receives it. On Google's page, tick *"See, edit, create and delete all of your Google
+>    Drive files"*: Google leaves it unticked, and SynTeX can't connect without it. **Disconnect** deletes the
+>    connection from this computer only. To withdraw SynTeX's access on all your computers, remove it under
+>    [your Google Account's connections](https://myaccount.google.com/connections). A connection made by an earlier
+>    SynTeX (which asked only for its own files) has to be made again; SynTeX says so.
 
 ## Installation
 

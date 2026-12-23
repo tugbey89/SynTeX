@@ -76,7 +76,6 @@ export function endpoints() {
   return {
     auth: test ? `${test}/oauth/auth` : 'https://accounts.google.com/o/oauth2/v2/auth',
     token: test ? `${test}/oauth/token` : 'https://oauth2.googleapis.com/token',
-    revoke: test ? `${test}/oauth/revoke` : 'https://oauth2.googleapis.com/revoke',
     drive: test ? `${test}/drive/v3` : 'https://www.googleapis.com/drive/v3',
     upload: test ? `${test}/upload/drive/v3` : 'https://www.googleapis.com/upload/drive/v3',
   };
