@@ -2,7 +2,7 @@
   "name": "@syntex/desktop",
   "productName": "SynTeX",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "AI-assisted LaTeX editor that runs locally",
   "license": "MIT",
   "author": "SynTeX",
