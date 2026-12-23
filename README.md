@@ -490,7 +490,8 @@ artifacts with `gh run download`, checks that the run succeeded and built the co
 `latest*.yml` names this version and only installers being published, then creates the `v<version>` release,
 or adds the files to it (`gh release upload --clobber`) if it exists. `--dry-run` downloads and checks
 without publishing. The AppImage is built from a clean checkout on Ubuntu 22.04, so it also starts on Linux systems older than
-the one it was published from. CI doesn't set the `SYNTEX_GOOGLE_*` variables, so these installers have no built-in Google client settings. Artifacts are
+the one it was published from. CI embeds the Google client settings from the repository secrets `SYNTEX_GOOGLE_CLIENT_ID` and
+`SYNTEX_GOOGLE_CLIENT_SECRET` (set once with `gh secret set <name>`), so nobody has to enter them; without the secrets the installers ask for them. Artifacts are
 kept for 90 days.
 
 **CI:** `.github/workflows/ci.yml` runs type checks, tests and an end-to-end smoke test (`server/scripts/smoke.ts`:

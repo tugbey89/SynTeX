@@ -128,7 +128,10 @@ if (prepare) {
 }
 
 if (fromCi !== undefined) {
-  console.warn('Note: CI doesn\'t set SYNTEX_GOOGLE_*, so its installers have no built-in Google Drive client settings.');
+  // CI embeds the repository secrets of these names; without them ☁ Drive asks each computer for the settings.
+  const secrets = run('gh', ['secret', 'list', '--repo', repo, '--json', 'name', '--jq', '.[].name'], { capture: true, allowFail: true });
+  const missing = ['SYNTEX_GOOGLE_CLIENT_ID', 'SYNTEX_GOOGLE_CLIENT_SECRET'].filter((n) => !secrets.out.split(/\s+/).includes(n));
+  if (missing.length) console.warn(`Note: ${repo} has no secret ${missing.join(' or ')} (or it can't be read), so CI's installers have no built-in Google Drive client settings.`);
 } else if (!process.env.SYNTEX_GOOGLE_CLIENT_ID) {
   console.warn('Note: SYNTEX_GOOGLE_CLIENT_ID isn\'t set, so this build has no built-in Google Drive client settings.');
 }
