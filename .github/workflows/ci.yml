@@ -62,13 +62,10 @@ jobs:
         working-directory: server
         run: npx tsx scripts/smoke.ts
 
-      # The Google client settings are embedded in the installers (desktop/build.mjs), so that Google Drive
-      # works without entering them. Runs without the secrets (forks) build installers that ask for them.
+      # The installers are public, so they carry no Google client settings: each research group sets up its own
+      # in the Google Drive dialog.
       - name: Build the Linux AppImage
         if: runner.os == 'Linux'
-        env:
-          SYNTEX_GOOGLE_CLIENT_ID: ${{ secrets.SYNTEX_GOOGLE_CLIENT_ID }}
-          SYNTEX_GOOGLE_CLIENT_SECRET: ${{ secrets.SYNTEX_GOOGLE_CLIENT_SECRET }}
         run: npm run dist:linux
 
       # The AppImage carries its own blockmap (blockMapSize in latest-linux.yml).
@@ -92,9 +89,6 @@ jobs:
 
       - name: Build the Windows installer
         if: runner.os == 'Windows'
-        env:
-          SYNTEX_GOOGLE_CLIENT_ID: ${{ secrets.SYNTEX_GOOGLE_CLIENT_ID }}
-          SYNTEX_GOOGLE_CLIENT_SECRET: ${{ secrets.SYNTEX_GOOGLE_CLIENT_SECRET }}
         run: npm run dist:win
 
       # Everything a release needs from this platform: the installer, its blockmap (updates download only
@@ -120,9 +114,6 @@ jobs:
 
       - name: Build the macOS app
         if: runner.os == 'macOS'
-        env:
-          SYNTEX_GOOGLE_CLIENT_ID: ${{ secrets.SYNTEX_GOOGLE_CLIENT_ID }}
-          SYNTEX_GOOGLE_CLIENT_SECRET: ${{ secrets.SYNTEX_GOOGLE_CLIENT_SECRET }}
         run: npm run dist:mac
 
       - name: Check the macOS release files

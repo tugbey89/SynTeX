@@ -214,8 +214,8 @@ export async function accessToken(): Promise<string> {
           grant_type: 'refresh_token',
         });
       } catch (e) {
-        // A revoked or expired refresh token: the user has to connect again.
-        if ((e as { oauthError?: string }).oauthError === 'invalid_grant') {
+        // A revoked or expired refresh token, or one made with another Google client: the user has to connect again.
+        if (['invalid_grant', 'unauthorized_client'].includes((e as { oauthError?: string }).oauthError ?? '')) {
           if (cache === t) await save(null);
           throw new NotConnected('The Google connection has expired; connect again.');
         }

@@ -127,14 +127,8 @@ if (prepare) {
   process.exit(0);
 }
 
-if (fromCi !== undefined) {
-  // CI embeds the repository secrets of these names; without them ☁ Drive asks each computer for the settings.
-  const secrets = run('gh', ['secret', 'list', '--repo', repo, '--json', 'name', '--jq', '.[].name'], { capture: true, allowFail: true });
-  const missing = ['SYNTEX_GOOGLE_CLIENT_ID', 'SYNTEX_GOOGLE_CLIENT_SECRET'].filter((n) => !secrets.out.split(/\s+/).includes(n));
-  if (missing.length) console.warn(`Note: ${repo} has no secret ${missing.join(' or ')} (or it can't be read), so CI's installers have no built-in Google Drive client settings.`);
-} else if (!process.env.SYNTEX_GOOGLE_CLIENT_ID) {
-  console.warn('Note: SYNTEX_GOOGLE_CLIENT_ID isn\'t set, so this build has no built-in Google Drive client settings.');
-}
+// Releases are public: nobody's Google client settings go into them, also when they're set for a build of one's own.
+for (const name of Object.keys(process.env)) if (/^SYNTEX_GOOGLE_/i.test(name)) delete process.env[name];
 
 // --- Build (or download from CI) ----------------------------------------------
 

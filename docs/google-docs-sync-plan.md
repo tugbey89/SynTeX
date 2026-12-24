@@ -47,7 +47,7 @@ Bunlar planın varsayımları. Her biri için kısa bir deneme yapın; sonuç fa
 - Google Cloud projesi kullanıcı tarafından açılır.
   - Drive API ve Google Docs API etkinleştirilir.
   - OAuth istemci türü "Desktop app" seçilir; Picker için bir API anahtarı alınır.
-  - İstemci kimliği ve "secret" Google'a göre masaüstü uygulamalarında gizli sayılmaz. Yine de depoya yazmayın; `SYNTEX_GOOGLE_CLIENT_ID`, `SYNTEX_GOOGLE_CLIENT_SECRET` ve `SYNTEX_GOOGLE_API_KEY` ortam değişkenlerinden okunsun. Masaüstü sürümünde bunlar derlemede gömülür.
+  - İstemci kimliği ve "secret" Google'a göre masaüstü uygulamalarında gizli sayılmaz. Yine de depoya yazmayın; `SYNTEX_GOOGLE_CLIENT_ID`, `SYNTEX_GOOGLE_CLIENT_SECRET` ve `SYNTEX_GOOGLE_API_KEY` ortam değişkenlerinden okunsun. Yayımlanan kurulum dosyalarına gömülmez; her araştırma grubu kendi istemcisini Drive penceresinden girer.
 - Yeni modül: `server/src/google/auth.ts`.
   - `GET /api/google/status` → `{ connected, email, name }`.
   - `POST /api/google/connect` → yetki URL'si. Masaüstünde `shell.openExternal`, tarayıcıda `window.open` ile açılır.

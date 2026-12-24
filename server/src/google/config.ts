@@ -1,7 +1,7 @@
 // Google client settings: the OAuth client id and secret. In order:
 //   1. SYNTEX_GOOGLE_CLIENT_ID and SYNTEX_GOOGLE_CLIENT_SECRET in the environment,
 //   2. CONFIG_DIR/google-client.json (mode 0600), saved from the Google Drive dialog,
-//   3. values the desktop build embedded at build time (desktop/build.mjs).
+//   3. values embedded in a desktop build of one's own (desktop/build.mjs); published installers have none.
 // They're never written to the repository, and the secret is never sent to the interface.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -50,6 +50,7 @@ export function googleConfig(): GoogleConfig | null {
 export async function saveClientConfig(input: SavedClient): Promise<{ clientChanged: boolean }> {
   const clean = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, '') : '');
   const old = savedClient();
+  const before = googleConfig()?.clientId;
   const clientId = clean(input.clientId) || old.clientId || '';
   const clientSecret = clean(input.clientSecret) || old.clientSecret || '';
   if (!/^\d+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(clientId)) {
@@ -57,7 +58,7 @@ export async function saveClientConfig(input: SavedClient): Promise<{ clientChan
   }
   if (!/^[\x21-\x7e]{10,}$/.test(clientSecret)) throw new HttpError(400, 'Enter the client secret (it usually starts with GOCSPX-)');
   await writeJson(clientFile(), { clientId, clientSecret });
-  return { clientChanged: !!old.clientId && old.clientId !== clientId };
+  return { clientChanged: before !== clientId };
 }
 
 /**

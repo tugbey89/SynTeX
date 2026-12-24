@@ -543,6 +543,12 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .ai-fix:not(.claude-code), .row-ai-fix, .ai-review-btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .ai-fix .via, .row-ai-fix .via { opacity: 0.75; font-size: 0.9em; }
 .drive-dialog .client-link { margin-top: 14px; }
+.client-more { margin-top: 12px; font-size: 13px; }
+.client-more summary { cursor: pointer; font-weight: 500; }
+.client-more ol { margin: 8px 0; padding-left: 22px; }
+.client-more li { margin: 5px 0; line-height: 1.45; }
+.client-more .field { margin-top: 8px; }
+.client-more a { color: var(--accent); }
 .drive-browser { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .drive-tabs { display: flex; gap: 2px; padding: 6px 6px 0; background: var(--bg); border-bottom: 1px solid var(--border); }
 .drive-tabs .tab { border: none; background: none; padding: 6px 10px; border-radius: 6px 6px 0 0; color: var(--muted); font-weight: 500; }

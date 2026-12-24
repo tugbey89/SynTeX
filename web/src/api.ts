@@ -45,7 +45,7 @@ export interface CompileResult {
 export interface GoogleStatus {
   /** A Google OAuth client is set up */
   configured: boolean;
-  /** env: SYNTEX_GOOGLE_* variables (can't be changed in the app); file: saved in the app; builtin: in the desktop build */
+  /** env: SYNTEX_GOOGLE_* variables (can't be changed in the app); file: saved in the app; builtin: in a desktop build of one's own */
   clientSource: 'env' | 'file' | 'builtin' | null;
   clientId: string | null;
   connected: boolean;

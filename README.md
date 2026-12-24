@@ -267,7 +267,7 @@ to different journal formats in one click.
   few seconds. When the desktop app closes, it saves what was just typed and sends whatever Drive doesn't have yet
   (waiting at most about 10 seconds). Stopping `npm start` with Ctrl+C does the same. Anything that still didn't get
   through (e.g. offline) is sent at the next start, as are changes made by other programs to projects that aren't open.
-- On another computer: set up the same Google client (copy `google-client.json`, see below), connect the same Google
+- On another computer: choose the same Google client file (or copy `google-client.json`, see below), connect the same Google
   account, and open **☁ Drive**. **In your Drive, not on this computer** lists your projects there: **Download and open**
   one, or **Download all**.
 - A project you stop syncing (**Stop syncing…**) isn't uploaded again by itself. If a project here has the same name as
@@ -275,7 +275,9 @@ to different journal formats in one click.
   a separate copy** or **Don't back up**. To keep Drive's version instead, move the local copy to the trash and
   download it. The setting is kept in `~/.config/syntex/gdrive-backup.json`.
 
-> **Setting up Google (once, by whoever builds or runs SynTeX):**
+> **Setting up Google (once per research group):** the published installers have no Google client built in, so that nobody
+> depends on someone else's Google Cloud project and its limit of 100 people. One person sets a client up, for free, and
+> gives its file to the others, who only do steps 4 and 5. **☁ Drive** shows these steps too, with links to the pages.
 > 1. In the [Google Cloud console](https://console.cloud.google.com), create a project and enable the **Google Drive
 >    API** (no other API is needed).
 > 2. Configure the OAuth consent screen (External, or Internal for a Google Workspace organization) with the scopes
@@ -283,15 +285,18 @@ to different journal formats in one click.
 >    project folder, including the ones co-authors add. Google calls this scope *restricted*: while the app is in
 >    *Testing*, add your co-authors as test users, and Google expires the sign-in after 7 days (SynTeX then asks to
 >    connect again). **Publish app** (Audience → *In production*) lifts both without verification; until the app is
->    verified, Google shows *"Google hasn't verified this app"* at sign-in (*Advanced → Go to SynTeX*) and allows at
+>    verified, Google shows *"Google hasn't verified this app"* at sign-in (*Advanced → Go to* your app's name) and allows at
 >    most 100 users, enough for a research group. Internal apps of a Workspace organization have neither limit.
-> 3. Create an **OAuth client ID** of type **Desktop app**.
-> 4. In SynTeX, open **☁ Drive** and enter the client ID and client secret. They're saved in
+> 3. Create an **OAuth client ID** of type **Desktop app** and press **Download JSON** right away: Google shows the
+>    secret only then.
+> 4. In SynTeX, open **☁ Drive** and choose that file (or enter the client ID and client secret). They're saved in
 >    `~/.config/syntex/google-client.json` (`%APPDATA%\SynTeX\google-client.json` on Windows), readable only by you;
->    each computer needs them once. Alternatively set `SYNTEX_GOOGLE_CLIENT_ID` and `SYNTEX_GOOGLE_CLIENT_SECRET`
->    (they take precedence; set when building `npm run desktop` / `dist:*`, they're embedded in the desktop bundle, so
->    co-authors using that build enter nothing). Google treats a desktop app's client secret as not secret, but keep it
->    out of version control anyway.
+>    each computer needs them once. Send the file to co-authors privately. They can also set up clients of their own: who can
+>    open a project depends only on how its Drive folder is shared. Everyone then needs a SynTeX later than 0.4.2: earlier
+>    versions can undo a co-author's change if the co-author uses another client. Alternatively set `SYNTEX_GOOGLE_CLIENT_ID`
+>    and `SYNTEX_GOOGLE_CLIENT_SECRET` (they take precedence; set when building `npm run desktop` / `dist:*`, they're embedded
+>    in that build, so co-authors using it enter nothing; `npm run release` leaves them out). Google treats a desktop
+>    app's client secret as not secret, but keep it out of version control anyway.
 > 5. **☁ Drive → Connect Google account** opens Google's sign-in in your browser and comes back to SynTeX on
 >    `http://127.0.0.1:<port>/api/google/callback`. The connection (refresh token) is stored in
 >    `~/.config/syntex/google.json` (`%APPDATA%\SynTeX\google.json` on Windows), readable only by you; the interface
@@ -463,8 +468,8 @@ release with the installer, its `.blockmap` and the update feed (`latest.yml` on
 Run `npm run release` (no version) on the other platform to add its installer to the same release. `--dry-run` builds
 and lists the files without publishing, `--skip-build` publishes what `desktop/release` holds, `--notes "…"` replaces
 the notes (by default the commit subjects since the last `v*` tag). Push the commit and tag afterwards
-(`git push --follow-tags`). Google client settings are embedded only if the `SYNTEX_GOOGLE_*` variables are set when
-building (see above).
+(`git push --follow-tags`). Releases are public, so the script builds them without Google client settings, even if the
+`SYNTEX_GOOGLE_*` variables are set; with `--skip-build`, make sure the installer was built without them.
 
 *From CI, without building anything here:* every CI run on `master` uploads, as artifacts, all a release needs from
 Linux (`SynTeX-<version>-x86_64.AppImage`, which carries its own blockmap, and `latest-linux.yml`), Windows
@@ -493,9 +498,8 @@ artifacts with `gh run download`, checks that the run succeeded and built the co
 `latest*.yml` names this version and only installers being published, then creates the `v<version>` release,
 or adds the files to it (`gh release upload --clobber`) if it exists. `--dry-run` downloads and checks
 without publishing. The AppImage is built from a clean checkout on Ubuntu 22.04, so it also starts on Linux systems older than
-the one it was published from. CI embeds the Google client settings from the repository secrets `SYNTEX_GOOGLE_CLIENT_ID` and
-`SYNTEX_GOOGLE_CLIENT_SECRET` (set once with `gh secret set <name>`), so nobody has to enter them; without the secrets the installers ask for them. Artifacts are
-kept for 90 days.
+the one it was published from. CI's installers have no Google client settings (see *Setting up
+Google*). Artifacts are kept for 90 days.
 
 **CI:** `.github/workflows/ci.yml` runs type checks, tests and an end-to-end smoke test (`server/scripts/smoke.ts`:
 compile, SyncTeX, paths) on Linux (Ubuntu 22.04), Windows and macOS for every push and pull request, and builds the Linux AppImage, the Windows installer

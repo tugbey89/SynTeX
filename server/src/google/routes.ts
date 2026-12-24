@@ -37,10 +37,11 @@ export function registerGoogle(app: FastifyInstance, readMain: (dir: string) => 
     const a = await account();
     return {
       configured: !!cfg,
-      /** env: set by environment variables (can't be changed here); file: saved here; builtin: in the app */
+      /** env: set by environment variables (can't be changed here); file: saved here; builtin: in a build of one's own */
       clientSource: cfg?.source ?? null,
       clientId: cfg?.clientId ?? null,
-      connected: !!a,
+      // Without a client a connection (from an installer that had one built in) can't be used.
+      connected: !!cfg && !!a,
       driveAccess: a?.driveAccess ?? false,
       email: a?.email ?? null,
       name: a?.name ?? null,

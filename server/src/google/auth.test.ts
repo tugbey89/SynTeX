@@ -69,6 +69,12 @@ test('Google sign-in: PKCE and state, token kept private, refreshed, forgotten o
     assert.ok(!existsSync(process.env.SYNTEX_GOOGLE_TOKEN_FILE!));
     assert.equal(await auth.account(), null);
 
+    // A connection made with another Google client (e.g. one an earlier installer had built in): connect again
+    writeFileSync(process.env.SYNTEX_GOOGLE_TOKEN_FILE!, JSON.stringify({ ...stored, refreshToken: 'other-client', expiresAt: Date.now() - 1 }));
+    auth.resetAuthCache();
+    await assert.rejects(auth.accessToken(), /connect again/);
+    assert.equal(await auth.account(), null);
+
     // Offline: told apart from a refused token, and the connection is kept
     writeFileSync(process.env.SYNTEX_GOOGLE_TOKEN_FILE!, JSON.stringify({ ...stored, expiresAt: Date.now() - 1 }));
     auth.resetAuthCache();

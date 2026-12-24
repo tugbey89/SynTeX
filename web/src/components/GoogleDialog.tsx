@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type BackupStatus, type DriveFolder, type DriveProject, type GoogleStatus, type SyncStatus } from '../api';
+import { parseGoogleClient } from '../../../shared/googleClient';
 import { desktop } from '../desktop';
 import { Dialog, useAsyncAction } from './Dialog';
 
@@ -171,7 +172,8 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
               <p className="hint">
                 Sign-in opens in your web browser. SynTeX asks for access to your Drive so that it sees every file in a shared
                 project folder, also the ones co-authors add; it only opens SynTeX project folders. If Google says it hasn't
-                verified the app, choose <i>Advanced → Go to SynTeX</i>. The connection stays on this computer.
+                verified the app, choose <i>Advanced → Go to SynTeX</i> (or the name your Google client was given). The
+                connection stays on this computer.
               </p>
               <div className="warn-box">
                 <p>
@@ -577,12 +579,13 @@ function ShareHelp({ url }: { url: string }) {
 }
 
 /**
- * The Google Cloud project's OAuth client (Desktop app), entered once.
- * Stored on this computer in SynTeX's settings folder, readable only by you.
+ * The Google client (OAuth client ID and secret) of the user or their research group: published
+ * installers have none built in. Read from the file Google Cloud downloads, or typed in.
  */
 function ClientSettings({ status, onSaved, onCancel }: { status: GoogleStatus; onSaved: () => void; onCancel?: () => void }) {
   const [clientId, setClientId] = useState(status.clientSource === 'file' ? (status.clientId ?? '') : '');
   const [clientSecret, setClientSecret] = useState('');
+  const file = useRef<HTMLInputElement>(null);
   const act = useAsyncAction();
   const editing = status.clientSource === 'file';
   const save = () =>
@@ -590,35 +593,105 @@ function ClientSettings({ status, onSaved, onCancel }: { status: GoogleStatus; o
       await api.googleSaveClient({ clientId, clientSecret });
       onSaved();
     });
+  const saveFile = (f: File) =>
+    act.run(async () => {
+      await api.googleSaveClient(parseGoogleClient(await f.text()));
+      onSaved();
+    });
   return (
     <section>
       <h4 className="settings-h">Google client settings</h4>
       <p className="hint">
-        From your Google Cloud project (the README lists the steps): the OAuth client of type <b>Desktop app</b>. It's saved
-        on this computer, readable only by you; every computer and co-author uses the same values.
+        SynTeX reaches Google Drive through a free Google Cloud project of your own. <b>One person per research group</b> sets
+        it up (the steps are below); everyone else only needs that person's file. The settings are saved on this computer,
+        readable only by you.
       </p>
-      <label className="field">
-        <span>Client ID</span>
-        <input value={clientId} placeholder="123456789-abc….apps.googleusercontent.com" onChange={(e) => setClientId(e.target.value)} />
-      </label>
-      <label className="field">
-        <span>Client secret</span>
-        <input
-          type="password"
-          value={clientSecret}
-          placeholder={editing ? 'Leave empty to keep the saved one' : 'GOCSPX-…'}
-          onChange={(e) => setClientSecret(e.target.value)}
-        />
-      </label>
-      {editing && <p className="hint">Changing the client ID disconnects the Google account; connect again afterwards.</p>}
       <div className="key-row">
-        <span className="grow" />
-        {onCancel && <button onClick={onCancel}>Cancel</button>}
-        <button className="primary" disabled={act.busy || !clientId.trim() || (!editing && !clientSecret.trim())} onClick={save}>
-          Save
+        <button className="primary" disabled={act.busy} onClick={() => file.current?.click()}>
+          Choose the client file (.json)…
         </button>
+        <span className="muted">from your group, or from step 5 below</span>
+        <input
+          ref={file}
+          type="file"
+          accept=".json,application/json"
+          hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = ''; // so the same file can be chosen again
+            if (f) saveFile(f);
+          }}
+        />
       </div>
       {act.error && <p className="form-error">{act.error}</p>}
+      <details className="client-more" open={!editing}>
+        <summary>Set up a Google client</summary>
+        <ol>
+          <li>
+            <CloudLink path="projectcreate">Create a project</CloudLink> in Google Cloud, with any name, and keep it selected at the
+            top of the page in the next steps.
+          </li>
+          <li>
+            <CloudLink path="apis/library/drive.googleapis.com">Google Drive API</CloudLink>: press <b>Enable</b>.
+          </li>
+          <li>
+            <CloudLink path="auth/overview">Google Auth Platform</CloudLink>: press <b>Get started</b>. Enter an app name (e.g. SynTeX)
+            and your e-mail, and choose <b>External</b> (or <b>Internal</b>, if everyone is in your Google Workspace organization).
+            Then under <CloudLink path="auth/scopes">Data access</CloudLink>, add the scope <code>.../auth/drive</code> and save.
+          </li>
+          <li>
+            <CloudLink path="auth/audience">Audience</CloudLink>: press <b>Publish app</b> (not needed for Internal). Otherwise only
+            the test users you list can connect, and Google signs them out every 7 days.
+          </li>
+          <li>
+            <CloudLink path="auth/clients/create">Create a client</CloudLink> of type <b>Desktop app</b> and press <b>Download JSON</b>{' '}
+            right away: Google shows the secret only then.
+          </li>
+          <li>Choose that file above. Then send it to your co-authors privately, and they choose it too.</li>
+        </ol>
+        <p className="hint">
+          Google lets up to 100 people connect through a project it hasn't verified. Co-authors with different clients can work
+          on the same Drive folder.
+        </p>
+      </details>
+      <details className="client-more" open={editing}>
+        <summary>Enter the client ID and secret by hand</summary>
+        <label className="field">
+          <span>Client ID</span>
+          <input value={clientId} placeholder="123456789-abc….apps.googleusercontent.com" onChange={(e) => setClientId(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>Client secret</span>
+          <input
+            type="password"
+            value={clientSecret}
+            placeholder={editing ? 'Leave empty to keep the saved one' : 'GOCSPX-…'}
+            onChange={(e) => setClientSecret(e.target.value)}
+          />
+        </label>
+        <div className="key-row">
+          <span className="grow" />
+          <button disabled={act.busy || !clientId.trim() || (!editing && !clientSecret.trim())} onClick={save}>
+            Save
+          </button>
+        </div>
+      </details>
+      {status.configured && <p className="hint">Changing the client disconnects the Google account; connect again afterwards.</p>}
+      {onCancel && (
+        <div className="key-row">
+          <span className="grow" />
+          <button onClick={onCancel}>Cancel</button>
+        </div>
+      )}
     </section>
+  );
+}
+
+/** A page of the Google Cloud console, in the browser */
+function CloudLink({ path, children }: { path: string; children: string }) {
+  return (
+    <a href={`https://console.cloud.google.com/${path}`} target="_blank" rel="noreferrer">
+      {children}
+    </a>
   );
 }

@@ -7,8 +7,9 @@ const banner = {
   js: "import { createRequire as __syntexRequire } from 'node:module'; const require = __syntexRequire(import.meta.url);",
 };
 
-// Google client settings are embedded at build time from the environment (never stored in the
-// repository); SYNTEX_GOOGLE_* variables set when the app runs still take precedence.
+// For a build of one's own (e.g. for one research group), Google client settings in the environment are
+// embedded; they're never stored in the repository, and published installers have none.
+// SYNTEX_GOOGLE_* variables set when the app runs, and settings saved in it, take precedence.
 const google = {
   clientId: process.env.SYNTEX_GOOGLE_CLIENT_ID ?? '',
   clientSecret: process.env.SYNTEX_GOOGLE_CLIENT_SECRET ?? '',
