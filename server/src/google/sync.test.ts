@@ -138,13 +138,76 @@ test('an upload replaced a moment later by one that didn\'t see it is merged bac
   await engine(A).flush();
   // A co-author's SynTeX had the text from before A's upload, and uploads over it.
   const theirs = before.replace('\\end{document}', '% B\n\\end{document}');
-  fake.upload(id, theirs, { [sync.BASE_PROP]: md5(before) });
+  // (SynTeX 0.4.2 and earlier say so in a property only the same Google client sees.)
+  fake.upload(id, theirs, { appProperties: { [sync.OLD_BASE_PROP]: md5(before) } });
   await engine(A).flush();
   const both = before.replace('Giriş metni.', 'Giriş metni, A.').replace('\\end{document}', '% B\n\\end{document}');
   assert.equal(get(A, 'main.tex'), both);
   assert.equal(onDrive('main.tex'), both);
   await engine(B).flush();
   assert.equal(get(B, 'main.tex'), both);
+});
+
+/** Syncs one copy with its own Google client, as co-authors may each have theirs. */
+const syncAs = async (client: string, dir: string) => {
+  fake.client = client;
+  try {
+    await engine(dir).flush();
+  } finally {
+    fake.client = 'syntex';
+  }
+};
+/** Puts a text in both copies and on Drive, then has A change its first line. */
+const startFrom = async (first: string, then: string) => {
+  const text = (line: string, last = 'Last line.') => `${line}\nIn between.\n${last}\n`;
+  put(A, 'main.tex', text(first));
+  await syncAs('client-a', A);
+  await syncAs('client-b', B);
+  assert.equal(get(B, 'main.tex'), text(first));
+  put(A, 'main.tex', text(then));
+  return text;
+};
+
+test('co-authors with their own Google clients uploading at the same moment both keep their text', async () => {
+  const text = await startFrom('Race.', 'Race, changed by A.');
+  put(B, 'main.tex', text('Race.', 'Last line, changed by B.'));
+  // A's upload lands while B's, which hasn't seen it, is under way.
+  fake.beforeUpdate = async () => {
+    await syncAs('client-a', A);
+    assert.equal(onDrive('main.tex'), text('Race, changed by A.'));
+    fake.client = 'client-b';
+  };
+  await syncAs('client-b', B);
+  assert.equal(onDrive('main.tex'), text('Race.', 'Last line, changed by B.'), 'B replaced A\'s upload');
+  await syncAs('client-a', A);
+  await syncAs('client-b', B);
+  const both = text('Race, changed by A.', 'Last line, changed by B.');
+  assert.equal(get(A, 'main.tex'), both);
+  assert.equal(get(B, 'main.tex'), both);
+  assert.equal(onDrive('main.tex'), both);
+});
+
+test('a co-author with another Google client can change words just written here', async () => {
+  const text = await startFrom('Words.', 'Words, first version.');
+  await syncAs('client-a', A);
+  await syncAs('client-b', B);
+  // B has seen A's sentence, and corrects it.
+  put(B, 'main.tex', text('Words, corrected.'));
+  await syncAs('client-b', B);
+  await syncAs('client-a', A);
+  await syncAs('client-b', B);
+  assert.equal(get(A, 'main.tex'), text('Words, corrected.'));
+  assert.equal(get(B, 'main.tex'), text('Words, corrected.'));
+});
+
+test('words just written here and then changed in Drive by another program stay changed', async () => {
+  const text = await startFrom('Other.', 'Other, from SynTeX.');
+  await syncAs('client-a', A);
+  fake.upload(fake.byName('main.tex')!.id, text('Other, from elsewhere.'));
+  await syncAs('client-a', A);
+  await syncAs('client-b', B);
+  assert.equal(get(A, 'main.tex'), text('Other, from elsewhere.'));
+  assert.equal(get(B, 'main.tex'), text('Other, from elsewhere.'));
 });
 
 test('renames, new files, deletions and figures travel both ways', async () => {

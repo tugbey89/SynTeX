@@ -14,13 +14,15 @@ export interface DriveFile {
   md5Checksum?: string;
   size?: string;
   modifiedTime?: string;
-  /** Properties only SynTeX sees (every SynTeX uses the same Google client) */
+  /** Public custom properties: every app that can open the file sees them */
+  properties?: Record<string, string>;
+  /** Private custom properties: seen only through the Google client that set them, which co-authors may not share */
   appProperties?: Record<string, string>;
   ownedByMe?: boolean;
   owners?: { displayName?: string; emailAddress?: string }[];
 }
 
-export const FILE_FIELDS = 'id,name,mimeType,parents,trashed,version,md5Checksum,size,modifiedTime,appProperties';
+export const FILE_FIELDS = 'id,name,mimeType,parents,trashed,version,md5Checksum,size,modifiedTime,properties,appProperties';
 
 /** An error from Google's API, with its HTTP status. */
 export class GoogleApiError extends HttpError {
@@ -196,16 +198,16 @@ export async function uploadFile(
   });
 }
 
-/** Replaces an ordinary file's content, and sets some of its app properties at the same time. */
+/** Replaces an ordinary file's content, and sets (or, with null, removes) some of its custom properties at the same time. */
 export async function updateFileContent(
   id: string,
   data: Buffer,
   mimeType = 'application/octet-stream',
-  appProperties?: Record<string, string | null>,
+  props?: { properties?: Record<string, string | null>; appProperties?: Record<string, string | null> },
 ): Promise<DriveFile> {
   const url = (type: string) =>
     `${endpoints().upload}/files/${encodeURIComponent(id)}?${q({ uploadType: type, fields: FILE_FIELDS, supportsAllDrives: 'true' })}`;
-  if (appProperties) return callJson<DriveFile>(url('multipart'), { method: 'PATCH', ...multipart({ appProperties }, data, mimeType) });
+  if (props) return callJson<DriveFile>(url('multipart'), { method: 'PATCH', ...multipart({ ...props }, data, mimeType) });
   return callJson<DriveFile>(url('media'), { method: 'PATCH', headers: { 'Content-Type': mimeType }, body: new Uint8Array(data), timeoutMs: transferMs(data.length) });
 }
 

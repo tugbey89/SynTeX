@@ -38,8 +38,14 @@ export const TEXT_EXT = /\.(tex|bib|sty|cls|bst|txt|md)$/i;
 /** Larger text files are synced whole, like figures. */
 const MAX_TEXT_SIZE = 5_000_000;
 const TEXT_MIME = 'text/plain';
-/** App property on a text file: the MD5 of the content the upload was built on. */
-export const BASE_PROP = 'syntexBase';
+/**
+ * Public property on a text file, set with each upload: `<MD5 of the content it was built on>><MD5 of
+ * the content uploaded>`. Public, so that co-authors using their own Google clients see it; with the
+ * second MD5, so that it isn't taken for a later upload's by a program that doesn't set it.
+ */
+export const EDIT_PROP = 'syntexEdit';
+/** SynTeX 0.4.2 and earlier: only the first MD5, in a property private to the Google client. */
+export const OLD_BASE_PROP = 'syntexBase';
 const MAX_FILE_SIZE = 100 * 1024 * 1024;
 const MAX_FILES = 2000;
 const SKIP_DIRS = new Set(['node_modules', '__pycache__']);
@@ -123,6 +129,11 @@ const toLF = (s: string) => s.replace(/\r\n/g, '\n');
 /** Errors that pass by themselves: no connection, signed out, Google busy or asking to slow down */
 const passing = (e: unknown) =>
   e instanceof OfflineError || e instanceof NotConnected || (e instanceof GoogleApiError && (e.status === 401 || e.status === 429 || e.status >= 500 || /rateLimitExceeded/i.test(e.reason ?? '')));
+/** The MD5 of the content that a file's present content was built on, if the upload said so */
+const builtOn = (f: DriveFile): string | undefined => {
+  const [base, own] = (f.properties?.[EDIT_PROP] ?? '').split('>');
+  return own && own === f.md5Checksum ? base : f.appProperties?.[OLD_BASE_PROP];
+};
 const parentPath = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 
@@ -643,8 +654,7 @@ export class SyncEngine {
       theirs = onDrive;
       // Someone uploaded over this side's last upload without having seen it (both sent within a
       // moment): theirs is built on the content before ours, so ours is merged back in.
-      const builtOn = meta.appProperties?.[BASE_PROP];
-      if (f.prevBase !== undefined && f.prevMd5 && builtOn === f.prevMd5 && f.md5 !== f.prevMd5) {
+      if (f.prevBase !== undefined && f.prevMd5 && builtOn(meta) === f.prevMd5 && f.md5 !== f.prevMd5) {
         const m = merge3(f.prevBase, base, onDrive);
         if (m.conflicts) await this.keepConflict(p, onDrive, m.conflicts);
         theirs = m.text;
@@ -654,7 +664,11 @@ export class SyncEngine {
     if (m.conflicts) await this.keepConflict(p, theirs, m.conflicts);
     if (m.text !== onDrive) {
       const data = Buffer.from(m.text, 'utf8');
-      const r = await drive.updateFileContent(f.id, data, TEXT_MIME, { [BASE_PROP]: meta.md5Checksum ?? null });
+      const r = await drive.updateFileContent(f.id, data, TEXT_MIME, {
+        properties: { [EDIT_PROP]: `${meta.md5Checksum ?? ''}>${md5(data)}` },
+        // An earlier SynTeX's property would be about its own upload, not this one.
+        appProperties: { [OLD_BASE_PROP]: null },
+      });
       Object.assign(f, { base: m.text, md5: r.md5Checksum ?? md5(data), version: r.version, prevBase: onDrive, prevMd5: meta.md5Checksum });
     } else {
       Object.assign(f, { base: onDrive, md5: meta.md5Checksum, version: meta.version, prevBase: undefined, prevMd5: undefined });

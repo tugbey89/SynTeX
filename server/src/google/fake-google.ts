@@ -16,8 +16,8 @@ interface FakeFile {
   text?: string;
   /** Public custom properties */
   properties?: Record<string, string>;
-  /** Private to the app */
-  appProperties?: Record<string, string>;
+  /** Private custom properties, by the Google client that set them: other clients don't see them */
+  appProperties?: Record<string, Record<string, string>>;
   /** Someone else's file, shared with this account */
   sharedBy?: string;
 }
@@ -29,10 +29,14 @@ export interface FakeGoogle {
   maxRevisionAge: number;
   requests: string[];
   tokenRequests: Record<string, string>[];
+  /** The Google client whose requests are coming in (co-authors may each use their own) */
+  client: string;
+  /** Runs once, when a file's new content has arrived but isn't stored yet */
+  beforeUpdate?: () => Promise<void>;
   /** Answers to token requests wait for this */
   hold?: Promise<void>;
   /** Simulates another SynTeX (or anyone) uploading new content. */
-  upload(id: string, text: string, appProperties?: Record<string, string>): void;
+  upload(id: string, text: string, props?: { properties?: Record<string, string>; appProperties?: Record<string, string> }): void;
   /** A Google Doc, as earlier versions of SynTeX made them. */
   addDoc(name: string, parent: string, text: string): FakeFile;
   byName(name: string): FakeFile | undefined;
@@ -58,6 +62,19 @@ function balanced(fields: string): boolean {
   return depth === 0;
 }
 
+/** Custom properties after a change; null removes one. Refuses what Google refuses. */
+function withProps(old: Record<string, string> | undefined, change: Record<string, string | null>): Record<string, string> {
+  const props = { ...old };
+  for (const [k, v] of Object.entries(change)) {
+    if (v === null) delete props[k];
+    else if (Buffer.byteLength(k + v) > 124) throw new BadProperties(`Property ${k} is too long`);
+    else props[k] = v;
+  }
+  if (Object.keys(props).length > 30) throw new BadProperties('Too many properties');
+  return props;
+}
+class BadProperties extends Error {}
+
 export async function startFakeGoogle(): Promise<FakeGoogle> {
   const files = new Map<string, FakeFile>();
   let seq = 0;
@@ -70,7 +87,8 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
     trashed: f.trashed,
     version: String(f.version),
     ...(f.data ? { md5Checksum: createHash('md5').update(f.data).digest('hex'), size: String(f.data.length) } : {}),
-    ...(f.appProperties ? { appProperties: f.appProperties } : {}),
+    ...(f.properties ? { properties: f.properties } : {}),
+    ...(f.appProperties?.[fake.client] ? { appProperties: f.appProperties[fake.client] } : {}),
     ownedByMe: !f.sharedBy,
     owners: [{ displayName: f.sharedBy ?? 'Ayşe' }],
   });
@@ -81,10 +99,12 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
     maxRevisionAge: 50,
     requests: [],
     tokenRequests: [],
-    upload(id, text, appProperties) {
+    client: 'syntex',
+    upload(id, text, props) {
       const f = files.get(id)!;
       f.data = Buffer.from(text, 'utf8');
-      if (appProperties) f.appProperties = { ...f.appProperties, ...appProperties };
+      if (props?.properties) f.properties = withProps(f.properties, props.properties);
+      if (props?.appProperties) f.appProperties = { ...f.appProperties, [fake.client]: withProps(f.appProperties?.[fake.client], props.appProperties) };
       f.version++;
     },
     addDoc(name, parent, text) {
@@ -119,6 +139,7 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
           const scope = `openid https://www.googleapis.com/auth/userinfo.email${code === 'good-code' ? ' https://www.googleapis.com/auth/drive' : ''}`;
           return send(200, { access_token: 'test-token', expires_in: 3600, refresh_token: code === 'good-code' ? 'refresh-1' : 'refresh-nodrive', id_token: `x.${claims}.y`, scope });
         }
+        if (form.get('refresh_token') === 'other-client') return send(401, { error: 'unauthorized_client', error_description: 'Unauthorized' });
         if (form.get('refresh_token') !== 'refresh-1' && form.get('refresh_token') !== 'r') return send(400, { error: 'invalid_grant' });
         return send(200, { access_token: 'fresh-token', expires_in: 3600 });
       }
@@ -149,7 +170,8 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
           trashed: false,
           version: 1,
           data: Buffer.from(dataPart, 'latin1'),
-          ...(md.appProperties ? { appProperties: md.appProperties } : {}),
+          ...(md.properties ? { properties: withProps(undefined, md.properties) } : {}),
+          ...(md.appProperties ? { appProperties: { [fake.client]: withProps(undefined, md.appProperties) } } : {}),
         };
         files.set(f.id, f);
         return send(200, meta(f));
@@ -158,17 +180,16 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
       if (m && req.method === 'PATCH') {
         const f = files.get(m[1]);
         if (!f) return err(404, 'File not found');
+        const { client, beforeUpdate } = fake;
+        fake.beforeUpdate = undefined;
+        await beforeUpdate?.();
         if (url.searchParams.get('uploadType') === 'multipart') {
           const boundary = /boundary=([^;]+)/.exec(String(req.headers['content-type']))![1];
           const parts = body.toString('latin1').split(`--${boundary}`).slice(1, -1);
           const md = JSON.parse(Buffer.from(parts[0].slice(parts[0].indexOf('\r\n\r\n') + 4, -2), 'latin1').toString('utf8'));
           f.data = Buffer.from(parts[1].slice(parts[1].indexOf('\r\n\r\n') + 4, -2), 'latin1');
-          const props = { ...f.appProperties };
-          for (const [k, v] of Object.entries((md.appProperties ?? {}) as Record<string, string | null>)) {
-            if (v === null) delete props[k];
-            else props[k] = v;
-          }
-          f.appProperties = props;
+          if (md.properties) f.properties = withProps(f.properties, md.properties);
+          if (md.appProperties) f.appProperties = { ...f.appProperties, [client]: withProps(f.appProperties?.[client], md.appProperties) };
         } else f.data = body;
         f.version++;
         return send(200, meta(f));
@@ -222,16 +243,7 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
         }
         if (req.method === 'PATCH') {
           const md = body.length ? JSON.parse(body.toString()) : {};
-          if (md.properties) {
-            const props = { ...f.properties };
-            for (const [k, v] of Object.entries(md.properties as Record<string, string | null>)) {
-              if (v === null) delete props[k];
-              else if (Buffer.byteLength(k + v) > 124) return err(400, `Property ${k} is too long`);
-              else props[k] = v;
-            }
-            if (Object.keys(props).length > 30) return err(400, 'Too many properties');
-            f.properties = props;
-          }
+          if (md.properties) f.properties = withProps(f.properties, md.properties);
           if (md.name) f.name = md.name;
           if (md.trashed) f.trashed = true;
           const add = url.searchParams.get('addParents');
