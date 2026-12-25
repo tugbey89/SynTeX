@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { escapeCell, guessColumns, padRows, parseCells, tableToLatex, type RuleStyle, type TableModel } from '../../../shared/table.ts';
 import { Dialog } from './Dialog';
 import { Icon } from './Icon';
@@ -38,6 +38,8 @@ export function TableDialog({ start, hasBooktabs, labels, onDone, onClose }: Pro
   const [at, setAt] = useState<[number, number]>([0, 0]);
   const [copied, setCopied] = useState(false);
   const grid = useRef<HTMLTableElement>(null);
+  const copyTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   const setCell = (r: number, c: number, v: string) => {
     setRows((old) => old.map((row, i) => (i === r ? row.map((x, j) => (j === c ? v : x)) : row)));
@@ -54,6 +56,7 @@ export function TableDialog({ start, hasBooktabs, labels, onDone, onClose }: Pro
     e.preventDefault();
     // In a table of LaTeX, a spreadsheet's plain cells (50%, A & B) would break it
     const cells = parseCells(text).map((row) => (raw ? row.map((t) => (/\\[a-zA-Z%&$]|\$[^$]+\$/.test(t) ? t : escapeCell(t))) : row));
+    if (!cells.length) return;
     const blank = rows.every((row) => row.every((x) => !x.trim()));
     const next = blank && r === 0 && c === 0 ? cells : rows.map((row) => [...row]);
     if (next !== cells) {
@@ -121,6 +124,7 @@ export function TableDialog({ start, hasBooktabs, labels, onDone, onClose }: Pro
     return tableToLatex(start ? model : { ...model, float: true, wide, caption: raw ? caption : escapeCell(caption), label: label === 'tab:' ? '' : label }, raw);
   }, [rows, columns, headers, rules, wide, caption, label, raw, start]);
   const taken = !start && labels.has(label.trim());
+  useEffect(() => setCopied(false), [latex]);
 
   return (
     <Dialog
@@ -132,7 +136,11 @@ export function TableDialog({ start, hasBooktabs, labels, onDone, onClose }: Pro
           <button
             onClick={() =>
               void navigator.clipboard.writeText(latex).then(
-                () => setCopied(true),
+                () => {
+                  setCopied(true);
+                  window.clearTimeout(copyTimer.current);
+                  copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
+                },
                 () => {},
               )
             }
@@ -168,6 +176,7 @@ export function TableDialog({ start, hasBooktabs, labels, onDone, onClose }: Pro
             onClick={() => {
               setRows(empty(4, 3));
               setColumns(['l', 'l', 'l']);
+              setTouched(false);
               setAt([0, 0]);
               focus(0, 0);
             }}

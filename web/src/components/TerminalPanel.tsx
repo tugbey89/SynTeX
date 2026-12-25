@@ -142,9 +142,11 @@ export function TerminalPanel({ project, folder, visible, agent, agents, agentSe
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const url = `${proto}://${location.host}/api/projects/${encodeURIComponent(project)}/terminal`;
     const ws = new WebSocket(url);
+    ws.binaryType = 'arraybuffer';
     socket.current = ws;
     const withAgent = agent && agent.id !== agentDone.current ? agent : null;
     ws.onopen = () => {
+      if (socket.current !== ws) return;
       if (withAgent) agentDone.current = withAgent.id;
       ws.send(
         JSON.stringify({
@@ -162,7 +164,10 @@ export function TerminalPanel({ project, folder, visible, agent, agents, agentSe
         }),
       );
     };
-    ws.onmessage = (e) => t.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data));
+    ws.onmessage = (e) => {
+      if (socket.current !== ws) return;
+      t.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data as ArrayBuffer));
+    };
     ws.onclose = (e) => {
       if (socket.current !== ws) return;
       const why = e.code === 1000 ? `shell ${e.reason || 'exited'}` : `connection closed${e.reason ? `: ${e.reason}` : ''}`;
@@ -172,6 +177,7 @@ export function TerminalPanel({ project, folder, visible, agent, agents, agentSe
     };
     return () => {
       socket.current = null;
+      ws.onopen = ws.onmessage = ws.onclose = null;
       ws.close();
     };
     // A new agent request starts a new shell
@@ -181,7 +187,7 @@ export function TerminalPanel({ project, folder, visible, agent, agents, agentSe
   // Focus and fit when shown
   useEffect(() => {
     if (!visible) return;
-    requestAnimationFrame(() => {
+    const raf = requestAnimationFrame(() => {
       try {
         fit.current?.fit();
       } catch {
@@ -189,7 +195,11 @@ export function TerminalPanel({ project, folder, visible, agent, agents, agentSe
       }
       term.current?.focus();
     });
-  }, [visible, height]);
+    return () => cancelAnimationFrame(raf);
+  }, [visible]);
+
+  const dragCleanup = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanup.current?.(), []);
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -202,15 +212,23 @@ export function TerminalPanel({ project, folder, visible, agent, agents, agentSe
       h = Math.min(max, Math.max(MIN_HEIGHT, startH + startY - ev.clientY));
       setHeight(h);
     };
-    const up = () => {
+    const cleanup = () => {
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
+      window.removeEventListener('blur', up);
       document.body.classList.remove('dragging-row');
+      if (dragCleanup.current === cleanup) dragCleanup.current = null;
+    };
+    const up = () => {
+      cleanup();
       localStorage.setItem('syntex.terminalHeight', String(Math.round(h)));
     };
+    dragCleanup.current?.();
+    dragCleanup.current = cleanup;
     document.body.classList.add('dragging-row');
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
+    window.addEventListener('blur', up);
   };
 
   return (

@@ -4,7 +4,7 @@ import { mkdir, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, parse, resolve } from 'node:path';
 import { writeJson } from './jsonFile.ts';
-import { HttpError, LINKS_FILE, PROJECTS_DIR, isValidProjectName, readLinks, samePath } from './paths.ts';
+import { HttpError, LINKS_FILE, PROJECTS_DIR, isInside, isValidProjectName, readLinks, samePath } from './paths.ts';
 
 export interface ProjectInfo {
   name: string;
@@ -16,7 +16,23 @@ export interface ProjectInfo {
   missing?: boolean;
 }
 
-export const writeLinks = (projects: Record<string, string>) => writeJson(LINKS_FILE, { projects });
+let linksQueue: Promise<unknown> = Promise.resolve();
+export function updateLinks<T>(fn: (links: Record<string, string>) => T | Promise<T>): Promise<T> {
+  const run = linksQueue.then(async () => {
+    const links = readLinks();
+    const res = await fn(links);
+    await writeJson(LINKS_FILE, { projects: links });
+    return res;
+  });
+  linksQueue = run.catch(() => {});
+  return run;
+}
+
+export const writeLinks = (projects: Record<string, string>) => {
+  const run = linksQueue.then(() => writeJson(LINKS_FILE, { projects }));
+  linksQueue = run.catch(() => {});
+  return run;
+};
 
 export async function listProjects(): Promise<ProjectInfo[]> {
   await mkdir(PROJECTS_DIR, { recursive: true });
@@ -73,27 +89,30 @@ export async function linkFolder(input: string): Promise<string> {
   await mkdir(PROJECTS_DIR, { recursive: true });
   const managedRoot = await realpath(PROJECTS_DIR);
   if (samePath(path, managedRoot)) throw new HttpError(400, 'This is the projects folder itself; pick a project inside it.');
+  if (isInside(managedRoot, path)) {
+    throw new HttpError(400, 'This folder contains the SynTeX projects folder; pick the paper\'s own folder.');
+  }
   if (samePath(dirname(path), managedRoot) && isValidProjectName(basename(path))) return basename(path);
 
-  const links = readLinks();
-  const known = Object.entries(links).find(([, p]) => samePath(p, path));
-  if (known) return known[0];
+  return updateLinks((links) => {
+    const known = Object.entries(links).find(([, p]) => samePath(p, path));
+    if (known) return known[0];
 
-  const base = nameFromFolder(path);
-  const taken = (n: string) => n in links || existsSync(resolve(PROJECTS_DIR, n));
-  let name = base;
-  for (let i = 2; taken(name); i++) name = `${base}-${i}`;
-  if (!isValidProjectName(name)) throw new HttpError(400, `Couldn't derive a valid project name from the folder name: ${name}`);
+    const base = nameFromFolder(path);
+    const taken = (n: string) => Object.hasOwn(links, n) || existsSync(resolve(PROJECTS_DIR, n));
+    let name = base;
+    for (let i = 2; taken(name); i++) name = `${base}-${i}`;
+    if (!isValidProjectName(name)) throw new HttpError(400, `Couldn't derive a valid project name from the folder name: ${name}`);
 
-  links[name] = path;
-  await writeLinks(links);
-  return name;
+    links[name] = path;
+    return name;
+  });
 }
 
 /** Removes the folder from the list; doesn't touch the folder or its files. */
 export async function unlinkProject(name: string) {
-  const links = readLinks();
-  if (!(name in links)) throw new HttpError(404, 'This project isn\'t a folder added with "Open folder"');
-  delete links[name];
-  await writeLinks(links);
+  await updateLinks((links) => {
+    if (!Object.hasOwn(links, name)) throw new HttpError(404, 'This project isn\'t a folder added with "Open folder"');
+    delete links[name];
+  });
 }

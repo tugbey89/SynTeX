@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FileEntry } from '../api';
 
 interface Props {
@@ -34,6 +34,12 @@ function formatSize(bytes: number): string {
 
 export function FilePreview({ file, url, canInsert, onInsert }: Props) {
   const [copied, setCopied] = useState(false);
+  const copyTimer = useRef(0);
+  useEffect(() => {
+    setCopied(false);
+    window.clearTimeout(copyTimer.current);
+    return () => window.clearTimeout(copyTimer.current);
+  }, [file.path]);
   const isImage = IMAGE_RE.test(file.path);
   const isPdf = /\.pdf$/i.test(file.path);
   const isFigure = isImage || isPdf || /\.eps$/i.test(file.path);
@@ -61,9 +67,14 @@ export function FilePreview({ file, url, canInsert, onInsert }: Props) {
             <div className="row">
               <button
                 onClick={async () => {
-                  await navigator.clipboard.writeText(snippet);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1500);
+                  try {
+                    await navigator.clipboard.writeText(snippet);
+                    setCopied(true);
+                    window.clearTimeout(copyTimer.current);
+                    copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
+                  } catch {
+                    /* clipboard denied */
+                  }
                 }}
               >
                 {copied ? 'Copied' : 'Copy code'}

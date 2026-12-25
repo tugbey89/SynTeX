@@ -11,7 +11,10 @@ export function NewProjectDialog({ templates, onCreate, onClose }: Props) {
   const [name, setName] = useState('');
   const [template, setTemplate] = useState(templates[0]?.id ?? 'article');
   const { busy, error, run } = useAsyncAction();
-  const submit = () => name.trim() && run(() => onCreate(name.trim(), template));
+  const submit = () => {
+    if (busy || !name.trim()) return;
+    void run(() => onCreate(name.trim(), template));
+  };
 
   return (
     <Dialog

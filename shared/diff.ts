@@ -5,19 +5,148 @@ export function tokenize(s: string): string[] {
   return s.match(/\s+|\\[a-zA-Z@]+|[\p{L}\p{N}_'-]+|[^\s]/gu) ?? [];
 }
 
-const MAX_CELLS = 4_000_000;
+/** Above this many differing items Myers falls back to patience unique-anchor partitioning. */
+const MAX_D = 1000;
 
-/** Word-level diff between two texts (LCS). For very long texts, treats everything as changed. */
+/**
+ * Matching items of two sequences (Myers' O(ND) algorithm with patience unique-anchor fallback
+ * when divergence exceeds MAX_D), as pairs [indexInA, indexInB] in increasing order.
+ */
+export function matchSequences<T>(a: readonly T[], b: readonly T[]): [number, number][] {
+  return matchRange(a, 0, a.length, b, 0, b.length, 0);
+}
+
+function matchRange<T>(a: readonly T[], a0: number, a1: number, b: readonly T[], b0: number, b1: number, depth: number): [number, number][] {
+  let pre = 0;
+  const maxPre = Math.min(a1 - a0, b1 - b0);
+  while (pre < maxPre && a[a0 + pre] === b[b0 + pre]) pre++;
+  let suf = 0;
+  const maxSuf = Math.min(a1 - a0 - pre, b1 - b0 - pre);
+  while (suf < maxSuf && a[a1 - 1 - suf] === b[b1 - 1 - suf]) suf++;
+
+  const out: [number, number][] = [];
+  for (let i = 0; i < pre; i++) out.push([a0 + i, b0 + i]);
+
+  const na0 = a0 + pre;
+  const na1 = a1 - suf;
+  const nb0 = b0 + pre;
+  const nb1 = b1 - suf;
+  const n = na1 - na0;
+  const m = nb1 - nb0;
+
+  if (n > 0 && m > 0) {
+    const mid = myers(a, na0, n, b, nb0, m);
+    if (mid !== null) {
+      for (const [i, j] of mid) out.push([na0 + i, nb0 + j]);
+    } else if (depth < 4) {
+      // Fallback: anchor on unique matching items (patience-style) and recurse on smaller gaps.
+      const anchors = uniqueAnchors(a, na0, na1, b, nb0, nb1);
+      if (anchors.length) {
+        let pa = na0;
+        let pb = nb0;
+        for (const [ai, bi] of anchors) {
+          if (ai > pa && bi > pb) out.push(...matchRange(a, pa, ai, b, pb, bi, depth + 1));
+          out.push([ai, bi]);
+          pa = ai + 1;
+          pb = bi + 1;
+        }
+        if (na1 > pa && nb1 > pb) out.push(...matchRange(a, pa, na1, b, pb, nb1, depth + 1));
+      }
+    }
+  }
+
+  for (let k = suf; k > 0; k--) out.push([a1 - k, b1 - k]);
+  return out;
+}
+
+/** Myers' O(ND) shortest edit script; slices only the active [-d..d] window per step. Returns null if > MAX_D. */
+function myers<T>(a: readonly T[], a0: number, n: number, b: readonly T[], b0: number, m: number): [number, number][] | null {
+  const max = Math.min(n + m, MAX_D);
+  const v = new Int32Array(2 * max + 3);
+  const trace: Int32Array[] = [];
+  let found = false;
+  outer: for (let d = 0; d <= max; d++) {
+    // Store only the active slice [max - d .. max + d] (with 1-cell padding) to cut memory in half.
+    const lo = Math.max(0, max - d);
+    const hi = Math.min(v.length, max + d + 1);
+    trace.push(v.slice(lo, hi));
+    for (let k = -d; k <= d; k += 2) {
+      const idx = k + max;
+      let x = k === -d || (k !== d && v[idx - 1] < v[idx + 1]) ? v[idx + 1] : v[idx - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && a[a0 + x] === b[b0 + y]) {
+        x++;
+        y++;
+      }
+      v[idx] = x;
+      if (x >= n && y >= m) {
+        found = true;
+        break outer;
+      }
+    }
+  }
+  if (!found) return null;
+  const pairs: [number, number][] = [];
+  let x = n;
+  let y = m;
+  for (let d = trace.length - 1; d >= 0 && (x > 0 || y > 0); d--) {
+    const vd = trace[d];
+    const base = Math.max(0, max - d);
+    const get = (kVal: number) => vd[kVal + max - base];
+    const k = x - y;
+    let prevK: number;
+    if (d === 0) prevK = 0;
+    else prevK = k === -d || (k !== d && get(k - 1) < get(k + 1)) ? k + 1 : k - 1;
+    const prevX = d === 0 ? 0 : get(prevK);
+    const prevY = prevX - prevK;
+    while (x > prevX && y > prevY) {
+      x--;
+      y--;
+      pairs.push([x, y]);
+    }
+    x = prevX;
+    y = prevY;
+  }
+  return pairs.reverse();
+}
+
+/** Longest increasing subsequence of items that appear exactly once in both slices. */
+function uniqueAnchors<T>(a: readonly T[], a0: number, a1: number, b: readonly T[], b0: number, b1: number): [number, number][] {
+  const posA = new Map<T, number>();
+  for (let i = a0; i < a1; i++) posA.set(a[i], posA.has(a[i]) ? -1 : i);
+  const posB = new Map<T, number>();
+  for (let j = b0; j < b1; j++) posB.set(b[j], posB.has(b[j]) ? -1 : j);
+  const pairs: [number, number][] = [];
+  for (let i = a0; i < a1; i++) {
+    if (posA.get(a[i]) !== i) continue;
+    const j = posB.get(a[i]);
+    if (j !== undefined && j >= 0) pairs.push([i, j]);
+  }
+  if (!pairs.length) return [];
+  // Patience LIS on pairs[k][1]
+  const tails: number[] = [];
+  const prev = new Int32Array(pairs.length).fill(-1);
+  for (let k = 0; k < pairs.length; k++) {
+    const bj = pairs[k][1];
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pairs[tails[mid]][1] < bj) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) prev[k] = tails[lo - 1];
+    tails[lo] = k;
+  }
+  const out: [number, number][] = [];
+  for (let cur = tails[tails.length - 1]; cur >= 0; cur = prev[cur]) out.push(pairs[cur]);
+  return out.reverse();
+}
+
+/** Word-level diff between two texts (Myers O(ND)). */
 export function diffWords(a: string, b: string): DiffOp[] {
   const A = tokenize(a);
   const B = tokenize(b);
-  let pre = 0;
-  while (pre < A.length && pre < B.length && A[pre] === B[pre]) pre++;
-  let suf = 0;
-  while (suf < A.length - pre && suf < B.length - pre && A[A.length - 1 - suf] === B[B.length - 1 - suf]) suf++;
-  const a2 = A.slice(pre, A.length - suf);
-  const b2 = B.slice(pre, B.length - suf);
-
   const ops: DiffOp[] = [];
   const push = (op: DiffOp['op'], text: string) => {
     if (!text) return;
@@ -25,36 +154,16 @@ export function diffWords(a: string, b: string): DiffOp[] {
     if (last && last.op === op) last.text += text;
     else ops.push({ op, text });
   };
-  push('eq', A.slice(0, pre).join(''));
-
-  const n = a2.length;
-  const m = b2.length;
-  if (n * m > MAX_CELLS) {
-    push('del', a2.join(''));
-    push('ins', b2.join(''));
-  } else {
-    // dp[i][j] = longest common subsequence of a2[i:] and b2[j:]
-    const w = m + 1;
-    const dp = new Uint32Array((n + 1) * w);
-    for (let i = n - 1; i >= 0; i--) {
-      for (let j = m - 1; j >= 0; j--) {
-        dp[i * w + j] = a2[i] === b2[j] ? dp[(i + 1) * w + j + 1] + 1 : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
-      }
-    }
-    let i = 0;
-    let j = 0;
-    while (i < n && j < m) {
-      if (a2[i] === b2[j]) {
-        push('eq', a2[i]);
-        i++;
-        j++;
-      } else if (dp[(i + 1) * w + j] >= dp[i * w + j + 1]) push('del', a2[i++]);
-      else push('ins', b2[j++]);
-    }
-    while (i < n) push('del', a2[i++]);
-    while (j < m) push('ins', b2[j++]);
+  let i = 0;
+  let j = 0;
+  for (const [mi, mj] of matchSequences(A, B)) {
+    while (i < mi) push('del', A[i++]);
+    while (j < mj) push('ins', B[j++]);
+    push('eq', A[i++]);
+    j++;
   }
-  push('eq', A.slice(A.length - suf).join(''));
+  while (i < A.length) push('del', A[i++]);
+  while (j < B.length) push('ins', B[j++]);
   return mergeChanges(ops);
 }
 
@@ -104,49 +213,19 @@ function mergeChanges(ops: DiffOp[]): DiffOp[] {
 
 export type LineOp = { op: 'eq' | 'del' | 'ins'; line: string; a?: number; b?: number };
 
-/** Line-level diff (LCS over lines); a and b are 1-based line numbers in the old and new text. */
+/** Line-level diff (Myers O(ND)); a and b are 1-based line numbers in the old and new text. */
 export function diffLines(a: string, b: string): LineOp[] {
   const A = a.split('\n');
   const B = b.split('\n');
-  let pre = 0;
-  while (pre < A.length && pre < B.length && A[pre] === B[pre]) pre++;
-  let suf = 0;
-  while (suf < A.length - pre && suf < B.length - pre && A[A.length - 1 - suf] === B[B.length - 1 - suf]) suf++;
-  const n = A.length - pre - suf;
-  const m = B.length - pre - suf;
   const out: LineOp[] = [];
-  for (let i = 0; i < pre; i++) out.push({ op: 'eq', line: A[i], a: i + 1, b: i + 1 });
-  if (n * m > MAX_CELLS) {
-    for (let i = 0; i < n; i++) out.push({ op: 'del', line: A[pre + i], a: pre + i + 1 });
-    for (let j = 0; j < m; j++) out.push({ op: 'ins', line: B[pre + j], b: pre + j + 1 });
-  } else {
-    const w = m + 1;
-    const dp = new Uint32Array((n + 1) * w);
-    for (let i = n - 1; i >= 0; i--) {
-      for (let j = m - 1; j >= 0; j--) {
-        dp[i * w + j] = A[pre + i] === B[pre + j] ? dp[(i + 1) * w + j + 1] + 1 : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
-      }
-    }
-    let i = 0;
-    let j = 0;
-    while (i < n || j < m) {
-      if (i < n && j < m && A[pre + i] === B[pre + j]) {
-        out.push({ op: 'eq', line: A[pre + i], a: pre + i + 1, b: pre + j + 1 });
-        i++;
-        j++;
-      } else if (j >= m || (i < n && dp[(i + 1) * w + j] >= dp[i * w + j + 1])) {
-        out.push({ op: 'del', line: A[pre + i], a: pre + i + 1 });
-        i++;
-      } else {
-        out.push({ op: 'ins', line: B[pre + j], b: pre + j + 1 });
-        j++;
-      }
-    }
+  let i = 0;
+  let j = 0;
+  for (const [mi, mj] of matchSequences(A, B)) {
+    while (i < mi) out.push({ op: 'del', line: A[i], a: ++i });
+    while (j < mj) out.push({ op: 'ins', line: B[j], b: ++j });
+    out.push({ op: 'eq', line: A[i], a: ++i, b: ++j });
   }
-  for (let k = 0; k < suf; k++) {
-    const ai = A.length - suf + k;
-    const bi = B.length - suf + k;
-    out.push({ op: 'eq', line: A[ai], a: ai + 1, b: bi + 1 });
-  }
+  while (i < A.length) out.push({ op: 'del', line: A[i], a: ++i });
+  while (j < B.length) out.push({ op: 'ins', line: B[j], b: ++j });
   return out;
 }

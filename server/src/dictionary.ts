@@ -77,12 +77,15 @@ export function lookupWord(raw: string, languages: Languages = {}): Promise<Word
   if (hit && Date.now() - hit.at < TTL) return hit.value;
   const value = lookup(word, source, target);
   const entry = { at: Date.now(), value };
+  cache.delete(id);
   cache.set(id, entry);
   if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!); // the oldest
   // A failed service is asked again next time rather than after a day
   value.then((r) => {
-    if (r.errors.english || r.errors.translation) cache.delete(id);
-  }, () => cache.delete(id));
+    if ((r.errors.english || r.errors.translation) && cache.get(id) === entry) cache.delete(id);
+  }, () => {
+    if (cache.get(id) === entry) cache.delete(id);
+  });
   return value;
 }
 
@@ -107,12 +110,12 @@ async function lookup(word: string, source: string | null, target: string): Prom
 const ok = <T>(value: T) => ({ value, error: undefined });
 const fail = (e: unknown) => ({ value: null, error: e instanceof Error ? e.message : String(e) });
 
-async function getJson(url: string): Promise<{ status: number; body: unknown }> {
+async function getJson(url: string, service = 'The dictionary'): Promise<{ status: number; body: unknown }> {
   let res: Response;
   try {
     res = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': 'SynTeX' }, signal: AbortSignal.timeout(10_000) });
   } catch {
-    throw new Error("The dictionary couldn't be reached. Check the internet connection.");
+    throw new HttpError(502, `${service} couldn't be reached. Check the internet connection.`);
   }
   let body: unknown = null;
   try {
@@ -256,8 +259,13 @@ export function chunkText(text: string): string[] {
     while (bytes(rest) > CHUNK_BYTES) {
       let cut = rest.slice(0, CHUNK_BYTES);
       while (bytes(cut) > CHUNK_BYTES) cut = cut.slice(0, -1);
+      // Avoid splitting a UTF-16 surrogate pair at the chunk boundary.
+      if (cut.length > 1) {
+        const last = cut.charCodeAt(cut.length - 1);
+        if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+      }
       const at = Math.max(cut.lastIndexOf(', ') + 1, cut.lastIndexOf(' '));
-      const piece = at > CHUNK_BYTES / 3 ? rest.slice(0, at) : cut;
+      const piece = at > cut.length / 3 ? rest.slice(0, at) : cut;
       pieces.push(piece.trim());
       rest = rest.slice(piece.length).trim();
     }
@@ -292,7 +300,7 @@ export async function translatePassage(raw: string, languages: Languages = {}): 
   if (source && sameLanguage(source, target)) return { source, translation: null };
   const out: string[] = [];
   for (const piece of chunkText(text)) {
-    const { status, body } = await getJson(await myMemoryUrl(piece, source, target));
+    const { status, body } = await getJson(await myMemoryUrl(piece, source, target), 'The translation service');
     const a = (body ?? {}) as MyMemoryAnswer;
     if (alreadyInTarget(a)) return { source: target, translation: null };
     if (a.quotaFinished || status === 429 || Number(a.responseStatus) === 429) {

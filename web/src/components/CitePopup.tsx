@@ -22,6 +22,7 @@ interface Props {
   onShowInBib?: (entry: CiteEntry) => void;
 }
 
+const MAX_DETAILS_CACHE = 500;
 const details = new Map<string, Promise<RefDetails>>();
 
 function fetchDetails(e: CiteEntry): Promise<RefDetails> {
@@ -31,10 +32,24 @@ function fetchDetails(e: CiteEntry): Promise<RefDetails> {
     p = api.reference(e.doi ? { doi: e.doi } : { title: e.title });
     // A failure (offline) is tried again the next time
     p.catch(() => details.delete(id));
+    if (details.size >= MAX_DETAILS_CACHE) {
+      const oldest = details.keys().next().value;
+      if (oldest !== undefined) details.delete(oldest);
+    }
     details.set(id, p);
   }
   return p;
 }
+
+const safeHttpUrl = (url: string | null | undefined): string | null => {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+};
 
 const host = (url: string) => {
   try {
@@ -56,6 +71,7 @@ export function CitePopup({ links, index, onIndex, pos, lookup, onClose, onPoint
   useEffect(() => {
     setInfo(null);
     setExpanded(false);
+    setLoading(false);
     if (!entry) return;
     let live = true;
     setLoading(true);
@@ -79,8 +95,15 @@ export function CitePopup({ links, index, onIndex, pos, lookup, onClose, onPoint
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-      else if (e.key === 'ArrowLeft' && index > 0) onIndex(index - 1);
+      if (e.defaultPrevented) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+      if (e.key === 'ArrowLeft' && index > 0) onIndex(index - 1);
       else if (e.key === 'ArrowRight' && index < links.length - 1) onIndex(index + 1);
     };
     window.addEventListener('keydown', onKey);
@@ -89,7 +112,10 @@ export function CitePopup({ links, index, onIndex, pos, lookup, onClose, onPoint
 
   if (!link) return null;
   const doi = entry?.doi ?? info?.doi ?? null;
-  const titleUrl = doi ? `https://doi.org/${doi}` : (entry?.url ?? info?.landingUrl ?? null);
+  const doiUrl = doi ? safeHttpUrl(`https://doi.org/${doi}`) : null;
+  const titleUrl = doiUrl ?? safeHttpUrl(entry?.url) ?? safeHttpUrl(info?.landingUrl);
+  const citedByUrl = safeHttpUrl(info?.citedByUrl);
+  const pdfUrl = safeHttpUrl(info?.pdfUrl);
   const numeric = links.every((l) => /^[\d\s–-]+$/.test(l.label));
   const scholar = entry ? `https://scholar.google.com/scholar?q=${encodeURIComponent(entry.title)}` : null;
 
@@ -167,8 +193,8 @@ export function CitePopup({ links, index, onIndex, pos, lookup, onClose, onPoint
           )}
           <div className="cite-links">
             {info?.citedBy != null &&
-              (info.citedByUrl ? (
-                <a href={info.citedByUrl} target="_blank" rel="noreferrer">
+              (citedByUrl ? (
+                <a href={citedByUrl} target="_blank" rel="noreferrer">
                   Cited by {info.citedBy}
                 </a>
               ) : (
@@ -179,8 +205,8 @@ export function CitePopup({ links, index, onIndex, pos, lookup, onClose, onPoint
                 Google Scholar
               </a>
             )}
-            {doi && (
-              <a href={`https://doi.org/${doi}`} target="_blank" rel="noreferrer">
+            {doiUrl && (
+              <a href={doiUrl} target="_blank" rel="noreferrer">
                 DOI
               </a>
             )}
@@ -194,9 +220,9 @@ export function CitePopup({ links, index, onIndex, pos, lookup, onClose, onPoint
       )}
 
       <div className="cite-actions">
-        {info?.pdfUrl && (
-          <a className="cite-btn primary" href={info.pdfUrl} target="_blank" rel="noreferrer">
-            <Icon name="external" size={13} /> [PDF] {host(info.pdfUrl)}
+        {pdfUrl && (
+          <a className="cite-btn primary" href={pdfUrl} target="_blank" rel="noreferrer">
+            <Icon name="external" size={13} /> [PDF] {host(pdfUrl)}
           </a>
         )}
         <button className="cite-btn" onClick={() => onShowInReferences(link.key)}>

@@ -391,16 +391,23 @@ async function* ndjson<T>(url: string, init: RequestInit, signal?: AbortSignal):
   }
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buf = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += value;
-    let nl: number;
-    while ((nl = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
-      if (line) yield JSON.parse(line) as T;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let nl: number;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) yield JSON.parse(line) as T;
+      }
     }
+    const tail = buf.trim();
+    if (tail) yield JSON.parse(tail) as T;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }
 
@@ -548,7 +555,8 @@ export const api = {
     signal?: AbortSignal,
   ) => ndjson<AskEvent>('/api/ai/ask', json('POST', body), signal),
   /** A coding agent works on the project's files; leaving the page stops it. */
-  agentChat: (project: string, body: AgentChatRequest) => ndjson<AgentChatEvent>(`${p(project)}/ai/agent`, json('POST', body)),
+  agentChat: (project: string, body: AgentChatRequest, signal?: AbortSignal) =>
+    ndjson<AgentChatEvent>(`${p(project)}/ai/agent`, json('POST', body), signal),
   agentStop: (project: string) => req<{ ok: true }>(`${p(project)}/ai/agent/stop`, json('POST', {})),
   agentUndo: (project: string, run: string) =>
     req<{ undone: string[]; skipped: string[] }>(`${p(project)}/ai/agent/undo`, json('POST', { run })),

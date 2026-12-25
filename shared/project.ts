@@ -108,10 +108,11 @@ export function flatten(main: string, read: (path: string) => string | null | un
         kept.push(inc.path);
         continue;
       }
-      let body = walk(inc.path, read(inc.path)!, [...stack, inc.path]);
-      // \endinput ends that file, and would end the whole document once it's one file
-      const stop = /\\endinput\b/.exec(maskSource(body));
-      if (stop) body = body.slice(0, stop.index);
+      // \endinput ends that file before we recurse into any \input after it.
+      let rawChild = read(inc.path)!;
+      const stop = /\\endinput\b/.exec(maskSource(rawChild));
+      if (stop) rawChild = rawChild.slice(0, stop.index);
+      let body = walk(inc.path, rawChild, [...stack, inc.path]);
       if (!body.endsWith('\n')) body += '\n';
       inlined.push(inc.path);
       out += text.slice(at, inc.from) + (inc.kind === 'include' ? `\\clearpage\n${body}\\clearpage\n` : body);

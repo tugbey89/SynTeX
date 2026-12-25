@@ -3,10 +3,11 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { cp, mkdir, readdir, rename, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { whenCompiled } from './compiler.ts';
 import { flushBeforeCompile, withoutEngine } from './google/sync.ts';
 import { writeJson } from './jsonFile.ts';
-import { listProjects, writeLinks, type ProjectInfo } from './links.ts';
-import { HttpError, LINKS_FILE, PROJECTS_DIR, isPortableProjectName, projectDir, readLinks, samePath } from './paths.ts';
+import { listProjects, updateLinks, type ProjectInfo } from './links.ts';
+import { HttpError, LINKS_FILE, PROJECTS_DIR, isPortableProjectName, isValidProjectName, projectDir, readLinks, safeJoin, samePath } from './paths.ts';
 
 /** When each project was last opened (name → ms), kept next to the list of outside folders. */
 export const RECENT_FILE = process.env.SYNTEX_RECENT ?? join(dirname(LINKS_FILE), 'recent-projects.json');
@@ -33,7 +34,27 @@ function readRecent(): Record<string, number> {
   }
 }
 
-const writeRecent = (recent: Record<string, number>) => writeJson(RECENT_FILE, recent);
+let recentQueue: Promise<unknown> = Promise.resolve();
+function updateRecent(fn: (recent: Record<string, number>) => boolean | void): Promise<void> {
+  const run = recentQueue.then(async () => {
+    const recent = readRecent();
+    if (fn(recent) === false) return;
+    await writeJson(RECENT_FILE, recent);
+  });
+  recentQueue = run.catch(() => {});
+  return run;
+}
+
+let menuQueue: Promise<unknown> = Promise.resolve();
+function updateHidden(fn: (hidden: string[]) => string[] | null): Promise<void> {
+  const run = menuQueue.then(async () => {
+    const next = fn(readHidden());
+    if (next === null) return;
+    await writeJson(MENU_FILE, { hidden: [...new Set(next)].sort() });
+  });
+  menuQueue = run.catch(() => {});
+  return run;
+}
 
 function readHidden(): string[] {
   try {
@@ -44,19 +65,18 @@ function readHidden(): string[] {
   }
 }
 
-const writeHidden = (hidden: string[]) => writeJson(MENU_FILE, { hidden: [...new Set(hidden)].sort() });
-
 /** Takes projects off the top bar's project menu; nothing is deleted or moved. */
 export async function hideFromMenu(names: string[]) {
   const known = new Set((await listProjects()).map((p) => p.name));
-  await writeHidden([...readHidden().filter((n) => known.has(n)), ...names.filter((n) => known.has(n))]);
+  await updateHidden((hidden) => [...hidden.filter((n) => known.has(n)), ...names.filter((n) => known.has(n))]);
 }
 
 /** Renames (to) or forgets (to = null) a project in the menu list. */
 async function moveHidden(from: string, to: string | null) {
-  const hidden = readHidden();
-  if (!hidden.includes(from)) return;
-  await writeHidden([...hidden.filter((n) => n !== from), ...(to ? [to] : [])]);
+  await updateHidden((hidden) => {
+    if (!hidden.includes(from)) return null;
+    return [...hidden.filter((n) => n !== from), ...(to ? [to] : [])];
+  });
 }
 
 
@@ -92,9 +112,9 @@ export async function listProjectSummaries(): Promise<ProjectSummary[]> {
 
 export async function markOpened(name: string) {
   projectDir(name); // must exist
-  const recent = readRecent();
-  recent[name] = Date.now();
-  await writeRecent(recent);
+  await updateRecent((recent) => {
+    recent[name] = Date.now();
+  });
   await moveHidden(name, null);
 }
 
@@ -109,15 +129,19 @@ export function checkNewName(name: string, from?: string) {
   const folder = resolve(PROJECTS_DIR, name);
   // On Windows and macOS "thesis" → "Thesis" is the same folder, so it exists already; allow that rename.
   const itself = from !== undefined && samePath(resolve(PROJECTS_DIR, from), folder);
-  if ((existsSync(folder) && !itself) || name in readLinks()) {
+  const links = readLinks();
+  if ((existsSync(folder) && !itself) || Object.hasOwn(links, name)) {
     throw new HttpError(409, `A project named "${name}" already exists`);
   }
 }
 
-/** Lets Drive sync send what's pending, then does `work` (moving the folder) with sync stopped. */
+/** Lets Drive sync send what's pending and finishes active compiles, then does `work` with sync stopped. */
 async function whileQuiet<T>(dir: string, work: () => Promise<T>): Promise<T> {
   await flushBeforeCompile(dir, 10_000).catch(() => {});
-  return withoutEngine(dir, work);
+  return withoutEngine(dir, async () => {
+    await whenCompiled(dir);
+    return work();
+  });
 }
 
 /**
@@ -125,26 +149,28 @@ async function whileQuiet<T>(dir: string, work: () => Promise<T>): Promise<T> {
  * only gets a new name in the list (the folder keeps its name and place).
  */
 export async function renameProject(from: string, to: string): Promise<void> {
+  if (!isValidProjectName(from)) throw new HttpError(400, 'Invalid project name');
   to = to.trim();
   if (to === from) return;
   const links = readLinks();
-  const managed = resolve(PROJECTS_DIR, from);
+  const managed = safeJoin(PROJECTS_DIR, from);
   checkNewName(to, from);
   if (existsSync(managed)) {
-    await whileQuiet(managed, () => rename(managed, resolve(PROJECTS_DIR, to)));
-  } else if (from in links) {
-    links[to] = links[from];
-    delete links[from];
-    await writeLinks(links);
+    await whileQuiet(managed, () => rename(managed, safeJoin(PROJECTS_DIR, to)));
+  } else if (Object.hasOwn(links, from)) {
+    await updateLinks((cur) => {
+      if (!Object.hasOwn(cur, from)) throw new HttpError(404, `Project not found: ${from}`);
+      cur[to] = cur[from];
+      delete cur[from];
+    });
   } else {
     throw new HttpError(404, `Project not found: ${from}`);
   }
-  const recent = readRecent();
-  if (from in recent) {
+  await updateRecent((recent) => {
+    if (!Object.hasOwn(recent, from)) return false;
     recent[to] = recent[from];
     delete recent[from];
-    await writeRecent(recent);
-  }
+  });
   await moveHidden(from, to);
 }
 
@@ -169,12 +195,12 @@ export async function duplicateProject(from: string, to: string): Promise<void> 
  * (not shown in SynTeX; restore by moving it back). Outside folders are only taken off the list.
  */
 export async function trashProject(name: string): Promise<{ trashedTo?: string }> {
-  const managed = resolve(PROJECTS_DIR, name);
+  if (!isValidProjectName(name)) throw new HttpError(400, 'Invalid project name');
+  const managed = safeJoin(PROJECTS_DIR, name);
   const links = readLinks();
   let result: { trashedTo?: string } = {};
   // A project in the projects folder wins over an outside folder of the same name, as in the list.
   if (existsSync(managed)) {
-    projectDir(name); // validates the name
     const trash = join(PROJECTS_DIR, '.trash');
     await mkdir(trash, { recursive: true });
     // Local time, as the file manager shows it: "paper 2026-12-13 19-17"
@@ -184,21 +210,21 @@ export async function trashProject(name: string): Promise<{ trashedTo?: string }
     const target = join(trash, `${name} ${stamp}`);
     await whileQuiet(managed, () => rename(managed, target));
     result = { trashedTo: relative(PROJECTS_DIR, target).split(sep).join('/') };
-  } else if (name in links) {
-    const remove = async () => {
-      delete links[name];
-      await writeLinks(links);
-    };
-    if (existsSync(links[name])) await whileQuiet(links[name], remove);
+  } else if (Object.hasOwn(links, name)) {
+    const linkedDir = links[name];
+    const remove = () =>
+      updateLinks((cur) => {
+        delete cur[name];
+      });
+    if (existsSync(linkedDir)) await whileQuiet(linkedDir, remove);
     else await remove();
   } else {
     throw new HttpError(404, `Project not found: ${name}`);
   }
-  const recent = readRecent();
-  if (name in recent) {
+  await updateRecent((recent) => {
+    if (!Object.hasOwn(recent, name)) return false;
     delete recent[name];
-    await writeRecent(recent);
-  }
+  });
   await moveHidden(name, null);
   return result;
 }

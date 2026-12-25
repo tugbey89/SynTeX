@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { diffWords } from '../../../shared/diff.ts';
 import { api, type AgentInfo, type AgentModel, type AiProvider, type AiRoute, type AiSlot, type AiSource, type AiStatus, type Diagnostic, type FixEdit } from '../api';
 import { Dialog, useAsyncAction } from './Dialog';
@@ -132,7 +132,7 @@ function ProviderKey({
           placeholder={p.placeholder}
           value={key}
           onChange={(e) => setKey(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && key.trim() && save(key)}
+          onKeyDown={(e) => e.key === 'Enter' && !busy && key.trim() && void save(key)}
         />
         <button className="primary" disabled={busy || !key.trim()} onClick={() => save(key)}>
           {busy && key.trim() ? 'Checking…' : 'Save'}
@@ -152,19 +152,42 @@ export function AiSettingsDialog({ onChanged, onClose }: { onChanged: (s: Source
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const routes = useAsyncAction();
+  const routeQueue = useRef(Promise.resolve());
   const pdfTranslate = usePdfTranslate();
 
   useEffect(() => {
-    api.aiStatus().then(setStatus);
-    api.agents().then(setAgents).catch(() => {});
+    let live = true;
+    api
+      .aiStatus()
+      .then((s) => live && setStatus(s))
+      .catch((e) => live && routes.setError((e as Error).message));
+    api
+      .agents()
+      .then((a) => live && setAgents(a))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const setRoute = (slot: AiSlot, route: AiRoute) =>
-    routes.run(async () => {
-      setStatus((s) => (s ? { ...s, routes: { ...s.routes, [slot]: route } } : s));
-      const r = await api.aiSetRoute(slot, route);
-      setStatus((s) => (s ? { ...s, routes: r.routes } : s));
-    });
+  const setRoute = (slot: AiSlot, route: AiRoute) => {
+    setStatus((s) => (s ? { ...s, routes: { ...s.routes, [slot]: route } } : s));
+    const task = routeQueue.current.then(() =>
+      routes.run(async () => {
+        try {
+          const r = await api.aiSetRoute(slot, route);
+          setStatus((s) => (s ? { ...s, routes: r.routes } : s));
+        } catch (e) {
+          // Roll back optimistic state to server truth on failure.
+          api.aiStatus().then(setStatus).catch(() => {});
+          throw e;
+        }
+      }),
+    );
+    routeQueue.current = task.catch(() => {});
+    return task;
+  };
 
   const saved = (providers: Sources) => {
     setStatus((s) => (s ? { ...s, providers } : s));
@@ -240,10 +263,19 @@ function useAgentModels(agent: AgentInfo | undefined): AgentModel[] {
     if (!agent) return;
     setList(agent.models);
     if (!agent.listsModels || !agent.installed) return;
-    agentModelLists[agent.id] ??= api.agentModels(agent.id).catch(() => {
-      delete agentModelLists[agent.id];
-      return agent.models;
-    });
+    agentModelLists[agent.id] ??= api
+      .agentModels(agent.id)
+      .then((m) => {
+        if (!m.length) {
+          delete agentModelLists[agent.id];
+          return agent.models;
+        }
+        return m;
+      })
+      .catch(() => {
+        delete agentModelLists[agent.id];
+        return agent.models;
+      });
     let live = true;
     void agentModelLists[agent.id].then((m) => live && setList(m));
     return () => {
@@ -335,6 +367,7 @@ function RouteRow({ slot, route, status, agents, onChange }: {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') e.currentTarget.blur();
                   if (e.key === 'Escape') {
+                    e.preventDefault();
                     setModel(saved);
                     setTyping(false);
                   }

@@ -70,7 +70,7 @@ export function FormulaDialog({ start, editing, macros, onDone, onClose }: Props
     const a = ta.selectionStart;
     const b = ta.selectionEnd;
     const selected = ta.value.slice(a, b);
-    let text = selected && tex.includes(SLOT) ? tex.replace(SLOT, selected) : tex;
+    let text = selected && tex.includes(SLOT) ? tex.replace(SLOT, () => selected) : tex;
     // A command directly followed by letters would merge with them (\pi + r → \pir)
     if (/\\[a-zA-Z]+$/.test(ta.value.slice(0, a)) && /^[a-zA-Z]/.test(text)) text = ' ' + text;
     if (/\\[a-zA-Z]+$/.test(text) && /^[a-zA-Z]/.test(ta.value.slice(b))) text += ' ';
@@ -143,7 +143,7 @@ export function FormulaDialog({ start, editing, macros, onDone, onClose }: Props
               ? `${slots} empty ${slots === 1 ? 'slot (□) is' : 'slots (□) are'} still in the formula.`
               : keys('Ctrl+Enter inserts · Tab jumps to the next □ · Ctrl+Z undoes in the box')}
           </span>
-          <button onClick={() => void navigator.clipboard?.writeText(buildFormula(body, mode, mode === 'equation' ? label : '', start))} disabled={!body.trim()} title="Copy the LaTeX of this formula">
+          <button onClick={() => void navigator.clipboard?.writeText(buildFormula(body, mode, mode === 'equation' ? label : '', start)).catch(() => {})} disabled={!body.trim()} title="Copy the LaTeX of this formula">
             Copy LaTeX
           </button>
           <button onClick={onClose}>Cancel</button>

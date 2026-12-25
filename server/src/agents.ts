@@ -268,12 +268,30 @@ function programs(): Promise<Map<AgentId, string>> {
   return installed.programs;
 }
 
+const isFish = (file: string) => /(?:^|[/\\])fish$/i.test(file);
+const isCsh = (file: string) => /(?:^|[/\\])t?csh$/i.test(file);
+
 async function findPrograms(): Promise<Map<AgentId, string>> {
   const win = platform() === 'win32';
   const commands = AGENTS.map((a) => a.command);
-  const [file, args] = win
-    ? ['where', commands]
-    : [defaultShell().file, ['-l', '-c', `for c in ${commands.join(' ')}; do command -v "$c" >/dev/null 2>&1 && echo "$c"; done`]];
+  let file: string;
+  let args: string[];
+  if (win) {
+    file = 'where';
+    args = commands;
+  } else {
+    const sh = defaultShell().file;
+    if (isFish(sh)) {
+      file = sh;
+      args = ['-l', '-c', `for c in ${commands.join(' ')}; type -q $c; and echo $c; end`];
+    } else if (isCsh(sh)) {
+      file = '/bin/sh';
+      args = ['-l', '-c', `for c in ${commands.join(' ')}; do command -v "$c" >/dev/null 2>&1 && echo "$c"; done`];
+    } else {
+      file = sh;
+      args = ['-l', '-c', `for c in ${commands.join(' ')}; do command -v "$c" >/dev/null 2>&1 && echo "$c"; done`];
+    }
+  }
   // `where` fails when any of them is missing, but prints the ones it found
   const out = await new Promise<string>((resolve) => execFile(file, args, { timeout: 8000, windowsHide: true }, (_, stdout) => resolve(String(stdout ?? ''))));
   return programsFrom(out, win);

@@ -32,10 +32,13 @@ export function referenceDetails(input: { doi?: string; title?: string }): Promi
   if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
   const value = lookup(doi, title);
   const entry = { at: Date.now(), ttl: TTL, value };
+  cache.delete(id);
   cache.set(id, entry);
   if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!); // the oldest
   value.then((r) => {
     if (!r.source) entry.ttl = FAIL_TTL;
+  }, () => {
+    if (cache.get(id) === entry) cache.delete(id);
   });
   return value;
 }

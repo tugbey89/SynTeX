@@ -6,12 +6,33 @@ import { Icon } from './Icon';
 export function ThemeButton() {
   const [open, setOpen] = useState(false);
   const [choice, setChoice] = useState<ThemeChoice>(loadTheme);
+  const [, setSystemTick] = useState(0);
   const box = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    applyTheme(choice);
+  }, [choice]);
+
+  useEffect(() => {
+    if (choice.theme !== 'system' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => {
+      applyTheme(choice);
+      setSystemTick((n) => n + 1);
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [choice]);
 
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+      }
+    };
     document.addEventListener('mousedown', away);
     document.addEventListener('keydown', esc);
     return () => {
@@ -20,12 +41,7 @@ export function ThemeButton() {
     };
   }, [open]);
 
-  const choose = (next: Partial<ThemeChoice>) =>
-    setChoice((prev) => {
-      const c = { ...prev, ...next };
-      applyTheme(c); // the same choice each time, so running twice (development mode) is harmless
-      return c;
-    });
+  const choose = (next: Partial<ThemeChoice>) => setChoice((prev) => ({ ...prev, ...next }));
   const dark = isDark(choice.theme);
 
   return (

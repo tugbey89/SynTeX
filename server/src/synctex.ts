@@ -138,6 +138,7 @@ export function parseSynctex(text: string, projectDir: string | string[]): SyncD
 
 /** The most recently used files' data; a long document's can take tens of MB, so only a few are kept. */
 const cache = new Map<string, { mtime: number; size: number; data: SyncData }>();
+const inflight = new Map<string, Promise<SyncData | null>>();
 const CACHE_FILES = 4;
 
 /** null: no SyncTeX file, or an unreadable one (as from a compile that was stopped). */
@@ -154,18 +155,27 @@ export async function loadSynctex(file: string, projectDir: string): Promise<Syn
     cache.set(file, hit);
     return hit.data;
   }
-  let text: string;
-  try {
-    // Unzipped off the main thread: a long document's file would hold up the server.
-    text = (await gunzipAsync(await readFile(file))).toString('utf8');
-  } catch {
-    return null;
-  }
-  const data = parseSynctex(text, [projectDir, await realpath(projectDir).catch(() => projectDir)]);
-  cache.delete(file);
-  cache.set(file, { mtime: s.mtimeMs, size: s.size, data });
-  while (cache.size > CACHE_FILES) cache.delete(cache.keys().next().value!);
-  return data;
+  const key = `${file}|${s.mtimeMs}|${s.size}`;
+  const pending = inflight.get(key);
+  if (pending) return pending;
+  const load = (async () => {
+    let text: string;
+    try {
+      // Unzipped off the main thread: a long document's file would hold up the server.
+      text = (await gunzipAsync(await readFile(file))).toString('utf8');
+    } catch {
+      return null;
+    }
+    const data = parseSynctex(text, [projectDir, await realpath(projectDir).catch(() => projectDir)]);
+    cache.delete(file);
+    cache.set(file, { mtime: s.mtimeMs, size: s.size, data });
+    while (cache.size > CACHE_FILES) cache.delete(cache.keys().next().value!);
+    return data;
+  })().finally(() => {
+    if (inflight.get(key) === load) inflight.delete(key);
+  });
+  inflight.set(key, load);
+  return load;
 }
 
 // --- PDF → source --------------------------------------------------------------------

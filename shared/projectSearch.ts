@@ -68,12 +68,17 @@ export function findMatches(text: string, re: RegExp, limit = Infinity): Match[]
 
 /** $1, $& and $<name> in the replacement of a regular expression; anything else is taken as it is. */
 function expand(template: string, m: RegExpExecArray | RegExpMatchArray): string {
-  return template.replace(/\$(?:(\$)|(&)|(\d{1,2})|<([^>]+)>)/g, (all, dollar, whole, n, name) => {
+  return template.replace(/\$(?:(\$)|(&)|(\d{1,2})|<([^>]+)>)/g, (all, dollar, whole, n: string | undefined, name: string | undefined) => {
     if (dollar) return '$';
     if (whole) return m[0];
     if (name) return m.groups?.[name] ?? '';
     const i = Number(n);
-    return i > 0 && i < m.length ? (m[i] ?? '') : all;
+    if (i > 0 && i < m.length) return m[i] ?? '';
+    if (n && n.length === 2) {
+      const d1 = Number(n[0]);
+      if (d1 > 0 && d1 < m.length) return (m[d1] ?? '') + n[1];
+    }
+    return all;
   });
 }
 

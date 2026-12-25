@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CompileResult, Diagnostic } from '../api';
 import type { DocumentWords } from '../../../shared/wordCount.ts';
 import { Icon } from './Icon';
@@ -26,6 +26,8 @@ export function LogPanel({ result, compiling, onJump, onAiFix, fixAgent, words }
   const [height, setHeight] = useState(() => Number(localStorage.getItem('syntex.logHeight')) || DEFAULT_HEIGHT);
   const lastOpen = useRef(height > MIN_HEIGHT ? height : DEFAULT_HEIGHT);
   const panel = useRef<HTMLDivElement>(null);
+  const dragCleanup = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanup.current?.(), []);
 
   const saveHeight = (h: number) => {
     setHeight(h);
@@ -36,6 +38,7 @@ export function LogPanel({ result, compiling, onJump, onAiFix, fixAgent, words }
   /** Drag the top edge to resize; the editor keeps at least 80 px. */
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
+    dragCleanup.current?.();
     const pane = panel.current?.parentElement;
     if (!pane) return;
     const startY = e.clientY;
@@ -46,15 +49,22 @@ export function LogPanel({ result, compiling, onJump, onAiFix, fixAgent, words }
       h = Math.min(max, Math.max(MIN_HEIGHT, startH + startY - ev.clientY));
       setHeight(h);
     };
-    const up = () => {
+    const cleanup = () => {
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
+      window.removeEventListener('blur', up);
       document.body.classList.remove('dragging-row');
+      dragCleanup.current = null;
+    };
+    const up = () => {
+      cleanup();
       saveHeight(h);
     };
+    dragCleanup.current = cleanup;
     document.body.classList.add('dragging-row');
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
+    window.addEventListener('blur', up);
   };
 
   /** Double-click the edge: collapse to the header, or open again. */

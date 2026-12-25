@@ -25,7 +25,10 @@ const KEEP = new Set(['TeX', 'LaTeX', 'BibTeX', 'LaTeXe']);
 /** BibTeX text without TeX markup: {\"o} → ö, {\TeX} → TeX, $\mathrm{C_3N_4}$ → C3N4, -- → –. */
 export function texToPlain(s: string): string {
   return s
-    .replace(/\$([^$]*)\$/g, (_, m: string) => m.replace(/\\[a-zA-Z]+\s*/g, '').replace(/[_^]/g, ''))
+    // Match inline math $...$ while ignoring escaped \$ currency signs.
+    .replace(/(?<!\\)((?:\\\\)*)(\$(?:\\.|[^$\\])*\$)/g, (_, pre: string, m: string) =>
+      pre + m.slice(1, -1).replace(/\\[a-zA-Z]+\s*/g, '').replace(/[_^]/g, ''),
+    )
     .replace(/\\(["'`^~=.])\s*\{?\\?([a-zA-Z])\}?/g, (_, a: string, c: string) => (c === 'i' ? 'i' : c) + ACCENTS[a])
     .replace(/\\([cuvHkr])\s*\{\\?([a-zA-Z])\}/g, (_, a: string, c: string) => c + ACCENTS[a])
     .replace(/\\([cuvHkr])\s+([a-zA-Z])/g, (_, a: string, c: string) => c + ACCENTS[a])
@@ -41,18 +44,52 @@ export function texToPlain(s: string): string {
     .trim();
 }
 
+/** Splits a BibTeX author list on `and` only at brace depth 0 so `{Corp and Co}` stays intact. */
+function splitBibAuthors(field: string): string[] {
+  const s = field.replace(/\s+/g, ' ').trim();
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\') {
+      i++;
+      continue;
+    }
+    if (c === '{') depth++;
+    else if (c === '}' && depth > 0) depth--;
+    else if (depth === 0 && /^\s+and\s+/i.test(s.slice(i))) {
+      const m = /^\s+and\s+/i.exec(s.slice(i))!;
+      out.push(s.slice(start, i).trim());
+      i += m[0].length - 1;
+      start = i + 1;
+    }
+  }
+  if (start < s.length) out.push(s.slice(start).trim());
+  return out.filter(Boolean);
+}
+
 /** "Li, Sheng and Zhiyuan Qin and others" → "S Li, Z Qin…" (at most 6 names). */
 export function shortAuthors(field: string): string {
-  const names = texToPlain(field.replace(/\s+/g, ' ')).split(/\s+and\s+/i).map((n) => n.trim()).filter(Boolean);
-  const more = names.length > 6 || names.some((n) => n.toLowerCase() === 'others');
-  const short = names
+  const rawNames = splitBibAuthors(field);
+  const more = rawNames.length > 6 || rawNames.some((n) => n.toLowerCase() === 'others');
+  const short = rawNames
     .filter((n) => n.toLowerCase() !== 'others')
     .slice(0, 6)
-    .map((n) => {
+    .map((raw) => {
+      // Brace-wrapped corporate author like {National Institute of Standards and Technology}
+      const trimmed = raw.trim();
+      if (trimmed.startsWith('{') && trimmed.endsWith('}') && !trimmed.slice(1, -1).includes('{')) {
+        return texToPlain(trimmed);
+      }
+      const n = texToPlain(trimmed);
       let last: string;
       let given: string;
       if (n.includes(',')) {
-        [last, given] = n.split(',', 2).map((x) => x.trim());
+        const parts = n.split(',').map((x) => x.trim());
+        last = parts[0] ?? '';
+        // Handles both "Last, First" and 3-part "von Last, Jr., First"
+        given = parts[parts.length - 1] ?? '';
       } else {
         const parts = n.split(' ');
         last = parts.pop() ?? '';

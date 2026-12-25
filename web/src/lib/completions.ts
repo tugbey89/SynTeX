@@ -1,5 +1,6 @@
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete';
 import type { BibEntry } from '../../../shared/bibtex.ts';
+import { commentStart } from './comments';
 import { COMMAND_OPTIONS, ENVIRONMENT_OPTIONS } from './latexSnippets';
 
 export interface CompletionData {
@@ -58,7 +59,7 @@ export function latexCompletionSource(getData: () => CompletionData) {
     if (env) {
       const from = ctx.pos - env[1].length;
       // \end{ only needs the name; \begin{ gets the whole environment
-      const isEnd = before.slice(0, from).endsWith('\\end{');
+      const isEnd = before.slice(0, before.length - env[1].length).endsWith('\\end{');
       const options = isEnd ? ENVIRONMENT_OPTIONS.map((o) => ({ label: o.label, type: o.type })) : ENVIRONMENT_OPTIONS;
       // Replace the "}" that closeBrackets put after the cursor, so it isn't doubled.
       const to = !isEnd && ctx.state.sliceDoc(ctx.pos, ctx.pos + 1) === '}' ? ctx.pos + 1 : ctx.pos;
@@ -77,8 +78,11 @@ const LABEL_RE = /\\label\{([^}]+)\}/g;
 
 export function extractLabels(text: string): string[] {
   const out: string[] = [];
-  // Skip labels in comment lines
-  const clean = text.replace(/(^|[^\\])%.*$/gm, '$1');
-  for (const m of clean.matchAll(LABEL_RE)) out.push(m[1]);
+  // Skip labels in comments, accounting for escaped \\% sequences.
+  for (const line of text.split('\n')) {
+    const cut = commentStart(line);
+    const clean = cut < 0 ? line : line.slice(0, cut);
+    for (const m of clean.matchAll(LABEL_RE)) out.push(m[1]);
+  }
   return out;
 }

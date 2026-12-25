@@ -1,6 +1,6 @@
 // A small client for the Drive v3 REST API: only what sync needs.
 import { HttpError } from '../paths.ts';
-import { NO_DRIVE_ACCESS, OfflineError, accessToken, offline } from './auth.ts';
+import { NO_DRIVE_ACCESS, OfflineError, accessToken, invalidateAccessToken, offline } from './auth.ts';
 import { FOLDER_MIME, endpoints } from './config.ts';
 
 export interface DriveFile {
@@ -44,7 +44,7 @@ const TIMEOUT_MS = 30_000;
 const transferMs = (bytes: number) => TIMEOUT_MS + bytes / 20;
 const DOWNLOAD_MS = 10 * 60_000;
 
-async function call(url: string, init: Init = {}): Promise<Response> {
+async function call(url: string, init: Init = {}, retried = false): Promise<Response> {
   const token = await accessToken();
   const headers: Record<string, string> = { Authorization: `Bearer ${token}`, ...init.headers };
   let body = init.body;
@@ -59,6 +59,11 @@ async function call(url: string, init: Init = {}): Promise<Response> {
     throw offline(e);
   }
   if (!res.ok) {
+    if (res.status === 401 && !retried) {
+      await res.body?.cancel().catch(() => {});
+      invalidateAccessToken(token);
+      return call(url, init, true);
+    }
     const data = (await res.json().catch(() => ({}))) as { error?: { message?: string; errors?: { reason?: string }[]; status?: string } };
     const reason = data.error?.errors?.[0]?.reason ?? data.error?.status;
     if (res.status === 403 && (reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' || /insufficient authentication scopes/i.test(data.error?.message ?? ''))) {
@@ -247,15 +252,17 @@ export async function getProperties(id: string): Promise<Record<string, string>>
  * Google allows 30 public properties a file and 124 bytes for a key and its value together.
  */
 export async function setProperties(id: string, properties: Record<string, string | null>): Promise<void> {
-  await call(`${endpoints().drive}/files/${encodeURIComponent(id)}?${q({ fields: 'id', supportsAllDrives: 'true' })}`, {
+  const res = await call(`${endpoints().drive}/files/${encodeURIComponent(id)}?${q({ fields: 'id', supportsAllDrives: 'true' })}`, {
     method: 'PATCH',
     json: { properties },
   });
+  await res.body?.cancel().catch(() => {});
 }
 
 /** Moves a file to Drive's trash. SynTeX never deletes anything permanently on Drive. */
 export async function trashFile(id: string): Promise<void> {
-  await call(`${endpoints().drive}/files/${encodeURIComponent(id)}?${q({ supportsAllDrives: 'true' })}`, { method: 'PATCH', json: { trashed: true } });
+  const res = await call(`${endpoints().drive}/files/${encodeURIComponent(id)}?${q({ supportsAllDrives: 'true' })}`, { method: 'PATCH', json: { trashed: true } });
+  await res.body?.cancel().catch(() => {});
 }
 
 export const folderUrl = (id: string) => `https://drive.google.com/drive/folders/${id}`;

@@ -84,7 +84,8 @@ const isOtherScript = (text: string) => letters(text, /\p{Script=Latin}/gu) * 2 
 /** The language of a text of a sentence or so, from its common words; null when they don't settle it. */
 export function detectLanguage(text: string): string | null {
   if (isOtherScript(text)) return null;
-  const words = text.toLowerCase().match(/\p{L}+/gu) ?? [];
+  // Normalize NFD combining marks and prevent Turkish 'İ'.toLowerCase() from producing 'i\u0307' (split by \p{L}+).
+  const words = text.replace(/İ/g, 'i').normalize('NFC').toLowerCase().match(/\p{L}+/gu) ?? [];
   const scores = Object.entries(COMMON)
     .map(([code, common]) => ({ code, n: words.filter((w) => common.has(w)).length }))
     .sort((a, b) => b.n - a.n);

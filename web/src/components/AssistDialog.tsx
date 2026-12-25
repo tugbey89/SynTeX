@@ -4,6 +4,7 @@ import {
   askProject,
   clearChat,
   isRunning,
+  isUndoing,
   markApplied,
   rewriteText,
   runningMessage,
@@ -69,14 +70,20 @@ function ChangedFile({ change: c }: { change: FileChange }) {
 }
 
 /** The files an agent changed, and the button that puts them back */
-function Changes({ turn: t, onUndo }: { turn: AgentTurn; onUndo: () => Promise<void> }) {
+function Changes({ turn: t, disabled, onUndo }: { turn: AgentTurn; disabled?: boolean; onUndo: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const undo = async () => {
+    if (busy || disabled) return;
     setBusy(true);
     setError(null);
-    await onUndo().catch((e) => setError((e as Error).message));
-    setBusy(false);
+    try {
+      await onUndo();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <div className="agent-changes">
@@ -85,7 +92,7 @@ function Changes({ turn: t, onUndo }: { turn: AgentTurn; onUndo: () => Promise<v
           {t.undone ? 'Undone' : 'Changed'}: {t.changes.length} {t.changes.length === 1 ? 'file' : 'files'}
         </span>
         {t.run && !t.undone && (
-          <button onClick={() => void undo()} disabled={busy} title="Put these files back as they were before this request">
+          <button onClick={() => void undo()} disabled={busy || disabled} title="Put these files back as they were before this request">
             Undo changes
           </button>
         )}
@@ -238,6 +245,7 @@ export function AssistDialog(props: Props) {
   const [routing, setRouting] = useState<{ status: AiStatus; agents: AgentInfo[] } | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const sending = useRef(false);
   /** Follow the answer as it comes, unless the user scrolled up to read */
   const follow = useRef(true);
   const agent = chatAgent(agents, settings);
@@ -245,9 +253,13 @@ export function AssistDialog(props: Props) {
   const busy = !!running || starting;
 
   useEffect(() => {
+    let live = true;
     Promise.all([api.aiStatus(), api.agents().catch(() => [] as AgentInfo[])])
-      .then(([status, all]) => setRouting({ status, agents: all }))
+      .then(([status, all]) => live && setRouting({ status, agents: all }))
       .catch(() => {});
+    return () => {
+      live = false;
+    };
   }, []);
   useEffect(() => {
     const el = list.current;
@@ -262,49 +274,71 @@ export function AssistDialog(props: Props) {
 
   const send = async () => {
     const request = message.trim();
-    if (!request || busy) return;
+    if (!request || busy || sending.current) return;
+    sending.current = true;
     setStarting(true);
     setError(null);
     try {
       await beforeSend();
     } catch (e) {
       setError(`Couldn't save: ${(e as Error).message}`);
+      sending.current = false;
       setStarting(false);
       return;
     }
-    follow.current = true;
-    setMessage('');
-    const count = about ? wordCount(about.text) : undefined;
-    if (agent) {
-      void sendToAgent(
-        project,
-        agent.name,
-        {
-          agent: agent.id,
-          model: settings.model[agent.id] || undefined,
-          effort: chosenEffort(agent, settings) || undefined,
-          message: request,
-          answerOnly,
-          file,
-          main,
-          selection: about ? { text: about.text, fromLine: about.fromLine, toLine: about.toLine } : undefined,
-        },
-        count,
-      );
-      if (!answerOnly) setAbout(null); // the agent may change that text
-    } else {
-      void askProject(project, request, file, about ? { text: about.text, words: count! } : undefined);
+    try {
+      follow.current = true;
+      setMessage('');
+      const count = about ? wordCount(about.text) : undefined;
+      if (agent) {
+        void sendToAgent(
+          project,
+          agent.name,
+          {
+            agent: agent.id,
+            model: settings.model[agent.id] || undefined,
+            effort: chosenEffort(agent, settings) || undefined,
+            message: request,
+            answerOnly,
+            file,
+            main,
+            selection: about ? { text: about.text, fromLine: about.fromLine, toLine: about.toLine } : undefined,
+          },
+          count,
+        );
+        if (!answerOnly) setAbout(null); // the agent may change that text
+      } else {
+        void askProject(project, request, file, about ? { text: about.text, words: count! } : undefined);
+      }
+    } finally {
+      sending.current = false;
+      setStarting(false);
     }
-    setStarting(false);
   };
 
-  const quickEdit = (action: RewriteAction) => {
+  const quickEdit = async (action: RewriteAction) => {
     const request = action === 'custom' ? message.trim() : actionLabel(action);
-    if (!about || !request) return;
-    if (action === 'custom') setMessage('');
-    follow.current = true;
-    void rewriteText(project, action, request, about);
-    input.current?.focus(); // for an instruction about the result
+    if (!about || !request || sending.current) return;
+    sending.current = true;
+    setStarting(true);
+    setError(null);
+    try {
+      await beforeSend();
+    } catch (e) {
+      setError(`Couldn't save: ${(e as Error).message}`);
+      sending.current = false;
+      setStarting(false);
+      return;
+    }
+    try {
+      if (action === 'custom') setMessage('');
+      follow.current = true;
+      void rewriteText(project, action, request, about);
+      input.current?.focus(); // for an instruction about the result
+    } finally {
+      sending.current = false;
+      setStarting(false);
+    }
   };
 
   const undo = async (t: AgentTurn) => {
@@ -400,7 +434,7 @@ export function AssistDialog(props: Props) {
         )}
         {chat.turns.map((t) => (
           <Turn key={t.id} turn={t} via={via('ask')} onOpenSettings={onOpenSettings}>
-            {t.kind === 'agent' && t.changes.length > 0 && <Changes turn={t} onUndo={() => undo(t)} />}
+            {t.kind === 'agent' && t.changes.length > 0 && <Changes turn={t} disabled={isRunning(chat) || isUndoing(t.id)} onUndo={() => undo(t)} />}
             {t.kind === 'rewrite' && <Rewrite turn={t} via={via(t.action)} onReplace={() => replace(t)} onStop={() => stop(t)} />}
           </Turn>
         ))}

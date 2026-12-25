@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type TranslateSettings } from '../api';
+import { clearFreeCaches } from './WordPopup';
 
 /** Read once per session; changed by the form below */
 let loaded: Promise<TranslateSettings> | null = null;
@@ -10,7 +11,7 @@ const n = (x: number) => x.toLocaleString('en-US');
  * The free translation service's daily limit, and a form to raise it by giving an email address
  * (MyMemory's `de` parameter). Shown at the bottom of the word and passage popups.
  */
-export function FreeLimit() {
+export function FreeLimit({ onUpdated }: { onUpdated?: () => void } = {}) {
   const [settings, setSettings] = useState<TranslateSettings | null>(null);
   const [editing, setEditing] = useState(false);
   const [email, setEmail] = useState('');
@@ -38,8 +39,10 @@ export function FreeLimit() {
     try {
       const s = await api.setTranslateEmail(value);
       loaded = Promise.resolve(s);
+      clearFreeCaches();
       setSettings(s);
       setEditing(false);
+      onUpdated?.();
     } catch (e) {
       setError((e as Error).message);
     } finally {

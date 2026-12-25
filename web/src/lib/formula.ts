@@ -39,7 +39,8 @@ export function parseFormula(m: { open: string; close: string; body: string; env
     // One label: shown in its own field (and written back right after \begin{equation})
     const labels = [...body.matchAll(/\\label\{([^}]*)\}/g)];
     if (labels.length === 1) {
-      body = dedent(body.replace(/[ \t]*\\label\{[^}]*\}[ \t]*\n?/, ''));
+      // Only remove the trailing newline when \label{...} occupies the whole line.
+      body = dedent(body.replace(/^[ \t]*\\label\{[^}]*\}[ \t]*(?:\n|$)/m, '').replace(/[ \t]*\\label\{[^}]*\}[ \t]*/, ''));
       return { ...base, mode: 'equation', body, label: labels[0][1] };
     }
     return { ...base, mode: 'equation', body };
@@ -70,8 +71,8 @@ export function buildFormula(body: string, mode: FormulaMode, label: string, sta
   }
 }
 
-/** Unnumbered stand-ins KaTeX knows, for previewing environments */
-const STANDIN: Record<string, string> = { multline: 'gather', flalign: 'align', eqnarray: 'align', alignat: 'align' };
+/** Unnumbered stand-ins KaTeX knows, for previewing environments (KaTeX supports alignat* directly) */
+const STANDIN: Record<string, string> = { multline: 'gather', flalign: 'align', eqnarray: 'align' };
 
 /** What the preview renders (KaTeX), and whether as a display formula. */
 export function previewTex(body: string, mode: FormulaMode, env?: string): { tex: string; display: boolean } {
@@ -89,7 +90,7 @@ export function previewTex(body: string, mode: FormulaMode, env?: string): { tex
 export function nextSlot(text: string, from: number, back = false): number | null {
   if (!text.includes(SLOT)) return null;
   if (back) {
-    const i = text.lastIndexOf(SLOT, from - 1);
+    const i = from > 0 ? text.lastIndexOf(SLOT, from - 1) : -1;
     return i >= 0 ? i : text.lastIndexOf(SLOT);
   }
   const i = text.indexOf(SLOT, from);

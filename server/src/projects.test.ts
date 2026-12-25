@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -94,4 +94,27 @@ test('the project menu can be cleared without touching the projects; opening one
   assert.deepEqual(await inMenu(), ['alpha', 'gamma']);
   await trashProject('epsilon');
   assert.deepEqual(JSON.parse(readFileSync(MENU_FILE, 'utf8')).hidden, []);
+});
+
+test('security: path traversal, symlink escape, and ancestor folder link are blocked', async () => {
+  const { safeJoin } = await import('./paths.ts');
+
+  // Path traversal in renameProject / trashProject must be rejected without touching outside/
+  await assert.rejects(renameProject('../outside', 'hijacked'));
+  await assert.rejects(trashProject('../outside'));
+  assert.ok(existsSync(join(root, 'outside', 'Thesis', 'thesis.tex')));
+
+  // Linking an ancestor of PROJECTS_DIR must be rejected
+  await assert.rejects(linkFolder(root));
+
+  // Symlinks pointing outside the project directory (existing and dangling) must be blocked by safeJoin
+  const projDir = join(root, 'projects', 'alpha');
+  const outsideFile = join(root, 'outside', 'secret.txt');
+  writeFileSync(outsideFile, 'secret');
+  if (process.platform !== 'win32') {
+    symlinkSync(outsideFile, join(projDir, 'escape-link.tex'));
+    symlinkSync(join(root, 'outside', 'does-not-exist.tex'), join(projDir, 'dangling-link.tex'));
+    assert.throws(() => safeJoin(projDir, 'escape-link.tex'), /escapes|outside/i);
+    assert.throws(() => safeJoin(projDir, 'dangling-link.tex'), /escapes|outside/i);
+  }
 });

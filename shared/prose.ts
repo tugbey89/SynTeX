@@ -1,5 +1,5 @@
 /** Which parts of LaTeX source aren't written language: a spell checker leaves them alone. */
-import { sourceParts, type Span } from './latexText.ts';
+import { maskSource, sourceParts, type Span } from './latexText.ts';
 
 /** Commands whose braced arguments are read as text; every other command's arguments are skipped. */
 const TEXT = new Set([
@@ -19,7 +19,8 @@ export function nonProse(text: string): Span[] {
     else if (to > from) out.push({ from, to });
   };
   const parts = sourceParts(text);
-  const skip = new Map([...parts.comments, ...parts.verbatim].map((s) => [s.from, s.to]));
+  const skips = [...parts.comments, ...parts.verbatim].sort((a, b) => a.from - b.from);
+  let skipIdx = 0;
   const group = (at: number, close: string): number => {
     let depth = 0;
     for (let i = at; i < text.length; i++) {
@@ -32,14 +33,18 @@ export function nonProse(text: string): Span[] {
     return -1;
   };
   let i = 0;
-  const begin = text.indexOf('\\begin{document}');
+  // Detect \begin{document} on masked source so `% \begin{document}` doesn't break preamble detection.
+  const begin = maskSource(text).indexOf('\\begin{document}');
   let inPreamble = begin >= 0;
+  /** End of an active preamble prose argument (like \title{...}) where commands/math are still scanned. */
+  let proseUntil = -1;
   while (i < text.length) {
     if (inPreamble && i >= begin) inPreamble = false;
-    const hidden = skip.get(i);
-    if (hidden !== undefined && hidden > i) {
-      add(i, hidden);
-      i = hidden;
+    while (skipIdx < skips.length && skips[skipIdx].to <= i) skipIdx++;
+    if (skipIdx < skips.length && i >= skips[skipIdx].from) {
+      const to = skips[skipIdx].to;
+      add(i, to);
+      i = to;
       continue;
     }
     const c = text[i];
@@ -56,7 +61,7 @@ export function nonProse(text: string): Span[] {
       continue;
     }
     if (c !== '\\') {
-      if (inPreamble) add(i, i + 1);
+      if (inPreamble && i >= proseUntil) add(i, i + 1);
       i++;
       continue;
     }
@@ -107,9 +112,9 @@ export function nonProse(text: string): Span[] {
     add(i, e);
     i = e;
     if (prose && inPreamble && text[e] === '{') {
-      // \title{…} in the preamble is text too
+      // \title{…} in the preamble is prose, but keep scanning inside it so nested commands/math are still skipped.
       const g = group(e, '}');
-      if (g > 0) i = g;
+      if (g > 0) proseUntil = Math.max(proseUntil, g);
     }
   }
   return out;
@@ -120,9 +125,14 @@ export function nonProse(text: string): Span[] {
     while (from > 0 && /[\p{L}}]/u.test(text[from - 1])) from--;
     let to = at;
     for (;;) {
-      const a = /^(?:\\["'`^~=.]\s?\{?\\?[a-zA-Z]?\}?|\\[a-zA-Z]{1,2}(?![a-zA-Z])\s?(?:\{\\?[a-zA-Z]?\})?|\p{L})/u.exec(text.slice(to, to + 12));
+      const a = /^(?:\\["'`^~=.]\s?\{?\\?[a-zA-Z]?\}?|\\[a-zA-Z]{1,2}(?![a-zA-Z])(?:\{\\?[a-zA-Z]?\}|\s)?|\p{L})/u.exec(text.slice(to, to + 12));
       if (!a) break;
       to += a[0].length;
+      // Trailing space terminates the word after macros like `\o `, `\aa `, `\ss `.
+      if (/\s$/.test(a[0])) {
+        to--;
+        break;
+      }
     }
     to = Math.max(to, at + 1);
     while (out.length && out.at(-1)!.from >= from) out.pop();

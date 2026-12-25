@@ -49,18 +49,27 @@ export function HistoryDialog({ project, path, current, onRestore, onClose }: Pr
   const [versions, setVersions] = useState<FileVersion[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(null);
-  const [now] = useState(current);
+  const [now, setNow] = useState(current);
   const load = useAsyncAction();
   const act = useAsyncAction();
 
-  const refresh = async (select?: string | null) => {
+  const refresh = async (select?: string | null, isCancelled?: () => boolean) => {
     const v = await api.history(project, path);
+    if (isCancelled?.()) return;
     setVersions(v);
     setSelected((s) => select ?? s ?? v[0]?.id ?? null);
   };
 
   useEffect(() => {
-    load.run(() => refresh());
+    let cancelled = false;
+    setNow(current());
+    setVersions(null);
+    setSelected(null);
+    setText(null);
+    void load.run(() => refresh(null, () => cancelled));
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project, path]);
 
@@ -86,7 +95,9 @@ export function HistoryDialog({ project, path, current, onRestore, onClose }: Pr
 
   const saveNow = () =>
     act.run(async () => {
-      const r = await api.saveVersion(project, path, current(), 'manual');
+      const latest = current();
+      setNow(latest);
+      const r = await api.saveVersion(project, path, latest, 'manual');
       await refresh(r.id);
     });
 

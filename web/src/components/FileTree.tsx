@@ -211,6 +211,7 @@ export function FileTree(props: Props) {
   // --- Keyboard on a row ----------------------------------------------------------
 
   const rowKeys = (e: KeyboardEvent<HTMLLIElement>, path: string, kind: Kind, items: () => MenuEntry[]) => {
+    if (e.target !== e.currentTarget) return;
     if (e.key === 'F2') props.onRename(path, kind);
     else if (e.key === 'Delete') props.onDelete(path, kind);
     else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) menuAt(e.currentTarget, items());

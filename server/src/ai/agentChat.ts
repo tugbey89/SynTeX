@@ -402,6 +402,8 @@ export async function undoChat(dir: string, id: string): Promise<{ undone: strin
   const run = runs.get(id);
   if (!run || run.project !== dir) throw new HttpError(404, "These changes can't be undone any more here; use the files' History.");
   if (working.has(dir)) throw new HttpError(409, 'An agent is working on this project. Wait for it to finish or stop it.');
+  // Delete before async file I/O so concurrent undo requests can't race on the same run.
+  runs.delete(id);
   const undone: string[] = [];
   const skipped: string[] = [];
   for (const c of run.changes) {
@@ -419,6 +421,5 @@ export async function undoChat(dir: string, id: string): Promise<{ undone: strin
     }
     undone.push(c.path);
   }
-  runs.delete(id);
   return { undone, skipped };
 }

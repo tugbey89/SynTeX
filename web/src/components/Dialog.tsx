@@ -8,12 +8,28 @@ interface DialogProps {
   wide?: boolean;
 }
 
+const dialogStack: symbol[] = [];
+
 export function Dialog({ title, onClose, children, footer, wide }: DialogProps) {
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const token = Symbol();
+    dialogStack.push(token);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (dialogStack[dialogStack.length - 1] !== token) return;
+      e.preventDefault();
+      closeRef.current();
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      const i = dialogStack.lastIndexOf(token);
+      if (i >= 0) dialogStack.splice(i, 1);
+    };
+  }, []);
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -30,15 +46,27 @@ export function Dialog({ title, onClose, children, footer, wide }: DialogProps) 
 export function useAsyncAction() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inFlight = useRef(0);
+  const lastRun = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const run = async (fn: () => Promise<void>) => {
+    const id = ++lastRun.current;
+    inFlight.current += 1;
     setBusy(true);
     setError(null);
     try {
       await fn();
     } catch (e) {
-      setError((e as Error).message);
+      if (mounted.current && lastRun.current === id) setError((e as Error).message);
     } finally {
-      setBusy(false);
+      inFlight.current = Math.max(0, inFlight.current - 1);
+      if (mounted.current && inFlight.current === 0) setBusy(false);
     }
   };
   return { busy, error, setError, run };
@@ -69,7 +97,10 @@ export function PromptDialog({ title, label, initial = '', placeholder, hint, co
     el.setSelectionRange(slash + 1, dot > slash ? dot : initial.length);
   }, [initial]);
 
-  const submit = () => value.trim() && run(() => onSubmit(value.trim()));
+  const submit = () => {
+    if (busy || !value.trim()) return;
+    void run(() => onSubmit(value.trim()));
+  };
 
   return (
     <Dialog

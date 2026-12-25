@@ -147,7 +147,11 @@ function drawPage(slot: PageSlot, current: () => boolean): Promise<void> {
   slot.task = task;
   const drawing = task.promise
     .then(async () => {
-      if (slot.task !== task || !current()) return;
+      if (slot.task !== task || !current()) {
+        canvas.width = canvas.height = 0;
+        page.cleanup();
+        return;
+      }
       slot.task = null;
       wrap.prepend(canvas);
       wrap.classList.remove('pending');
@@ -160,6 +164,8 @@ function drawPage(slot: PageSlot, current: () => boolean): Promise<void> {
     })
     .catch(() => {
       /* cancelled: the page was released or a newer PDF came */
+      canvas.width = canvas.height = 0;
+      page.cleanup();
     })
     .finally(() => {
       if (slot.drawing === drawing) slot.drawing = null;
@@ -222,13 +228,24 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   /** The hit to scroll to; zooming or compiling again only draws the marks */
   const scrollToHit = useRef(false);
 
-  /** The pages on screen, and what draws them as they come into view */
-  const shown = useRef<{ slots: PageSlot[]; observer: IntersectionObserver } | null>(null);
+  /** The pages on screen, what draws them as they come into view, and which loading task owns them */
+  const shown = useRef<{ slots: PageSlot[]; observer: IntersectionObserver; task: PDFDocumentLoadingTask | null } | null>(null);
+  /** True when a render was skipped because the PDF pane was hidden (TeX-only view) */
+  const needsRender = useRef(false);
+  /** Hover generation counter so late async citeGroup() resolutions can't pop up stale popups */
+  const hoverGen = useRef(0);
+  /** Active window drag listener cleanup (cleared on unmount) */
+  const dragCleanup = useRef<(() => void) | null>(null);
 
   const releaseShown = useCallback(() => {
-    shown.current?.observer.disconnect();
-    shown.current?.slots.forEach(releasePage);
+    const prev = shown.current;
+    if (!prev) return;
+    prev.observer.disconnect();
+    prev.slots.forEach(releasePage);
     shown.current = null;
+    if (prev.task && prev.task !== taskRef.current) {
+      void prev.task.destroy().catch(() => {});
+    }
   }, []);
 
   /**
@@ -240,9 +257,17 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     const host = pagesHost.current;
     const sc = scroller.current;
     if (!doc || !host || !sc) return;
+    const available = sc.clientWidth - 32;
+    // Pane is hidden (TeX-only view): defer rendering until ResizeObserver sees a real width.
+    if (available <= 0) {
+      needsRender.current = true;
+      return;
+    }
+    needsRender.current = false;
+    hoverGen.current++;
     const gen = ++generation.current;
     const current = () => gen === generation.current;
-    const available = sc.clientWidth - 32;
+    const renderTask = taskRef.current;
     const dpr = window.devicePixelRatio || 1;
     const layer = document.createElement('div');
     layer.className = 'pdf-pages';
@@ -311,10 +336,26 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
       { root: sc, rootMargin: DRAW_MARGIN },
     );
     slots.forEach((s) => observer.observe(s.wrap));
-    shown.current = { slots, observer };
+    shown.current = { slots, observer, task: renderTask };
   }, [zoom, releaseShown]);
 
-  useEffect(() => releaseShown, [releaseShown]);
+  // Full cleanup on unmount: release live pages, cancel drag listeners, and destroy PDFDocumentLoadingTask.
+  useEffect(() => {
+    return () => {
+      generation.current++;
+      dragCleanup.current?.();
+      clearTimeout(openTimer.current);
+      clearTimeout(closeTimer.current);
+      releaseShown();
+      docRef.current = null;
+      glyphs.current = null;
+      citeOrder.current = null;
+      if (taskRef.current) {
+        void taskRef.current.destroy().catch(() => {});
+        taskRef.current = null;
+      }
+    };
+  }, [releaseShown]);
 
   useEffect(() => {
     if (!url) {
@@ -323,9 +364,11 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
       releaseShown();
       pagesHost.current?.replaceChildren();
       docRef.current = null;
-      void taskRef.current?.destroy();
+      void taskRef.current?.destroy().catch(() => {});
       taskRef.current = null;
       glyphs.current = null;
+      citeOrder.current = null;
+      needsRender.current = false;
       setPageCount(0);
       setError(null);
       setCite(null);
@@ -340,18 +383,21 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     const task = getDocument({ url, disableFontFace: true });
     task.promise
       .then((doc) => {
-        if (cancelled) return task.destroy();
+        if (cancelled) return task.destroy().catch(() => {});
         const oldTask = taskRef.current;
         docRef.current = doc;
         taskRef.current = task;
+        // Destroy oldTask now ONLY if shown.current isn't still referencing its pages; otherwise releaseShown destroys it.
+        if (oldTask && shown.current?.task !== oldTask) void oldTask.destroy().catch(() => {});
         setPageCount(doc.numPages);
         setDocVersion((v) => v + 1);
         setError(null);
-        return render().finally(() => oldTask?.destroy());
+        return render();
       })
       .catch((e: Error) => !cancelled && setError(e.message));
     return () => {
       cancelled = true;
+      if (taskRef.current !== task) void task.destroy().catch(() => {});
     };
     // render is deliberately not a dependency: zoom changes are handled by the effect below
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -443,8 +489,10 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     const sc = scroller.current;
     const host = pagesHost.current;
     if (!sc || !host) return;
+    const gen = ++hoverGen.current;
     const els = [...host.querySelectorAll<HTMLElement>(`.pdf-link[data-group="${el.dataset.group}"]`)];
     const links = await citeGroup(els);
+    if (gen !== hoverGen.current || !el.isConnected) return;
     const s = sc.getBoundingClientRect();
     const r = el.getBoundingClientRect();
     const width = Math.min(460, sc.clientWidth - 16);
@@ -461,6 +509,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   };
 
   const scheduleClose = () => {
+    hoverGen.current++;
     clearTimeout(closeTimer.current);
     closeTimer.current = window.setTimeout(() => setCite(null), CITE_CLOSE_MS);
   };
@@ -468,6 +517,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   const onMouseOver = (e: React.MouseEvent) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>('.pdf-link[data-cite]');
     if (!el || !lookupCite) return;
+    hoverGen.current++;
     clearTimeout(closeTimer.current);
     clearTimeout(openTimer.current);
     // With a popup already open, moving to another citation switches at once
@@ -573,28 +623,41 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [finding, query, docVersion]);
 
-  // Draw the marks; the pages keep them while they're laid out
+  // Draw search highlight boxes only when hits or page layout change (not on every next/prev step).
   useEffect(() => {
     const host = pagesHost.current;
-    const sc = scroller.current;
-    if (!host || !sc) return;
+    if (!host) return;
     host.querySelectorAll('.pdf-find').forEach((el) => el.remove());
-    let current: HTMLElement | null = null;
     hits.forEach((h, i) => {
       const wrap = host.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${h.page}"]`);
       if (!wrap) return;
       const k = Number(wrap.dataset.scale);
       for (const b of h.boxes) {
         const el = document.createElement('div');
-        el.className = `pdf-find${i === hit ? ' current' : ''}`;
+        el.className = 'pdf-find';
+        el.dataset.hit = String(i);
         el.style.left = `${b.x * k - 1}px`;
         el.style.top = `${b.y * k}px`;
         el.style.width = `${b.w * k + 2}px`;
         el.style.height = `${b.h * k}px`;
         wrap.appendChild(el);
-        if (i === hit) current ??= el;
       }
     });
+  }, [hits, layoutVersion]);
+
+  // Toggle `.current` and scroll to the active hit without rebuilding all DOM nodes.
+  useEffect(() => {
+    const host = pagesHost.current;
+    const sc = scroller.current;
+    if (!host || !sc) return;
+    host.querySelectorAll('.pdf-find.current').forEach((el) => el.classList.remove('current'));
+    let current: HTMLElement | null = null;
+    if (hits.length) {
+      host.querySelectorAll<HTMLElement>(`.pdf-find[data-hit="${hit}"]`).forEach((el) => {
+        el.classList.add('current');
+        current ??= el;
+      });
+    }
     if (current && scrollToHit.current) {
       const r = (current as HTMLElement).getBoundingClientRect();
       const s = sc.getBoundingClientRect();
@@ -609,13 +672,12 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     setHit((h) => (h + by + hits.length) % hits.length);
   };
 
-  /** Marks the boxes (page points) on the page; returns where a popup below (or above) them goes */
-  const markAndPlace = (wrap: HTMLElement, boxes: Box[]): PopupPos | null => {
-    const sc = scroller.current;
-    if (!sc || !boxes.length) return null;
+  /** Draws highlight boxes without forcing layout reads (used during mousemove drag). */
+  const markBoxes = (wrap: HTMLElement, boxes: Box[]): HTMLElement[] => {
     pagesHost.current?.querySelectorAll('.pdf-word-mark').forEach((el) => el.remove());
+    if (!boxes.length) return [];
     const k = Number(wrap.dataset.scale);
-    const marks = boxes.map((b) => {
+    return boxes.map((b) => {
       const el = document.createElement('div');
       el.className = 'pdf-word-mark';
       el.style.left = `${b.x * k - 1}px`;
@@ -625,6 +687,13 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
       wrap.appendChild(el);
       return el;
     });
+  };
+
+  /** Marks the boxes (page points) on the page; returns where a popup below (or above) them goes */
+  const markAndPlace = (wrap: HTMLElement, boxes: Box[]): PopupPos | null => {
+    const sc = scroller.current;
+    if (!sc || !boxes.length) return null;
+    const marks = markBoxes(wrap, boxes);
     const s = sc.getBoundingClientRect();
     const r = marks[0].getBoundingClientRect();
     const width = Math.min(440, sc.clientWidth - 16);
@@ -721,12 +790,16 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
       if (!d.glyphs || d.a < 0 || !d.wrap.isConnected) return;
       const [px, py] = pagePoint(d.wrap, ev.clientX, ev.clientY);
       d.sel = selectRange(d.glyphs, d.a, glyphNear(d.glyphs, px, py));
-      if (d.sel) markAndPlace(d.wrap, d.sel.boxes);
+      if (d.sel) markBoxes(d.wrap, d.sel.boxes);
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      if (dragCleanup.current === cleanup) dragCleanup.current = null;
       drag.current = null;
+    };
+    const onUp = () => {
+      cleanup();
       if (!d.moved) return;
       skipClick.current = true;
       window.setTimeout(() => (skipClick.current = false), 0);
@@ -744,6 +817,8 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
       const sentence = WORD_RE.test(one) ? sentenceAround(d.glyphs, sel.start, sel.end) : undefined;
       setPassage({ source: languageOf(sel.text, d.glyphs), selection: { text: sel.text, page: Number(d.wrap.dataset.page), sentence, boxes: sel.boxes }, pos, plain });
     };
+    dragCleanup.current?.();
+    dragCleanup.current = cleanup;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };
@@ -788,14 +863,17 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
       // Moving the split shifts the pages by fractions of a pixel even when no re-render is due.
       if (pagesHost.current) snapToPixels(pagesHost.current);
       // Hidden (only the TeX side shown): keep the pages as they are until it's back.
-      if (sc.clientWidth === 0) return;
-      if (Math.abs(sc.clientWidth - lastWidth) < 4) return;
+      if (sc.clientWidth <= 32) return;
+      if (!needsRender.current && Math.abs(sc.clientWidth - lastWidth) < 4) return;
       lastWidth = sc.clientWidth;
       clearTimeout(t);
       t = window.setTimeout(() => render(), 150);
     });
     ro.observe(sc);
-    return () => ro.disconnect();
+    return () => {
+      clearTimeout(t);
+      ro.disconnect();
+    };
   }, [render]);
 
   return (

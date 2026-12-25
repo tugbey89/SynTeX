@@ -21,7 +21,10 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
   useLayoutEffect(() => {
     const el = ref.current!;
     const r = el.getBoundingClientRect();
-    setPos({ x: Math.min(x, window.innerWidth - r.width - 4), y: Math.min(y, window.innerHeight - r.height - 4) });
+    setPos({
+      x: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)),
+      y: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)),
+    });
     el.querySelector<HTMLButtonElement>('button')?.focus();
   }, [x, y]);
 
@@ -30,7 +33,10 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
       if (!ref.current?.contains(e.target as Node)) onClose();
     };
     const key = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
     };
     window.addEventListener('mousedown', down, true);
     window.addEventListener('keydown', key, true);

@@ -124,15 +124,43 @@ export function hideComments(onReveal: () => void): Extension {
     return b.finish();
   };
 
+  const hasComment = (doc: EditorState['doc'], lineNo: number) => lineNo >= 1 && lineNo <= doc.lines && commentStart(doc.line(lineNo).text) >= 0;
+
   const field = StateField.define<DecorationSet>({
     create: build,
     update(deco, tr) {
-      if (tr.docChanged) return build(tr.state);
+      if (tr.docChanged) {
+        // Fast-path: single-line edits that neither introduce newlines nor touch a line with `%`
+        // can just map existing decorations in O(log N) instead of rescanning all doc.lines.
+        let needsRebuild = false;
+        tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+          if (needsRebuild) return;
+          if (inserted.lines > 1 || tr.startState.doc.lineAt(fromA).number !== tr.startState.doc.lineAt(toA).number) {
+            needsRebuild = true;
+            return;
+          }
+          const oldLine = tr.startState.doc.lineAt(fromA).number;
+          const newLine = tr.state.doc.lineAt(fromB).number;
+          if (hasComment(tr.startState.doc, oldLine) || hasComment(tr.state.doc, newLine)) needsRebuild = true;
+        });
+        if (!needsRebuild) {
+          const oldLines = tr.startState.selection.ranges.map((r) => tr.startState.doc.lineAt(r.head).number);
+          const newLines = tr.state.selection.ranges.map((r) => tr.state.doc.lineAt(r.head).number);
+          if (oldLines.join() !== newLines.join()) {
+            needsRebuild =
+              oldLines.some((n) => hasComment(tr.startState.doc, n)) || newLines.some((n) => hasComment(tr.state.doc, n));
+          }
+        }
+        return needsRebuild ? build(tr.state) : deco.map(tr.changes);
+      }
       if (tr.selection) {
         const doc = tr.state.doc;
-        const before = tr.startState.selection.ranges.map((r) => tr.startState.doc.lineAt(r.head).number).join();
-        const after = tr.state.selection.ranges.map((r) => doc.lineAt(r.head).number).join();
-        if (before !== after) return build(tr.state);
+        const before = tr.startState.selection.ranges.map((r) => tr.startState.doc.lineAt(r.head).number);
+        const after = tr.state.selection.ranges.map((r) => doc.lineAt(r.head).number);
+        if (before.join() !== after.join()) {
+          // Only rebuild if the cursor left or entered a line containing a comment.
+          if (before.some((n) => hasComment(doc, n)) || after.some((n) => hasComment(doc, n))) return build(tr.state);
+        }
       }
       return deco;
     },

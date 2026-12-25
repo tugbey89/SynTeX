@@ -22,15 +22,41 @@ interface Props {
 }
 
 /** Looked-up words, kept for the session so clicking a word again is instant */
+const MAX_CACHE = 300;
 const lookups = new Map<string, Promise<WordLookup>>();
 const explanations = new Map<string, Promise<WordExplanation>>();
+const freeCaches = new Set<Map<string, unknown>>([lookups]);
 
-export function cached<T>(map: Map<string, Promise<T>>, id: string, load: () => Promise<T>): Promise<T> {
+export function registerFreeCache(map: Map<string, unknown>) {
+  freeCaches.add(map);
+}
+
+export function clearFreeCaches() {
+  for (const map of freeCaches) map.clear();
+}
+
+export function cached<T>(
+  map: Map<string, Promise<T>>,
+  id: string,
+  load: () => Promise<T>,
+  shouldCache?: (value: T) => boolean,
+): Promise<T> {
   let p = map.get(id);
   if (!p) {
     p = load();
-    // A failure (offline, no key) is tried again the next time
-    p.catch(() => map.delete(id));
+    // A failure (offline, no key) or uncacheable transient error payload is tried again next time
+    p.then(
+      (v) => {
+        if (shouldCache && !shouldCache(v) && map.get(id) === p) map.delete(id);
+      },
+      () => {
+        if (map.get(id) === p) map.delete(id);
+      },
+    );
+    if (map.size >= MAX_CACHE) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
     map.set(id, p);
   }
   return p;
@@ -51,6 +77,7 @@ export function WordPopup({ word, context, source, pos, ask, selection, onClose 
   const [aiState, setAiState] = useState<'idle' | 'loading' | 'error'>('idle');
   const [aiError, setAiError] = useState('');
   const [alwaysAi, setAlwaysAi] = useState(() => localStorage.getItem(ALWAYS_AI) === '1');
+  const [retryTick, setRetryTick] = useState(0);
 
   /** Counts what is being looked up: an AI answer for an earlier text or language is dropped */
   const run = useRef(0);
@@ -62,7 +89,12 @@ export function WordPopup({ word, context, source, pos, ask, selection, onClose 
     setLookupError(null);
     setAi(null);
     setAiState('idle');
-    cached(lookups, `${source}|${target}|${word.toLowerCase()}`, () => api.dictionary(word, source, target))
+    cached(
+      lookups,
+      `${source}|${target}|${word.toLowerCase()}`,
+      () => api.dictionary(word, source, target),
+      (r) => !r.errors.translation && !r.errors.english,
+    )
       .then((r) => live && setLookup(r))
       .catch((e: Error) => live && setLookupError(e.message));
     if (localStorage.getItem(ALWAYS_AI) === '1') askAi();
@@ -71,7 +103,7 @@ export function WordPopup({ word, context, source, pos, ask, selection, onClose 
     };
     // askAi reads only word, context and target
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [word, context, source, target]);
+  }, [word, context, source, target, retryTick]);
 
   function askAi() {
     const id = run.current;
@@ -91,7 +123,12 @@ export function WordPopup({ word, context, source, pos, ask, selection, onClose 
   }
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        onClose();
+      }
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
@@ -199,7 +236,7 @@ export function WordPopup({ word, context, source, pos, ask, selection, onClose 
             )}
           </div>
         )}
-        <FreeLimit />
+        <FreeLimit onUpdated={() => setRetryTick((n) => n + 1)} />
         {ask && <PdfAnswers ask={ask} selection={selection} />}
       </div>
 

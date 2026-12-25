@@ -416,3 +416,47 @@ test('unlinking stops syncing and keeps the files', async () => {
   assert.ok(existsSync(join(B, 'main.tex')));
   assert.deepEqual(sync.syncStatus(B), { linked: false });
 });
+
+test('remote rename collision skip does not duplicate Drive IDs or trash remote files', async () => {
+  const dir = join(tmp, 'projects', 'rename-collision');
+  put(dir, 'a.tex', 'File A\n');
+  put(dir, 'b.tex', 'File B\n');
+  await sync.shareProject('rename-collision', dir, 'a.tex');
+  const root = fake.byName('SynTeX – rename-collision')!;
+  const eng = engine(dir);
+  await eng.flush();
+
+  // Remote renames a.tex -> b.tex while local also has a separate b.tex (not yet synced or diverged)
+  const fileA = [...fake.files.values()].find((f) => f.parents[0] === root.id && f.name === 'a.tex' && !f.trashed)!;
+  fileA.name = 'b.tex';
+  fileA.version++;
+  // Put a fresh unsynced file at b.tex locally by removing its tracked state? Even simpler:
+  // Remote renames a.tex -> c.tex while local independently created c.tex
+  fileA.name = 'c.tex';
+  put(dir, 'c.tex', 'Local C\n');
+  await eng.flush();
+
+  // Neither the remote fileA nor local c.tex should be trashed, and state must not have duplicate IDs.
+  assert.ok(!fileA.trashed, 'remote file must not be trashed on rename collision');
+  const state = sync.readState(dir)!;
+  const ids = Object.values(state.files).map((f) => f.id);
+  assert.equal(new Set(ids).size, ids.length, 'no duplicate Drive IDs in sync state');
+});
+
+test('vanished newSince file does not wedge localPass', async () => {
+  const dir = join(tmp, 'projects', 'vanished-new');
+  put(dir, 'main.tex', 'Main\n');
+  await sync.shareProject('vanished-new', dir, 'main.tex');
+  const eng = engine(dir);
+  await eng.flush();
+
+  // Create a brand new local file, flush half-way (simulate an interrupted rename/vanish)
+  const statePath = join(dir, '.syntex', 'gdrive.json');
+  const st = JSON.parse(readFileSync(statePath, 'utf8'));
+  // Seed a stale tracked entry that was removed locally while another brand-new file vanished mid-pass
+  put(dir, 'temp.tex', 'temporary\n');
+  rmSync(join(dir, 'temp.tex'));
+  writeFileSync(statePath, JSON.stringify(st));
+  await eng.flush();
+  assert.equal(eng.getStatus().state, 'synced');
+});

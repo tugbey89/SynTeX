@@ -62,11 +62,14 @@ async function entries(dir: string): Promise<{ id: string; kind: VersionKind; st
   const found = (await readdir(dir)).map((name) => [name, ID_RE.exec(name)] as const).filter(([, m]) => m);
   const out = await Promise.all(
     found.map(async ([name, m]) => {
-      const s = await stat(join(dir, name));
+      const s = await stat(join(dir, name)).catch(() => null);
+      if (!s) return null;
       return { id: name, kind: m![2] as VersionKind, start: Number(m![1]), time: s.mtimeMs, size: s.size };
     }),
   );
-  return out.sort((a, b) => b.time - a.time || b.start - a.start);
+  return out
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+    .sort((a, b) => b.time - a.time || b.start - a.start);
 }
 
 /** Line counts of versions already read (path → size, time, lines), so the list doesn't reread them all. */
@@ -132,8 +135,10 @@ export async function recordVersion(
   const d = new Date(now);
   await utimes(join(dir, id), d, d);
   // Keep the newest MAX_AUTO automatic versions; manual, original and restore versions stay.
-  const autos = list.filter((e) => e.kind === 'auto');
-  for (const old of autos.slice(MAX_AUTO - 1)) await rm(join(dir, old.id), { force: true });
+  if (kind === 'auto') {
+    const autos = list.filter((e) => e.kind === 'auto');
+    for (const old of autos.slice(MAX_AUTO - 1)) await rm(join(dir, old.id), { force: true });
+  }
   return id;
 }
 
@@ -160,19 +165,22 @@ export async function keepOriginal(projectDir: string, rel: string, fullPath: st
 export async function listVersions(projectDir: string, rel: string): Promise<Version[]> {
   const dir = historyDir(projectDir, rel);
   const list = await entries(dir);
-  return Promise.all(
+  const out = await Promise.all(
     list.map(async (e) => {
       const full = join(dir, e.id);
       const known = lineCounts.get(full);
       let lines = known && known.size === e.size && known.time === e.time ? known.lines : -1;
       if (lines < 0) {
-        lines = countLines(await readFile(full));
+        const buf = await readFile(full).catch(() => null);
+        if (!buf) return null;
+        lines = countLines(buf);
         if (lineCounts.size >= MAX_LINE_COUNTS) lineCounts.clear();
         lineCounts.set(full, { size: e.size, time: e.time, lines });
       }
       return { id: e.id, kind: e.kind, time: e.time, size: e.size, lines };
     }),
   );
+  return out.filter((v): v is Version => v !== null);
 }
 
 /** Lines in a UTF-8 text, counted on its bytes ("\n" is never part of another character). */

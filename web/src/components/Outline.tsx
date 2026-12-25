@@ -21,6 +21,8 @@ export function Outline({ items, current, onOpen, onShowInPdf, pdfReady }: Props
   const [open, setOpen] = useState(() => localStorage.getItem(OPEN_KEY) !== '0');
   const [height, setHeight] = useState(() => Number(localStorage.getItem(HEIGHT_KEY)) || 220);
   const list = useRef<HTMLUListElement>(null);
+  const dragCleanup = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanup.current?.(), []);
 
   // Keep the highlighted heading in view as the cursor moves.
   useEffect(() => {
@@ -35,6 +37,7 @@ export function Outline({ items, current, onOpen, onShowInPdf, pdfReady }: Props
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
+    dragCleanup.current?.();
     const startY = e.clientY;
     const startH = height;
     const column = (e.currentTarget as HTMLElement).closest('.sidebar') as HTMLElement | null;
@@ -44,15 +47,22 @@ export function Outline({ items, current, onOpen, onShowInPdf, pdfReady }: Props
       h = Math.min(max, Math.max(60, startH + startY - ev.clientY));
       setHeight(h);
     };
-    const up = () => {
+    const cleanup = () => {
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
+      window.removeEventListener('blur', up);
       document.body.classList.remove('dragging-row');
+      dragCleanup.current = null;
+    };
+    const up = () => {
+      cleanup();
       localStorage.setItem(HEIGHT_KEY, String(Math.round(h)));
     };
+    dragCleanup.current = cleanup;
     document.body.classList.add('dragging-row');
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
+    window.addEventListener('blur', up);
   };
 
   const top = items.length ? Math.min(...items.map((i) => i.level)) : 0;

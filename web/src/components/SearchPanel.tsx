@@ -29,7 +29,14 @@ export function SearchPanel({ texts, version, start, onOpen, onReplace }: Props)
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [all, setAll] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [scanVersion, setScanVersion] = useState(version);
   const input = useRef<HTMLInputElement>(null);
+
+  // Debounce document edit re-scans so typing doesn't synchronously scan every file on each keystroke.
+  useEffect(() => {
+    const id = window.setTimeout(() => setScanVersion(version), 250);
+    return () => window.clearTimeout(id);
+  }, [version]);
 
   useEffect(() => {
     if (start?.text) {
@@ -65,10 +72,11 @@ export function SearchPanel({ texts, version, start, onOpen, onReplace }: Props)
     }
     return { groups, total: Math.min(total, MAX_MATCHES), more: total > MAX_MATCHES, error: null, re };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, version, texts]);
+  }, [query, scanVersion, texts]);
 
+  const stale = typed !== query.text;
   const replace = async (files: string[], only?: number) => {
-    if (!re || busy) return;
+    if (!re || busy || stale) return;
     const next = new Map<string, string>();
     let count = 0;
     for (const file of files) {
@@ -118,7 +126,7 @@ export function SearchPanel({ texts, version, start, onOpen, onReplace }: Props)
             <span className="icon-btn" />
             <div className="search-input">
               <input value={replacement} placeholder="Replace with" aria-label="Replace with" spellCheck={false} onChange={(e) => setReplacement(e.target.value)} />
-              <button className="search-all" disabled={!total || busy || more} title={more ? 'Too many matches to replace at once' : 'Replace in every file'} onClick={() => void replace(groups.map((g) => g.file))}>
+              <button className="search-all" disabled={!total || busy || more || stale} title={more ? 'Too many matches to replace at once' : 'Replace in every file'} onClick={() => void replace(groups.map((g) => g.file))}>
                 Replace all
               </button>
             </div>
@@ -147,7 +155,7 @@ export function SearchPanel({ texts, version, start, onOpen, onReplace }: Props)
               {replacing && (
                 <button
                   className="link"
-                  disabled={busy}
+                  disabled={busy || stale}
                   onClick={(e) => {
                     e.stopPropagation();
                     void replace([file]);
@@ -166,14 +174,16 @@ export function SearchPanel({ texts, version, start, onOpen, onReplace }: Props)
                     <span className="search-text">
                       {lead(m.before)}
                       <mark className={replacing && replacement ? 'gone' : ''}>{m.match}</mark>
-                      {replacing && replacement && <ins>{query.regex ? replaceMatches(m.match, re!, replacement, true).text : replacement}</ins>}
+                      {replacing && replacement && (
+                        <ins>{query.regex ? replaceMatches(texts().get(file)?.slice(m.from, m.to) ?? m.match, re!, replacement, true).text : replacement}</ins>
+                      )}
                       {m.after}
                     </span>
                     {replacing && (
                       <button
                         className="icon-btn"
                         title="Replace this one"
-                        disabled={busy}
+                        disabled={busy || stale}
                         onClick={(e) => {
                           e.stopPropagation();
                           void replace([file], m.from);

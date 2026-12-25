@@ -55,10 +55,38 @@ function isEvent(e: unknown): e is NoteEvent {
   return true;
 }
 
+function sanitizeEvent(event: NewNoteEvent, id: string, now: number): NoteEvent | null {
+  if (!event || typeof event !== 'object') return null;
+  const base = { id, at: now, by: event.by, thread: event.type === 'note' ? id : event.thread };
+  switch (event.type) {
+    case 'note': {
+      const a = event.anchor;
+      if (!a || typeof a !== 'object') return null;
+      return {
+        ...base,
+        type: 'note',
+        file: event.file,
+        text: event.text,
+        anchor: { quote: a.quote, before: a.before, after: a.after, line: a.line },
+      };
+    }
+    case 'reply':
+      return { ...base, type: 'reply', text: event.text };
+    case 'move':
+      return { ...base, type: 'move', file: event.file };
+    case 'resolve':
+    case 'reopen':
+    case 'delete':
+      return { ...base, type: event.type };
+    default:
+      return null;
+  }
+}
+
 export async function addNote(dir: string, event: NewNoteEvent, now = Date.now()): Promise<NoteEvent> {
   const id = `${String(now).padStart(13, '0')}-${randomBytes(6).toString('hex').slice(0, 8)}`;
-  const e = { ...event, id, at: now, thread: event.type === 'note' ? id : event.thread } as NoteEvent;
-  if (!isEvent(e)) throw new HttpError(400, 'Not a note, or it is too long');
+  const e = sanitizeEvent(event, id, now);
+  if (!e || !isEvent(e)) throw new HttpError(400, 'Not a note, or it is too long');
   if ((e.type === 'note' || e.type === 'reply') && !e.text.trim()) throw new HttpError(400, 'The note is empty');
   if (e.type !== 'note' && !noteThreads(await readNotes(dir)).some((t) => t.id === e.thread)) throw new HttpError(404, 'That note is gone');
   await mkdir(join(dir, NOTES_DIR), { recursive: true });

@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { agentChoice } from '../agents.ts';
+import { agentChoice, splitLevel } from '../agents.ts';
 import { writeJson } from '../jsonFile.ts';
 import { CONFIG_DIR, HttpError } from '../paths.ts';
 
@@ -261,7 +261,10 @@ export async function setApiKey(provider: Provider, key: string | null) {
     if (value) s[KEY_FIELD[provider]] = value;
     else delete s[KEY_FIELD[provider]];
   });
-  if (provider === 'anthropic') cached = null;
+  if (provider === 'anthropic') {
+    clientVersion++;
+    cached = null;
+  }
 }
 
 /** The key for OpenAI or Gemini: saved in settings, else from the environment. */
@@ -318,6 +321,8 @@ export function validRoute(r: unknown): AiRoute | null {
   if (o?.via !== 'agent') return null;
   const choice = agentChoice(o.agent, o.model, o.effort);
   if (!choice || (o.model !== undefined && o.model !== '' && !choice.model)) return null;
+  const levelled = !!(choice.agent.levelInName && choice.model && splitLevel(choice.model, choice.agent.efforts).level);
+  if (o.effort !== undefined && o.effort !== '' && !choice.effort && !levelled && choice.agent.efforts.length > 0) return null;
   return { via: 'agent', agent: choice.agent.id, ...(choice.model && { model: choice.model }), ...(choice.effort && { effort: choice.effort }) };
 }
 
@@ -350,14 +355,17 @@ export async function requestParams(task: AiTask, chosen?: ModelId) {
 }
 
 let cached: Anthropic | null = null;
+let clientVersion = 0;
 
 export async function getClient(): Promise<Anthropic> {
   if (cached) return cached;
+  const v = clientVersion;
   if (!(await credentialSource('anthropic'))) throw notConnected('anthropic');
   const { anthropicApiKey } = await readSettings();
   // Without a key in settings, the SDK uses the environment variable or the `ant auth login` profile.
-  cached = anthropicApiKey ? new Anthropic({ apiKey: anthropicApiKey }) : new Anthropic();
-  return cached;
+  const client = anthropicApiKey ? new Anthropic({ apiKey: anthropicApiKey }) : new Anthropic();
+  if (clientVersion === v) cached = client;
+  return client;
 }
 
 /** Turns SDK errors into messages to show the user. */

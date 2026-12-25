@@ -37,7 +37,7 @@ const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
 export const agentName = (route: AgentRoute) => agentChoice(route.agent, route.model, route.effort)?.agent.name ?? route.agent;
 
 /** Streams the agent's answer as it prints it. */
-export async function* runAgent(route: AgentRoute, message: string): AsyncGenerator<string> {
+export async function* runAgent(route: AgentRoute, message: string, signal?: AbortSignal): AsyncGenerator<string> {
   const choice = agentChoice(route.agent, route.model, route.effort);
   if (!choice) throw new HttpError(400, `Unknown agent: ${route.agent}`);
   const name = choice.agent.name;
@@ -52,7 +52,7 @@ export async function* runAgent(route: AgentRoute, message: string): AsyncGenera
       await writeFile(join(cwd, 'request.md'), message);
       prompt = 'Read the whole file request.md in the current folder and do exactly what it asks (reading that file is the only tool use needed). Reply with what it asks for only.';
     }
-    yield* agentProcess({ name, args: agentPrintArgs(choice, defaultShell()), env: agentEnv(choice, prompt), cwd, timeoutMs: TIMEOUT_MS });
+    yield* agentProcess({ name, args: agentPrintArgs(choice, defaultShell()), env: agentEnv(choice, prompt), cwd, timeoutMs: TIMEOUT_MS, signal });
   } finally {
     await rm(cwd, { recursive: true, force: true }).catch(() => {});
   }
@@ -87,6 +87,7 @@ export async function* agentProcess({ name, args, env, cwd, timeoutMs, signal }:
     child.on('close', (code) => resolve(code));
   });
   exited.catch(() => {}); // reported where it's awaited
+  let killTimer: ReturnType<typeof setTimeout> | null = null;
   const stop = () => {
     if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
     try {
@@ -96,13 +97,30 @@ export async function* agentProcess({ name, args, env, cwd, timeoutMs, signal }:
     } catch {
       /* already gone */
     }
+    if (!win && !killTimer) {
+      killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
+          try {
+            process.kill(-child.pid, 'SIGKILL');
+          } catch {
+            /* already gone */
+          }
+        }
+        child.stdout.destroy();
+      }, 2500);
+      killTimer.unref();
+    }
   };
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
     stop();
   }, timeoutMs);
-  signal?.addEventListener('abort', stop);
+  const onAbort = () => {
+    stop();
+    child.stdout.destroy();
+  };
+  signal?.addEventListener('abort', onAbort);
   let errors = '';
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (d: string) => {
@@ -112,11 +130,16 @@ export async function* agentProcess({ name, args, env, cwd, timeoutMs, signal }:
   try {
     child.stdout.setEncoding('utf8');
     let any = false;
-    for await (const chunk of child.stdout as AsyncIterable<string>) {
-      const text = chunk.replace(ANSI, '').replace(/\r/g, '');
-      if (!text) continue;
-      any = true;
-      yield text;
+    try {
+      for await (const chunk of child.stdout as AsyncIterable<string>) {
+        const text = chunk.replace(ANSI, '').replace(/\r/g, '');
+        if (!text) continue;
+        any = true;
+        yield text;
+      }
+    } catch (e) {
+      // Destroying stdout on abort/timeout can raise a premature close error; handle below.
+      if (!signal?.aborted && !timedOut) throw e;
     }
     const code = await exited;
     if (signal?.aborted) return;
@@ -131,8 +154,20 @@ export async function* agentProcess({ name, args, env, cwd, timeoutMs, signal }:
     }
   } finally {
     clearTimeout(timer);
-    signal?.removeEventListener('abort', stop);
+    signal?.removeEventListener('abort', onAbort);
     stop(); // the request was cancelled (dialog closed) while it was still running
+    if (child.exitCode === null && child.signalCode === null) {
+      let grace: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        exited.catch(() => null),
+        new Promise((r) => {
+          grace = setTimeout(r, 3000);
+          grace.unref();
+        }),
+      ]);
+      clearTimeout(grace);
+    }
+    if (killTimer) clearTimeout(killTimer);
   }
 }
 

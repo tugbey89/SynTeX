@@ -137,12 +137,16 @@ export function ConvertDialog({ project, main, images, files, beforeAnalyse, onO
   /** The newest preview asked for: an answer for an earlier choice of journal isn't shown */
   const asked = useRef(0);
   useEffect(() => {
+    let live = true;
     void analyse.run(async () => {
-      const list = api.journals().then(setJournals);
+      const list = api.journals().then((j) => live && setJournals(j));
       await beforeAnalyse();
       await list;
-      setSaved(true);
+      if (live) setSaved(true);
     });
+    return () => {
+      live = false;
+    };
     // only on open
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -161,6 +165,7 @@ export function ConvertDialog({ project, main, images, files, beforeAnalyse, onO
     if (!saved) return;
     setDone(null);
     setOverwrite(false);
+    review.setError(null);
     const n = ++asked.current;
     analyse.run(async () => {
       try {

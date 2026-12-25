@@ -1,6 +1,6 @@
 /** Checks the reference list against the paper: missing, repeated, incomplete and unused entries. */
 import { asciiFold, locateBib, normalizeDoi, type PlacedEntry } from './bibtex.ts';
-import { citations, commands, lineAt } from './latexText.ts';
+import { citations, commands } from './latexText.ts';
 import { dirOf, normalizePath, type DocFile } from './project.ts';
 
 export type BibIssueKind = 'missing' | 'repeated' | 'twice' | 'fields' | 'format' | 'unused';
@@ -63,15 +63,34 @@ export function bibFilesOf(main: string, docs: DocFile[], all: string[]): string
   return used.size ? [...used] : all;
 }
 
+/** Running 1-based line cursor for monotonically increasing offsets (O(N) instead of O(E*N)). */
+function lineCounter(text: string): (pos: number) => number {
+  let line = 1;
+  let at = 0;
+  return (pos: number) => {
+    for (let i = text.indexOf('\n', at); i >= 0 && i < pos; i = text.indexOf('\n', i + 1)) {
+      line++;
+      at = i + 1;
+    }
+    return line;
+  };
+}
+
 export function checkBibliography(docs: DocFile[], bibs: { path: string; text: string }[]): BibReport {
   const issues: BibIssue[] = [];
-  const all = bibs.flatMap((b) => locateBib(b.text).map((e) => ({ ...e, file: b.path, line: lineAt(b.text, e.from) })));
+  const all = bibs.flatMap((b) => {
+    const lineOf = lineCounter(b.text);
+    return locateBib(b.text).map((e) => ({ ...e, file: b.path, line: lineOf(e.from) }));
+  });
   type Placed = (typeof all)[number];
   const add = (kind: BibIssueKind, level: BibIssue['level'], e: Placed, message: string, removable = false) =>
     issues.push({ kind, level, key: e.key, message, file: e.file, line: e.line, ...(removable ? { entry: { from: e.from, to: e.to } } : {}) });
 
   // --- Cited, but not in the list ---
-  const uses = docs.flatMap((d) => citations(d.masked).map((u) => ({ ...u, file: d.path, line: lineAt(d.masked, u.from) })));
+  const uses = docs.flatMap((d) => {
+    const lineOf = lineCounter(d.masked);
+    return citations(d.masked).map((u) => ({ ...u, file: d.path, line: lineOf(u.from) }));
+  });
   const bibitems = new Set(docs.flatMap((d) => commands(d.masked, ['bibitem']).map((c) => c.args[0]?.body.trim() ?? '')));
   const keys = new Set(all.map((e) => e.key));
   const lower = new Map(all.map((e) => [e.key.toLowerCase(), e.key]));
@@ -121,7 +140,7 @@ export function checkBibliography(docs: DocFile[], bibs: { path: string; text: s
   for (const e of byKey.values()) {
     const missing = (REQUIRED[e.type] ?? []).filter((n) => !has(e, n) && !(n.startsWith('author') && value(e, 'crossref'))).map(nice);
     if (missing.length && !value(e, 'crossref')) add('fields', isCited(e) ? 'warning' : 'info', e, `No ${list(missing)}.`);
-    else if (e.type === 'article' && isCited(e) && !has(e, 'volume|doi|eprint|note')) add('fields', 'info', e, 'No volume, pages or DOI.');
+    else if (e.type === 'article' && isCited(e) && !has(e, 'volume|pages|doi|eprint|note')) add('fields', 'info', e, 'No volume, pages or DOI.');
     const year = value(e, 'year');
     if (year && !e.fields.year.bare && !/\d{4}/.test(year) && !/press|submitted|accepted|forthcoming|preprint|n\.?\s?d/i.test(year)) add('format', 'warning', e, `The year "${year}" doesn't look like one.`);
     for (const f of ['title', 'journal', 'booktitle', 'publisher', 'author']) {
@@ -137,12 +156,19 @@ export function checkBibliography(docs: DocFile[], bibs: { path: string; text: s
   return { issues, entries: all.length, cited: [...byKey.values()].filter(isCited).length, files: bibs.map((b) => b.path) };
 }
 
-/** A .bib text without the entries at these places */
+/** A .bib text without the entries at these places (deduplicates overlapping/repeated spans). */
 export function removeEntries(text: string, spans: { from: number; to: number }[]): string {
+  const merged: { from: number; to: number }[] = [];
+  for (const s of [...spans].sort((a, b) => a.from - b.from || a.to - b.to)) {
+    const prev = merged.at(-1);
+    if (prev && s.from <= prev.to) prev.to = Math.max(prev.to, s.to);
+    else merged.push({ from: s.from, to: s.to });
+  }
   let out = text;
-  for (const s of [...spans].sort((a, b) => b.from - a.from)) {
-    const after = /^,?[ \t]*(?:\n[ \t]*)*/.exec(out.slice(s.to))![0].length;
+  for (let i = merged.length - 1; i >= 0; i--) {
+    const s = merged[i];
+    const after = /^,?[ \t]*(?:\r?\n[ \t]*)*/.exec(out.slice(s.to))![0].length;
     out = out.slice(0, s.from) + out.slice(s.to + after);
   }
-  return out.replace(/\n{3,}$/, '\n');
+  return out.replace(/(?:\r?\n){3,}$/, '\n');
 }

@@ -39,28 +39,44 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
       .catch(() => setRemote([]));
 
   useEffect(() => {
+    let live = true;
     api
       .googleStatus()
       .then((s) => {
+        if (!live) return;
         setG(s);
         if (s.connected && s.driveAccess) void refreshRemote();
       })
-      .catch((e) => act.setError((e as Error).message));
+      .catch((e) => live && act.setError((e as Error).message));
+    return () => {
+      live = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // While the sign-in page is open in the browser, check every 2 seconds whether it's done.
   useEffect(() => {
     if (!waiting) return;
+    let live = true;
+    let checking = false;
     const id = window.setInterval(async () => {
-      const s = await api.googleStatus().catch(() => null);
-      if (s?.connected && s.driveAccess) {
-        setG(s);
-        setWaiting(false);
-        void refreshRemote();
+      if (checking) return;
+      checking = true;
+      try {
+        const s = await api.googleStatus().catch(() => null);
+        if (live && s?.connected && s.driveAccess) {
+          setG(s);
+          setWaiting(false);
+          void refreshRemote();
+        }
+      } finally {
+        checking = false;
       }
     }, 2000);
-    return () => window.clearInterval(id);
+    return () => {
+      live = false;
+      window.clearInterval(id);
+    };
   }, [waiting]);
 
   const connect = () =>
@@ -162,9 +178,12 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
                 didn't give it (or this connection was made by an earlier SynTeX, which asked for less). Connect again and,
                 on Google's page, tick <b>See, edit, create and delete all of your Google Drive files</b>.
               </p>
-              <button className="primary" disabled={act.busy || waiting} onClick={connect}>
-                {waiting ? 'Waiting for Google sign-in in your browser…' : 'Connect again'}
-              </button>
+              <div className="key-row">
+                <button className="primary" disabled={act.busy || waiting} onClick={connect}>
+                  {waiting ? 'Waiting for Google sign-in in your browser…' : 'Connect again'}
+                </button>
+                {waiting && <button onClick={() => setWaiting(false)}>Cancel</button>}
+              </div>
             </div>
           )}
           {!g.connected && (
@@ -181,9 +200,12 @@ export function GoogleDialog({ project, sync: initialSync, onChanged, onClose }:
                   press <i>Continue</i>: Google leaves it unticked, and without it SynTeX can't connect.
                 </p>
               </div>
-              <button className="primary" disabled={act.busy || waiting} onClick={connect}>
-                {waiting ? 'Waiting for Google sign-in in your browser…' : 'Connect Google account'}
-              </button>
+              <div className="key-row">
+                <button className="primary" disabled={act.busy || waiting} onClick={connect}>
+                  {waiting ? 'Waiting for Google sign-in in your browser…' : 'Connect Google account'}
+                </button>
+                {waiting && <button onClick={() => setWaiting(false)}>Cancel</button>}
+              </div>
             </>
           )}
         </section>
@@ -320,7 +342,7 @@ function DriveBrowser({
   downloading: string | null;
   onOpen: (f: { id: string; name: string; local?: string | null }) => void;
 }) {
-  const [trail, setTrail] = useState<{ id: string; name: string }[]>([{ id: 'root', name: 'My Drive' }]);
+  const [trail, setTrail] = useState<{ id: string; name: string; local?: string | null }[]>([{ id: 'root', name: 'My Drive' }]);
   const [folders, setFolders] = useState<DriveFolder[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const here = trail[trail.length - 1];
@@ -376,7 +398,7 @@ function DriveBrowser({
         {folders?.length === 0 && <p className="muted">{inFolder ? 'No subfolders here.' : 'No folders here.'}</p>}
         {folders?.map((f) => (
           <div key={f.id} className="drive-row">
-            <button className="drive-folder" onClick={() => setTrail([...trail, { id: f.id, name: f.name }])} title="Show the folders inside">
+            <button className="drive-folder" onClick={() => setTrail([...trail, { id: f.id, name: f.name, local: f.local }])} title="Show the folders inside">
               📁 {f.name}
             </button>
             {f.project && <span className="badge">SynTeX</span>}
@@ -423,8 +445,9 @@ function AllProjects({
   }, []);
 
   // While uploading, show which project; when it's done, the open project may be linked now.
+  const running = !!b?.running;
   useEffect(() => {
-    if (!b?.running) {
+    if (!running) {
       if (wasRunning.current) {
         wasRunning.current = false;
         changed.current();
@@ -432,9 +455,28 @@ function AllProjects({
       return;
     }
     wasRunning.current = true;
-    const id = window.setTimeout(() => api.backupStatus().then(setB).catch(() => {}), 1500);
-    return () => window.clearTimeout(id);
-  }, [b]);
+    let live = true;
+    let timer = 0;
+    const poll = () => {
+      timer = window.setTimeout(() => {
+        api
+          .backupStatus()
+          .then((next) => {
+            if (!live) return;
+            setB(next);
+            if (next.running) poll();
+          })
+          .catch(() => {
+            if (live) poll();
+          });
+      }, 1500);
+    };
+    poll();
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [running]);
 
   const toggle = (on: boolean) => act.run(async () => setB(await api.setAutoBackup(on)));
   const retry = () => act.run(async () => setB(await api.runBackup()));
@@ -471,7 +513,6 @@ function AllProjects({
       }
     });
 
-  const running = !!b?.running;
   return (
     <section>
       <h4 className="settings-h">All my projects</h4>

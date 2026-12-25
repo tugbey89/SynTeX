@@ -99,15 +99,39 @@ const sharedStart = (a: string, b: string) => {
 /** Where a note's words are now; null when they're gone. */
 export function locateAnchor(text: string, a: NoteAnchor): { from: number; to: number } | null {
   if (!a.quote) return null;
+  // Fast exact check when surrounding context is unchanged (handles >2000 occurrences of short quotes).
+  const fullNeedle = a.before + a.quote + a.after;
+  if (a.before.length + a.after.length >= 12) {
+    const exact = text.indexOf(fullNeedle);
+    if (exact >= 0 && text.indexOf(fullNeedle, exact + 1) < 0) {
+      const from = exact + a.before.length;
+      return { from, to: from + a.quote.length };
+    }
+  }
   const near = lineStart(text, a.line);
   let best: { from: number; to: number } | null = null;
   let bestScore = -Infinity;
-  for (let i = text.indexOf(a.quote), n = 0; i >= 0 && n < 2000; i = text.indexOf(a.quote, i + 1), n++) {
+  const scoreAt = (i: number) => {
     const context = sharedEnd(text.slice(Math.max(0, i - CONTEXT), i), a.before) + sharedStart(text.slice(i + a.quote.length, i + a.quote.length + CONTEXT), a.after);
     const score = context - Math.min(20, Math.abs(i - near) / 500);
     if (score > bestScore) {
       bestScore = score;
       best = { from: i, to: i + a.quote.length };
+    }
+  };
+  // Search outward from `near` so short quotes late in a large document aren't missed by the cap.
+  let fwd = text.indexOf(a.quote, Math.max(0, near - 200));
+  let bwd = near > 0 ? text.lastIndexOf(a.quote, near - 1) : -1;
+  for (let n = 0; n < 2000 && (fwd >= 0 || bwd >= 0); ) {
+    if (fwd >= 0) {
+      scoreAt(fwd);
+      n++;
+      fwd = text.indexOf(a.quote, fwd + 1);
+    }
+    if (bwd >= 0 && n < 2000) {
+      scoreAt(bwd);
+      n++;
+      bwd = bwd > 0 ? text.lastIndexOf(a.quote, bwd - 1) : -1;
     }
   }
   if (best) return best;

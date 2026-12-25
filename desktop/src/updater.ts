@@ -20,18 +20,25 @@ export function canSelfUpdate(): boolean {
 
 let ready: string | null = null;
 let downloading: Promise<string> | null = null;
+let initialized = false;
 
 /** Accessed lazily: reading `autoUpdater` creates the platform's updater. */
 const updater = () => {
   const u = electronUpdater.autoUpdater;
-  u.autoDownload = false;
-  // Downloaded but not restarted (the window was closed instead): installs when SynTeX quits.
-  u.autoInstallOnAppQuit = true;
+  if (!initialized) {
+    initialized = true;
+    u.autoDownload = false;
+    // Downloaded but not restarted (the window was closed instead): installs when SynTeX quits.
+    u.autoInstallOnAppQuit = true;
+    // electron-updater emits 'error' on network/checksum/spawn failures; without a listener Node throws.
+    u.on('error', (err) => console.error('[updater]', err));
+  }
   return u;
 };
 
 /** Downloads the latest release; resolves with its version once it can be installed. */
 export function downloadUpdate(): Promise<string> {
+  if (ready !== null) return Promise.resolve(ready);
   downloading ??= (async () => {
     const u = updater();
     const r = await u.checkForUpdates();

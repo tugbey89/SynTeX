@@ -47,7 +47,9 @@ export function NotesPanel(props: Props) {
     if (activeResolved) setShowResolved(true);
   }, [activeResolved]);
   useEffect(() => {
-    if (active) list.current?.querySelector(`[data-note="${active}"]`)?.scrollIntoView({ block: 'nearest' });
+    if (!active) return;
+    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(active) : active.replace(/["\\]/g, '\\$&');
+    list.current?.querySelector(`[data-note="${escaped}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [active, showResolved]);
 
   const byFile = new Map<string, PlacedNote[]>();
@@ -118,9 +120,13 @@ function NoteCard({ note: n, active, canWrite, onActivate, onOpen, onReply, onAc
   const [deleting, setDeleting] = useState(false);
   const [busy, setBusy] = useState(false);
   const act = async (what: 'resolve' | 'reopen' | 'delete') => {
+    if (busy) return;
     setBusy(true);
-    await onAct(n, what);
-    setBusy(false);
+    try {
+      await onAct(n, what);
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <div
@@ -192,8 +198,11 @@ function NoteForm({ placeholder, action, autoFocus, quiet, disabled, onSubmit, o
   const submit = async () => {
     if (!text.trim() || busy || disabled) return;
     setBusy(true);
-    if (await onSubmit(text.trim())) setText('');
-    setBusy(false);
+    try {
+      if (await onSubmit(text.trim())) setText('');
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <div className="note-form">
@@ -205,7 +214,10 @@ function NoteForm({ placeholder, action, autoFocus, quiet, disabled, onSubmit, o
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void submit();
-          if (e.key === 'Escape') onCancel?.();
+          if (e.key === 'Escape' && onCancel) {
+            e.preventDefault();
+            onCancel();
+          }
         }}
       />
       {(!quiet || text) && (

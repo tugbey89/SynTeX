@@ -132,12 +132,15 @@ export type RewriteEvent =
 
 /** The prompt for a rewrite, and the project context it carries (custom instructions only). */
 export function rewritePrompt(input: RewriteInput): { prompt: { system: string; user: string }; context: ProjectContext | null } {
-  if (!input.text.trim()) throw new HttpError(400, 'Select the text to edit first.');
-  if (input.text.length > 40_000) throw new HttpError(413, 'The selection is too long; select one or a few paragraphs.');
+  const text = typeof input.text === 'string' ? input.text : '';
+  if (!text.trim()) throw new HttpError(400, 'Select the text to edit first.');
+  if (text.length > 40_000) throw new HttpError(413, 'The selection is too long; select one or a few paragraphs.');
   const task =
     input.action === 'custom'
-      ? (input.instruction ?? '').trim()
-      : REWRITE_ACTIONS[input.action as keyof typeof REWRITE_ACTIONS];
+      ? (typeof input.instruction === 'string' ? input.instruction : '').trim()
+      : Object.hasOwn(REWRITE_ACTIONS, input.action)
+        ? REWRITE_ACTIONS[input.action as keyof typeof REWRITE_ACTIONS]
+        : '';
   if (!task) throw new HttpError(400, 'Describe what to do.');
 
   const ctx = (tag: string, s?: string) => (s?.trim() ? `<${tag}>\n${s.slice(-3000)}\n</${tag}>\n\n` : '');
@@ -146,7 +149,7 @@ export function rewritePrompt(input: RewriteInput): { prompt: { system: string; 
     context,
     prompt: {
       system: REWRITE_SYSTEM,
-      user: `${context ? `${context.block}\n\n` : ''}${ctx('before', input.before)}<passage>\n${input.text}\n</passage>\n\n${ctx('after', input.after?.slice(0, 3000))}<task>\n${task}\n</task>`,
+      user: `${context ? `${context.block}\n\n` : ''}${ctx('before', input.before)}<passage>\n${text}\n</passage>\n\n${ctx('after', input.after?.slice(0, 3000))}<task>\n${task}\n</task>`,
     },
   };
 }
@@ -160,10 +163,10 @@ export function rewriteResult(original: string, answer: string): RewriteEvent {
   return { t: 'done', text: cleaned, warnings: compareLatex(original, cleaned) };
 }
 
-export async function* rewrite(input: RewriteInput): AsyncGenerator<RewriteEvent> {
+export async function* rewrite(input: RewriteInput, signal?: AbortSignal): AsyncGenerator<RewriteEvent> {
   const { prompt, context } = rewritePrompt(input);
   if (context) yield { t: 'context', included: context.included, omitted: context.omitted };
-  const stream = streamText('rewrite', prompt, input.action);
+  const stream = streamText('rewrite', prompt, input.action, 'the revised passage', signal);
   let text = '';
   for await (const delta of stream) {
     text += delta;
@@ -199,7 +202,13 @@ export function compareLatex(before: string, after: string): string[] {
     if (lost.length) warnings.push(`Lost ${what}: ${lost.join(', ')}`);
     if (added.length) warnings.push(`Added ${what}: ${added.join(', ')}`);
   }
-  const math = (s: string) => (s.match(/\$[^$]+\$/g) ?? []).map((m) => m.replace(/\s+/g, ''));
+  const math = (s: string) => {
+    // Handle $$...$$ display math before single $...$, ignoring escaped \$.
+    const out: string[] = [];
+    const re = /(?<!\\)(?:\\\\)*(\$\$[\s\S]+?(?<!\\)\$\$|\$(?!\$)(?:\\.|[^$\\])+(?<!\\)\$)/g;
+    for (const m of s.matchAll(re)) out.push(m[1].replace(/\s+/g, ''));
+    return out;
+  };
   const lostMath = diff(new Set(math(before)), new Set(math(after)));
   if (lostMath.length) warnings.push(`Changed or lost math: ${lostMath.slice(0, 5).join(' ')}`);
   return warnings;
@@ -274,10 +283,10 @@ export function askPrompt(input: AskInput): { system: string; user: string } {
   };
 }
 
-export async function* ask(input: AskInput): AsyncGenerator<AskEvent> {
+export async function* ask(input: AskInput, signal?: AbortSignal): AsyncGenerator<AskEvent> {
   const prompt = askPrompt(input);
   if (input.context) yield { t: 'context', included: input.context.included, omitted: input.context.omitted };
-  for await (const text of streamText('rewrite', prompt, 'ask', 'the answer to the question')) yield { t: 'delta', text };
+  for await (const text of streamText('rewrite', prompt, 'ask', 'the answer to the question', signal)) yield { t: 'delta', text };
   yield { t: 'done' };
 }
 

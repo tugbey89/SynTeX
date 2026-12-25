@@ -45,7 +45,8 @@ export interface WordHit {
 /** A word in the dictionary's sense: Latin letters with inner apostrophes. */
 export const WORD_RE = /^\p{Script=Latin}+(?:['’]\p{Script=Latin}+)*$/u;
 
-const LETTER = /\p{Script=Latin}/u;
+const LETTER = /[\p{Script=Latin}\p{M}]/u;
+const HYPHEN = /^[-‐\u00AD]$/;
 const APOSTROPHE = /['’]/;
 
 /**
@@ -125,19 +126,19 @@ export function wordAt(glyphs: Glyph[], px: number, py: number): WordHit | null 
   // Pieces of the word: [first, last] glyph ranges, more than one across a hyphenated line break
   const pieces: [number, number][] = [[start, end]];
   // "…transla-\ntion": continue onto the next line
-  if (glyphs[end + 1]?.ch === '-' && glyphs[end + 2]?.ch === '\n' && isLetter(glyphs[end + 3])) {
+  if (HYPHEN.test(glyphs[end + 1]?.ch ?? '') && glyphs[end + 2]?.ch === '\n' && isLetter(glyphs[end + 3])) {
     let e = end + 3;
     while (inWord(e + 1)) e++;
     pieces.push([end + 3, e]);
   }
   // "tion" after "transla-\n": take the start from the line before
-  if (glyphs[start - 1]?.ch === '\n' && glyphs[start - 2]?.ch === '-' && isLetter(glyphs[start - 3])) {
+  if (glyphs[start - 1]?.ch === '\n' && HYPHEN.test(glyphs[start - 2]?.ch ?? '') && isLetter(glyphs[start - 3])) {
     let s = start - 3;
     while (inWord(s - 1)) s--;
     pieces.unshift([s, start - 3]);
   }
 
-  let word = pieces.map(([a, b]) => glyphs.slice(a, b + 1).map((g) => g.ch).join('')).join('');
+  let word = pieces.map(([a, b]) => glyphs.slice(a, b + 1).map((g) => g.ch).join('')).join('').normalize('NFC');
   // "graphene's" → "graphene"
   word = word.replace(/['’]s$/i, '');
   if ([...word].length < 2 || !WORD_RE.test(word)) return null;
@@ -174,13 +175,13 @@ export function textOf(glyphs: Glyph[], start: number, end: number): string {
   let text = '';
   for (let i = start; i <= end; i++) {
     const g = glyphs[i];
-    if (g.ch === '-' && glyphs[i + 1]?.ch === '\n' && isLetter(glyphs[i - 1]) && isLetter(glyphs[i + 2])) {
+    if (HYPHEN.test(g.ch) && glyphs[i + 1]?.ch === '\n' && isLetter(glyphs[i - 1]) && isLetter(glyphs[i + 2])) {
       i++; // drop the hyphen and the line break
       continue;
     }
     text += g.ch === '\n' ? ' ' : g.ch;
   }
-  return text.replace(/\s+/g, ' ').trim();
+  return text.normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -215,11 +216,11 @@ export interface TextSelection {
 
 /** The text from glyph a to glyph b (either order), widened to whole words at both ends. */
 export function selectRange(glyphs: Glyph[], a: number, b: number): TextSelection | null {
-  if (a < 0 || b < 0) return null;
+  if (a < 0 || b < 0 || a >= glyphs.length || b >= glyphs.length) return null;
   let start = Math.min(a, b);
   let end = Math.max(a, b);
-  // Letters and digits: a selection ending in "MoS2" or "300" takes all of it
-  const alnum = (i: number) => /[\p{L}\p{N}]/u.test(glyphs[i]?.ch ?? '');
+  // Letters, combining marks and digits: a selection ending in "MoS2" or "300" takes all of it
+  const alnum = (i: number) => /[\p{L}\p{M}\p{N}]/u.test(glyphs[i]?.ch ?? '');
   const inWord = (i: number) => alnum(i) || (APOSTROPHE.test(glyphs[i]?.ch ?? '') && alnum(i - 1) && alnum(i + 1));
   if (inWord(start)) while (inWord(start - 1)) start--;
   if (inWord(end)) while (inWord(end + 1)) end++;
@@ -263,7 +264,7 @@ export function findInGlyphs(glyphs: Glyph[], query: string): [number, number][]
   const at: number[] = [];
   for (let i = 0; i < glyphs.length; i++) {
     const ch = glyphs[i].ch;
-    if (ch === '-' && glyphs[i + 1]?.ch === '\n' && isLetter(glyphs[i - 1]) && isLetter(glyphs[i + 2])) {
+    if (HYPHEN.test(ch) && glyphs[i + 1]?.ch === '\n' && isLetter(glyphs[i - 1]) && isLetter(glyphs[i + 2])) {
       i++;
       continue;
     }

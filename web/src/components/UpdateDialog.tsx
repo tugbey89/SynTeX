@@ -103,6 +103,7 @@ export function UpdateDialog({ status: initial, recheck, beforeUpdate, onStatus,
             {new Date(s.checkedAt).toLocaleTimeString()}
           </p>
         )}
+        {check.error && <p className="form-error">{check.error}</p>}
         {s?.error && <p className="form-error">{s.error}</p>}
         {s && !s.error && !s.available && !done && (
           <p>

@@ -199,9 +199,16 @@ function preamble(d: Draft, drop: string[], notes: string[], o: ConvertOptions =
       ? 'Fonts: Charis SIL for text and STIX Two for math, as on the journal pages (TeX Gyre Termes for text if Charis isn\'t installed).'
       : 'Times-like font: TeX Gyre Termes for text and newtx for math (newtxtext/newtxmath when the journal compiles with pdfLaTeX).',
   );
-  // Dropped quietly: the note above already lists them
-  const quiet = { ...d, packages: d.packages.filter((p) => !fontDrop.includes(p.name)) };
-  return [font === 'charis' ? CHARIS_BLOCK : TIMES_BLOCK, packageLines(quiet, drop, notes), d.extraPreamble].filter(Boolean).join('\n');
+  // Dropped quietly: the note above already lists them.
+  // Both TIMES_BLOCK (via newtxmath) and CHARIS_BLOCK load amsmath; forward any amsmath options
+  // via \PassOptionsToPackage and drop the user's \usepackage[...]{amsmath} to avoid Option clash.
+  const amsOpts = d.packages
+    .filter((p) => p.name === 'amsmath' && p.options)
+    .map((p) => p.options!)
+    .join(',');
+  const passAms = amsOpts ? `\\PassOptionsToPackage{${amsOpts}}{amsmath}` : '';
+  const quiet = { ...d, packages: d.packages.filter((p) => !fontDrop.includes(p.name) && !(amsOpts && p.name === 'amsmath')) };
+  return [passAms, font === 'charis' ? CHARIS_BLOCK : TIMES_BLOCK, packageLines(quiet, drop, notes), d.extraPreamble].filter(Boolean).join('\n');
 }
 
 function bibliography(d: Draft): string {
@@ -250,19 +257,33 @@ const STATEMENT_HEADING = /data\s+availab|veri\s+eri[sş]|acknowledg|funding|aut
 
 /** Turns section headings into comments (Nano Letters: text without subheadings). Leaves statement sections alone. */
 function commentOutHeadings(body: string, notes: string[], journal = 'Nano Letters', keep?: RegExp): string {
+  const masked = maskComments(body);
+  const cmds = findCommands(masked, ['section', 'subsection', 'subsubsection']);
   let count = 0;
   const removedLabels: string[] = [];
-  const out = body.replace(
-    /^([ \t]*)\\(section|subsection|subsubsection)(\*?)\s*\{([^}]*)\}[ \t]*(\\label\{([^}]*)\})?([^\n]*)/gm,
-    (all: string, ind: string, lvl: string, star: string, title: string, label: string | undefined, labelName: string | undefined, rest: string) => {
-      if (STATEMENT_HEADING.test(title) || keep?.test(title)) return all;
-      count++;
-      if (labelName) removedLabels.push(labelName);
-      // Text after the heading on the same line stays text, on the next line
-      const after = rest.trim() ? `\n${ind}${rest.trimStart()}` : '';
-      return `${ind}% [SynTeX] Section heading removed: \\${lvl}${star}{${title}}${label ?? ''}${after}`;
-    },
-  );
+  let out = body;
+  // Walk in reverse so earlier offsets stay valid while splicing.
+  for (let i = cmds.length - 1; i >= 0; i--) {
+    const c = cmds[i];
+    const lineStart = out.lastIndexOf('\n', c.start - 1) + 1;
+    const ind = out.slice(lineStart, c.start);
+    if (!/^[ \t]*$/.test(ind)) continue; // only headings on their own line
+    const title = out.slice(c.start, c.end);
+    // Extract the actual unmasked argument text for heading-name checks
+    if (STATEMENT_HEADING.test(c.arg) || keep?.test(c.arg)) continue;
+    const lineEndIdx = out.indexOf('\n', c.end);
+    const lineEnd = lineEndIdx < 0 ? out.length : lineEndIdx;
+    const tail = out.slice(c.end, lineEnd);
+    const labelMatch = /^([ \t]*)(\\label\{([^}]*)\})([\s\S]*)$/.exec(tail);
+    const label = labelMatch ? labelMatch[2] : '';
+    if (labelMatch?.[3]) removedLabels.push(labelMatch[3]);
+    const rest = labelMatch ? labelMatch[4] : tail;
+    count++;
+    // Text after the heading on the same line stays text, on the next line
+    const after = rest.trim() ? `\n${ind}${rest.trimStart()}` : '';
+    const replacement = `${ind}% [SynTeX] Section heading removed: ${title}${label}${after}`;
+    out = out.slice(0, lineStart) + replacement + out.slice(lineEnd);
+  }
   if (count) notes.push(`Turned ${count} section ${count === 1 ? 'heading' : 'headings'} into comments (${journal} doesn't use subheadings). Statement sections${keep ? ' and the methods heading' : ''} were kept.`);
   const broken = removedLabels.filter((l) => new RegExp(`\\\\(?:ref|autoref|cref|Cref|nameref)\\{${escapeRe(l)}\\}`).test(out));
   if (broken.length) notes.push(`Warning: the text references these section labels, but their headings were removed: ${broken.join(', ')}. Fix these references.`);

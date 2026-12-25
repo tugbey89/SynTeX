@@ -6,9 +6,10 @@
 // keeps the original bytes of a file that wasn't UTF-8 in .syntex/trash before it becomes UTF-8
 // (which is what Tectonic reads).
 import { isUtf8 } from 'node:buffer';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 /** \n line ends only (the editor's; it also takes a lone \r for a line end) */
 export const toLF = (s: string) => s.replace(/\r\n?/g, '\n');
@@ -40,9 +41,9 @@ export const readTextFileSync = (full: string) => toLF(decodeText(readFileSync(f
  * Writes a text file of the project in `dir`, without a pause in between, so nothing else in this
  * process can write it meanwhile. An existing file keeps its line ends unless `crlf` says otherwise.
  */
-export function writeTextFile(dir: string, rel: string, text: string, crlf?: boolean) {
+export function writeTextFile(dir: string, rel: string, text: string, crlf?: boolean, existingBuf?: Buffer | null) {
   const full = join(dir, rel);
-  const old = existsSync(full) ? readFileSync(full) : null;
+  const old = existingBuf !== undefined ? existingBuf : existsSync(full) ? readFileSync(full) : null;
   if (old && !isUtf8(old)) {
     const trash = join(dir, '.syntex', 'trash');
     mkdirSync(trash, { recursive: true });
@@ -50,5 +51,15 @@ export function writeTextFile(dir: string, rel: string, text: string, crlf?: boo
   }
   mkdirSync(dirname(full), { recursive: true });
   const lf = toLF(text);
-  writeFileSync(full, (crlf ?? (!!old && usesCRLF(decodeText(old)))) ? lf.replace(/\n/g, '\r\n') : lf, 'utf8');
+  const out = (crlf ?? (!!old && usesCRLF(decodeText(old)))) ? lf.replace(/\n/g, '\r\n') : lf;
+  const tmp = join(dirname(full), `.${basename(full)}.${randomBytes(6).toString('hex')}.tmp`);
+  try {
+    writeFileSync(tmp, out, 'utf8');
+    renameSync(tmp, full);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    // Windows Defender/indexers can transiently lock the destination during rename; fall back to in-place write.
+    if (process.platform === 'win32') writeFileSync(full, out, 'utf8');
+    else throw err;
+  }
 }

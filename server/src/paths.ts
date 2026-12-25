@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +31,9 @@ export function samePath(a: string, b: string): boolean {
 
 /** Is `path` the folder `dir` itself or inside it? (".gitignore" isn't inside ".git".) */
 export function isInside(path: string, dir: string): boolean {
-  return samePath(path, dir) || samePath(path.slice(0, dir.length + 1), dir + sep);
+  if (samePath(path, dir)) return true;
+  const prefix = dir.endsWith(sep) ? dir : dir + sep;
+  return samePath(path.slice(0, prefix.length), prefix);
 }
 
 export function readLinks(): Record<string, string> {
@@ -52,7 +54,7 @@ export const BUILD_SUBDIR = '.syntex/build';
  * don't overwrite each other's PDF.
  */
 export function buildOutput(dir: string, main: string, ext: string): string {
-  return safeJoin(join(dir, BUILD_SUBDIR), main.replace(/\\/g, '/').replace(/\.tex$/, ext));
+  return safeJoin(join(dir, BUILD_SUBDIR), main.replace(/\\/g, '/').replace(/\.tex$/i, ext));
 }
 
 const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u;
@@ -87,7 +89,8 @@ export function projectDir(name: string): string {
   if (!isValidProjectName(name)) throw new HttpError(400, 'Invalid project name');
   const dir = resolve(PROJECTS_DIR, name);
   if (existsSync(dir)) return dir;
-  const linked = readLinks()[name];
+  const links = readLinks();
+  const linked = Object.hasOwn(links, name) ? links[name] : undefined;
   if (linked) {
     if (existsSync(linked)) return linked;
     throw new HttpError(404, `Folder not found (it may have been moved or deleted): ${linked}`);
@@ -95,11 +98,53 @@ export function projectDir(name: string): string {
   throw new HttpError(404, `Project not found: ${name}`);
 }
 
-/** Turns a path relative to the project into an absolute path; blocks escaping the project. */
+/** Turns a path relative to the project into an absolute path; blocks escaping the project (including symlinks). */
 export function safeJoin(base: string, rel: string): string {
-  const full = resolve(base, rel);
-  if (full !== base && !full.startsWith(base + sep)) {
+  const resolvedBase = resolve(base);
+  const full = resolve(resolvedBase, rel);
+  if (!isInside(full, resolvedBase)) {
     throw new HttpError(400, 'Access outside the project is blocked');
+  }
+  let realBase: string | null = null;
+  try {
+    realBase = realpathSync(resolvedBase);
+  } catch {
+    realBase = null;
+  }
+  if (realBase !== null && full !== resolvedBase) {
+    let cur = full;
+    while (cur !== resolvedBase) {
+      let st;
+      try {
+        st = lstatSync(cur);
+      } catch {
+        const parent = dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+        continue;
+      }
+      let realCur: string;
+      try {
+        realCur = realpathSync(cur);
+      } catch {
+        // Dangling symlink: resolve its target relative to the real parent directory.
+        if (st.isSymbolicLink()) {
+          let parentReal = realBase;
+          try {
+            parentReal = realpathSync(dirname(cur));
+          } catch {
+            /* fall back to realBase */
+          }
+          realCur = resolve(parentReal, readlinkSync(cur));
+        } else {
+          throw new HttpError(400, 'Access outside the project is blocked');
+        }
+      }
+      if (!isInside(realCur, realBase)) {
+        throw new HttpError(400, 'Access outside the project is blocked');
+      }
+      break;
+    }
   }
   return full;
 }

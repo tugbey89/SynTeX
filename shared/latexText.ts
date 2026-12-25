@@ -207,7 +207,10 @@ export function lineAt(text: string, pos: number): number {
 
 export const CITE_NAME = /^(?:[a-zA-Z]*cite[a-zA-Z]*)$/;
 /** Commands with "cite" in the name that don't take citation keys */
-const NOT_CITES = new Set(['citestyle', 'setcitestyle', 'citeprenote', 'citepostnote', 'defcitealias', 'citenamefont', 'bibcite', 'DeclareCiteCommand']);
+const NOT_CITES = new Set([
+  'citestyle', 'setcitestyle', 'citeprenote', 'citepostnote', 'defcitealias', 'citenamefont', 'bibcite', 'DeclareCiteCommand',
+  'citetext', 'citepunct', 'citeleft', 'citeright', 'citemid', 'citecolor', 'citenumfont',
+]);
 
 export interface Use {
   key: string;
@@ -216,12 +219,14 @@ export interface Use {
   silent: boolean;
 }
 
-/** The citation keys used in a text (\cite, \citep, \nocite …), in order. "*" is \nocite{*}. */
+/** The citation keys used in a text (\cite, \citep, \nocite, \cites …), in order. "*" is \nocite{*}. */
 export function citations(masked: string): Use[] {
   const out: Use[] = [];
-  for (const c of commands(masked, CITE_NAME)) {
+  for (const c of commands(masked, CITE_NAME, 12)) {
     if (NOT_CITES.has(c.name) || !c.args[0]) continue;
-    out.push(...keysIn(c.args[0], c.name === 'nocite'));
+    // Multi-cite commands (\cites, \parencites, \textcites…) take several {key} groups; single-cite only takes the first.
+    const args = /cites$/i.test(c.name) ? c.args : [c.args[0]];
+    for (const arg of args) out.push(...keysIn(arg, c.name === 'nocite'));
   }
   return out;
 }
@@ -269,8 +274,9 @@ export function tableRows(s: string): TableRow[] {
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (c === '{') depth++;
-    else if (c === '}') depth--;
-    else if (c === '&' && !depth) {
+    else if (c === '}') {
+      if (depth > 0) depth--;
+    } else if (c === '&' && !depth) {
       cells.push(s.slice(from, i));
       from = i + 1;
     } else if (c === '\\') {

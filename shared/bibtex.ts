@@ -27,9 +27,17 @@ export type PlacedEntry = BibEntry & { from: number; to: number };
 export function locateBib(text: string): PlacedEntry[] {
   const entries: PlacedEntry[] = [];
   let i = 0;
-  while (true) {
+  while (i < text.length) {
+    // Skip % line comments outside entries so commented-out @article{...} isn't parsed.
     const at = text.indexOf('@', i);
     if (at < 0) break;
+    const lineStart = text.lastIndexOf('\n', at - 1) + 1;
+    const prefix = text.slice(lineStart, at);
+    if (/(?:^|[^\\])(?:\\\\)*%/.test(prefix)) {
+      const nl = text.indexOf('\n', at);
+      i = nl < 0 ? text.length : nl + 1;
+      continue;
+    }
     const head = /^@\s*([A-Za-z]+)\s*([{(])/.exec(text.slice(at, at + 60));
     if (!head) {
       i = at + 1;
@@ -72,12 +80,16 @@ export function locateBib(text: string): PlacedEntry[] {
           p++;
           continue;
         }
-        if (c === '{') depth++;
-        else if (c === '}') {
+        if (c === '"' && depth === 0) {
+          inQuote = !inQuote;
+        } else if (!inQuote && c === '{') {
+          depth++;
+        } else if (!inQuote && c === '}') {
           if (depth === 0) break; // end of the entry
           depth--;
-        } else if (c === '"' && depth === 0) inQuote = !inQuote;
-        else if ((c === ',' || c === close) && depth === 0 && !inQuote) break;
+        } else if ((c === ',' || c === close) && depth === 0 && !inQuote) {
+          break;
+        }
       }
       const raw = text.slice(start, p).trim();
       if (name) fields[name] = unwrap(raw);
@@ -89,10 +101,24 @@ export function locateBib(text: string): PlacedEntry[] {
 }
 
 function skipBalanced(text: string, openIdx: number): number {
+  const open = text[openIdx];
+  const close = open === '{' ? '}' : open === '(' ? ')' : '';
+  if (!close) return openIdx + 1;
   let depth = 0;
+  let inQuote = false;
   for (let p = openIdx; p < text.length; p++) {
-    if (text[p] === '{' || text[p] === '(') depth++;
-    else if (text[p] === '}' || text[p] === ')') {
+    const c = text[p];
+    if (c === '\\') {
+      p++;
+      continue;
+    }
+    if (c === '"' && depth === 1) {
+      inQuote = !inQuote;
+      continue;
+    }
+    if (inQuote) continue;
+    if (c === open) depth++;
+    else if (c === close) {
       depth--;
       if (depth === 0) return p + 1;
     }
@@ -130,6 +156,7 @@ export function formatEntry(e: BibEntry): string {
 /** Folds Turkish and accented letters to ASCII: "Çağlar" → "caglar". */
 export function asciiFold(s: string): string {
   return s
+    .replace(/\\(ss|aa|AA|ae|AE|oe|OE|o|O|l|L)(?:\{\}|(?![a-zA-Z]))\s*/g, (_, cmd: string) => cmd)
     .replace(/ı/g, 'i')
     .replace(/İ/g, 'I')
     .replace(/ß/g, 'ss')

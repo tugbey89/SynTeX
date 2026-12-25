@@ -94,3 +94,35 @@ test('an agent whose page closed while it was starting doesn\'t block the projec
     await sleep(200);
   }
 });
+
+test('security: blocks cross-origin CSRF, hidden .syntex access, EISDIR, and sandboxes raw SVG', async () => {
+  // Cross-origin state-changing request must be rejected with 403
+  const csrf = await fetch(file('main.tex'), {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+    body: JSON.stringify({ content: 'pwned' }),
+  });
+  assert.equal(csrf.status, 403);
+
+  // Hidden .syntex paths must not be readable or writable via /file endpoint
+  mkdirSync(join(projects, 'paper', '.syntex'), { recursive: true });
+  writeFileSync(join(projects, 'paper', '.syntex', 'secret.json'), '{"token":"x"}');
+  assert.equal((await fetch(file('.syntex/secret.json'))).status, 400);
+  assert.equal(
+    (await fetch(file('.syntex/secret.json'), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: 'x' }) })).status,
+    400,
+  );
+
+  // Raw SVG served via /file must carry sandbox CSP and nosniff headers
+  writeFileSync(join(projects, 'paper', 'fig.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+  const svgRes = await fetch(file('fig.svg'));
+  assert.equal(svgRes.status, 200);
+  assert.match(svgRes.headers.get('content-security-policy') ?? '', /sandbox/);
+  assert.equal(svgRes.headers.get('x-content-type-options'), 'nosniff');
+
+  // Reading a directory via /file must not crash with 500 EISDIR
+  mkdirSync(join(projects, 'paper', 'subdir'), { recursive: true });
+  const dirRes = await fetch(file('subdir'));
+  assert.notEqual(dirRes.status, 500);
+  assert.ok(dirRes.status === 400 || dirRes.status === 404);
+});

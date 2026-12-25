@@ -21,9 +21,11 @@ const MAX_LINES = 40;
  */
 export function paragraphAround(text: string, fromLine: number, toLine: number): { fromLine: number; toLine: number; text: string } | null {
   const lines = text.split('\n');
-  const clamp = (n: number) => Math.min(Math.max(n, 1), lines.length);
-  let from = clamp(Math.min(fromLine, toLine));
-  let to = clamp(Math.max(fromLine, toLine));
+  const clamp = (n: number) => Math.min(Math.max(Math.trunc(Number.isFinite(n) ? n : 1), 1), lines.length);
+  const a = clamp(fromLine);
+  const b = clamp(toLine);
+  let from = Math.min(a, b);
+  let to = Math.max(a, b);
   const blank = (n: number) => !lines[n - 1]!.trim();
   // A paragraph can be reported at the empty line that ends it
   while (from > 1 && blank(from)) from--;

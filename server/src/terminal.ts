@@ -18,6 +18,32 @@ import { HttpError, projectDir } from './paths.ts';
 type Pty = typeof import('node-pty');
 let ptyModule: Promise<Pty> | null = null;
 
+interface ActiveTerminal {
+  term: () => import('node-pty').IPty | null;
+  done: () => Promise<void>;
+  close: () => void;
+}
+const activeTerminals = new Set<ActiveTerminal>();
+
+/** Kills all open terminal PTYs and cleans up their temp prompt files (used on shutdown). */
+export function stopTerminals() {
+  for (const entry of activeTerminals) {
+    void entry.done();
+    try {
+      entry.term()?.kill();
+    } catch {
+      /* already gone */
+    }
+    try {
+      entry.close();
+    } catch {
+      /* ignore */
+    }
+  }
+  activeTerminals.clear();
+}
+process.once('exit', stopTerminals);
+
 /** Loaded on first use, so the rest of the app works even if the native module is missing. */
 function loadPty(): Promise<Pty> {
   ptyModule ??= Promise.resolve()
@@ -148,11 +174,28 @@ export async function registerTerminal(app: FastifyInstance) {
       },
     },
     (socket, req) => {
-      const cwd = projectDir(req.params.project);
+      let cwd: string;
+      try {
+        cwd = projectDir(req.params.project);
+      } catch (e) {
+        if (socket.readyState === socket.OPEN) {
+          socket.send(`\r\n${(e as Error).message}\r\n`);
+          socket.close(1008, 'project unavailable');
+        }
+        return;
+      }
       let term: import('node-pty').IPty | null = null;
       let starting = false;
       /** Removes the file a long request to an agent was put in */
       let done = async () => {};
+      const entry: ActiveTerminal = {
+        term: () => term,
+        done: () => done(),
+        close: () => {
+          if (socket.readyState === socket.OPEN) socket.close(1001, 'server stopping');
+        },
+      };
+      activeTerminals.add(entry);
 
       const start = async (msg: Extract<ClientMessage, { type: 'start' }>) => {
         starting = true;
@@ -160,8 +203,10 @@ export async function registerTerminal(app: FastifyInstance) {
         try {
           pty = await loadPty();
         } catch (e) {
-          socket.send(`\r\nThe terminal needs the node-pty module, which couldn't be loaded:\r\n${(e as Error).message}\r\n`);
-          socket.close(1011, 'node-pty missing');
+          if (socket.readyState === socket.OPEN) {
+            socket.send(`\r\nThe terminal needs the node-pty module, which couldn't be loaded:\r\n${(e as Error).message}\r\n`);
+            socket.close(1011, 'node-pty missing');
+          }
           return;
         }
         const shell = defaultShell();
@@ -187,8 +232,10 @@ export async function registerTerminal(app: FastifyInstance) {
             env,
           });
         } catch (e) {
-          socket.send(`\r\nCouldn't start ${shell.file}: ${(e as Error).message}\r\n`);
-          socket.close(1011, 'spawn failed');
+          if (socket.readyState === socket.OPEN) {
+            socket.send(`\r\nCouldn't start ${shell.file}: ${(e as Error).message}\r\n`);
+            socket.close(1011, 'spawn failed');
+          }
           return;
         }
         if (socket.readyState !== socket.OPEN) {
@@ -230,6 +277,7 @@ export async function registerTerminal(app: FastifyInstance) {
         }
       });
       socket.on('close', () => {
+        activeTerminals.delete(entry);
         void done();
         try {
           term?.kill();

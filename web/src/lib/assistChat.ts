@@ -67,8 +67,9 @@ export interface AssistChat {
 
 const EMPTY: AssistChat = { turns: [] };
 const chats = new Map<string, AssistChat>();
-/** What stops a running turn that the server doesn't keep (questions and quick edits) */
+/** What stops a running turn (AbortController for every stream, including agent fallback) */
 const aborts = new Map<number, AbortController>();
+const undoing = new Set<number>();
 const listeners = new Set<() => void>();
 const finishListeners = new Set<(project: string, turn: AssistTurn) => void>();
 let lastId = 0;
@@ -100,8 +101,14 @@ const subscribe = (f: () => void) => {
 
 export const useAssistChat = (project: string | null): AssistChat => useSyncExternalStore(subscribe, () => (project ? getChat(project) : EMPTY));
 
+/** Lightweight boolean selector so App doesn't re-render on every streamed token delta. */
+export const useAssistRunning = (project: string | null): boolean =>
+  useSyncExternalStore(subscribe, () => !!project && isRunning(getChat(project)));
+
 /** Something is being worked on */
 export const isRunning = (chat: AssistChat) => chat.turns.some((t) => t.status === 'running');
+
+export const isUndoing = (id: number) => undoing.has(id);
 
 /** The message being answered; quick edits can be asked for meanwhile */
 export const runningMessage = (chat: AssistChat) => chat.turns.find((t) => t.kind !== 'rewrite' && t.status === 'running');
@@ -162,9 +169,11 @@ export async function sendToAgent(project: string, agentName: string, body: Agen
   const missing = before.turns.filter((t) => !known.has(t.id) && asHistory(t));
   const undone = !!before.turns.filter((t) => t.kind === 'agent' && known.has(t.id) && t.changes.length).map((t) => (t as AgentTurn).undone).at(-1);
   const id = ++lastId;
+  const ctrl = new AbortController();
+  aborts.set(id, ctrl);
   const { get, update } = add<AgentTurn>(project, { kind: 'agent', id, request: body.message, about, pdf: body.pdf, agentName, answer: '', activity: '', status: 'running', changes: [] });
   try {
-    for await (const ev of api.agentChat(project, { ...body, session: session?.id, undone, earlier: historyOf(missing) })) {
+    for await (const ev of api.agentChat(project, { ...body, session: session?.id, undone, earlier: historyOf(missing) }, ctrl.signal)) {
       if (ev.t === 'run') update({ run: ev.id });
       else if (ev.t === 'session') set(project, { session: { agent: body.agent, id: ev.id, known: [...known, ...missing.map((t) => t.id), id] } });
       else if (ev.t === 'delta') update({ answer: get().answer + ev.text, activity: '' });
@@ -173,9 +182,12 @@ export async function sendToAgent(project: string, agentName: string, body: Agen
       else if (ev.t === 'done') update({ status: ev.stopped ? 'stopped' : 'done', activity: '' });
       else update({ status: 'error', error: ev.message, activity: '' });
     }
-    if (get().status === 'running') throw new Error('The connection to SynTeX was lost, so the agent was stopped. Changes it made are in the files.');
+    if (get().status === 'running') {
+      if (ctrl.signal.aborted) update({ status: 'stopped', activity: '' });
+      else throw new Error('The connection to SynTeX was lost, so the agent was stopped. Changes it made are in the files.');
+    }
   } catch (e) {
-    update({ status: 'error', error: (e as Error).message, activity: '' });
+    update(ctrl.signal.aborted ? { status: 'stopped', activity: '' } : { status: 'error', error: (e as Error).message, activity: '' });
   }
   finished(project, id);
 }
@@ -242,21 +254,46 @@ export async function rewriteText(project: string, action: RewriteAction, reques
 export const markApplied = (project: string, id: number) => patch<RewriteTurn>(project, id, { applied: true });
 
 export function stopTurn(project: string, turn: AssistTurn): Promise<unknown> {
-  if (turn.kind === 'agent') return api.agentStop(project);
+  if (turn.kind === 'agent') {
+    const ctrl = aborts.get(turn.id);
+    return api.agentStop(project).catch(() => {
+      ctrl?.abort();
+    });
+  }
   aborts.get(turn.id)?.abort();
   return Promise.resolve();
 }
 
 export async function undoAgent(project: string, turn: AgentTurn): Promise<void> {
-  const r = await api.agentUndo(project, turn.run!);
-  patch<AgentTurn>(project, turn.id, { undone: { skipped: r.skipped } });
+  if (!turn.run || undoing.has(turn.id)) return;
+  undoing.add(turn.id);
+  listeners.forEach((f) => f());
+  try {
+    const r = await api.agentUndo(project, turn.run);
+    patch<AgentTurn>(project, turn.id, { undone: { skipped: r.skipped } });
+  } finally {
+    undoing.delete(turn.id);
+    listeners.forEach((f) => f());
+  }
 }
 
 export function clearChat(project: string) {
   if (!isRunning(getChat(project))) {
-    chats.set(project, EMPTY);
+    chats.delete(project);
     listeners.forEach((f) => f());
   }
+}
+
+export function dropChat(project: string) {
+  if (chats.delete(project)) listeners.forEach((f) => f());
+}
+
+export function renameChat(from: string, to: string) {
+  const existing = chats.get(from);
+  if (!existing) return;
+  chats.delete(from);
+  chats.set(to, existing);
+  listeners.forEach((f) => f());
 }
 
 export const wordCount = (s: string) => s.split(/\s+/).filter(Boolean).length;

@@ -19,6 +19,7 @@ export function DoiDialog({ bibFiles, entries, canCite, onAdd, onCite, onClose }
   const [result, setResult] = useState<DoiResult | null>(null);
   const { busy, error, setError, run } = useAsyncAction();
   const input = useRef<HTMLInputElement>(null);
+  const reqId = useRef(0);
 
   useEffect(() => input.current?.focus(), []);
 
@@ -27,13 +28,17 @@ export function DoiDialog({ bibFiles, entries, canCite, onAdd, onCite, onClose }
     ? entries.find((e) => e.entry.fields.doi?.value.toLowerCase() === normalized.toLowerCase())
     : undefined;
 
-  const fetchIt = () =>
-    run(async () => {
+  const fetchIt = () => {
+    if (busy) return;
+    const id = ++reqId.current;
+    void run(async () => {
       setResult(null);
       if (!normalized) throw new Error('Not a valid DOI. Example: 10.1103/PhysRev.47.777 or https://doi.org/…');
       if (duplicate) return;
-      setResult(await api.doi(normalized, entries.map((e) => e.entry.key)));
+      const fetched = await api.doi(normalized, entries.map((e) => e.entry.key));
+      if (id === reqId.current) setResult(fetched);
     });
+  };
 
   const add = (cite: boolean) => result && run(() => onAdd(target, result.bibtex, result.key, cite).then(onClose));
 
@@ -72,11 +77,12 @@ export function DoiDialog({ bibFiles, entries, canCite, onAdd, onCite, onClose }
           value={doi}
           placeholder="10.1103/PhysRev.47.777"
           onChange={(e) => {
+            reqId.current += 1;
             setDoi(e.target.value);
             setResult(null);
             setError(null);
           }}
-          onKeyDown={(e) => e.key === 'Enter' && !result && fetchIt()}
+          onKeyDown={(e) => e.key === 'Enter' && !busy && !result && doi.trim() && fetchIt()}
         />
       </label>
       {bibFiles.length > 1 && (

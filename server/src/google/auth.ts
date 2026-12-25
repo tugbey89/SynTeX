@@ -49,27 +49,39 @@ export function offline(e: unknown): OfflineError {
 const TIMEOUT_MS = 30_000;
 
 let cache: StoredToken | null | undefined;
+let cacheGen = 0;
 
 async function load(): Promise<StoredToken | null> {
   if (cache !== undefined) return cache;
+  const gen = cacheGen;
+  let loaded: StoredToken | null = null;
   try {
     const t = JSON.parse(await readFile(tokenFile(), 'utf8')) as StoredToken;
-    cache = t.refreshToken ? t : null;
+    loaded = t.refreshToken ? t : null;
   } catch {
-    cache = null;
+    loaded = null;
   }
-  return cache;
+  if (cacheGen === gen && cache === undefined) cache = loaded;
+  return cache ?? null;
 }
 
 let writing: Promise<unknown> = Promise.resolve();
 
 /** One write after another, so the last one is what stays in the file. */
 function save(t: StoredToken | null): Promise<void> {
+  cacheGen++;
   cache = t;
   const file = tokenFile();
   const done = writing.then(() => (t ? writeJson(file, t) : rm(file, { force: true })));
   writing = done.catch(() => {});
   return done;
+}
+
+/** Clears a cached access token that Google rejected with 401 so the next call refreshes it. */
+export function invalidateAccessToken(token: string) {
+  if (cache && cache.accessToken === token) {
+    cache = { ...cache, accessToken: undefined, expiresAt: 0 };
+  }
 }
 
 export async function account(): Promise<GoogleAccount | null> {
@@ -88,6 +100,7 @@ export function startSignIn(origin: string): string {
   const cfg = googleConfig();
   if (!cfg) throw new HttpError(400, 'Google isn\'t set up: enter the client ID in the Google Drive dialog (see the README).');
   for (const [k, v] of pending) if (Date.now() - v.at > 15 * 60_000) pending.delete(k);
+  if (pending.size >= 100) pending.delete(pending.keys().next().value!);
   const state = base64url(randomBytes(24));
   const verifier = base64url(randomBytes(48));
   const redirectUri = `${origin}/api/google/callback`;
@@ -158,8 +171,11 @@ function claims(idToken: string | undefined): { sub?: string; email?: string; na
 export async function finishSignIn(code: string, state: string): Promise<GoogleAccount> {
   const p = pending.get(state);
   pending.delete(state);
-  if (!p) throw new HttpError(400, 'This sign-in link has expired or was already used. Start again from SynTeX.');
-  const cfg = googleConfig()!;
+  if (!p || Date.now() - p.at > 15 * 60_000) {
+    throw new HttpError(400, 'This sign-in link has expired or was already used. Start again from SynTeX.');
+  }
+  const cfg = googleConfig();
+  if (!cfg) throw new HttpError(400, 'Google isn\'t set up: enter the client ID in the Google Drive dialog.');
   const t = await tokenRequest({
     code,
     client_id: cfg.clientId,
@@ -243,5 +259,6 @@ export const disconnect = () => save(null);
 
 /** For tests: forget the cached token so the file is read again. */
 export function resetAuthCache() {
+  cacheGen++;
   cache = undefined;
 }

@@ -1,6 +1,6 @@
 import Fastify, { type FastifyReply } from 'fastify';
 import fastifyStatic from '@fastify/static';
-import { createReadStream, existsSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import { copyFile, cp, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
@@ -23,6 +23,7 @@ import {
   TEMPLATES_DIR,
   WEB_DIST,
   checkNewPath,
+  isInside,
   projectDir,
   safeJoin,
   samePath,
@@ -32,7 +33,7 @@ import { linkFolder, unlinkProject } from './links.ts';
 import { writeJson } from './jsonFile.ts';
 import { checkNewName, duplicateProject, hideFromMenu, listProjectSummaries, markOpened, renameProject, trashProject } from './projects.ts';
 import { forwardSearch, inverseSearch, loadSynctex } from './synctex.ts';
-import { isSameOrigin, registerTerminal } from './terminal.ts';
+import { isSameOrigin, registerTerminal, stopTerminals } from './terminal.ts';
 import { applyUpdate, checkForUpdates } from './update.ts';
 import { registerGoogle } from './google/routes.ts';
 import { flushAllEngines, flushBeforeCompile, stopAllEngines } from './google/sync.ts';
@@ -42,7 +43,7 @@ import type { NewNoteEvent } from '../../shared/notes.ts';
 import { addNote, moveNotes, readNotes } from './notes.ts';
 import { buildPackage, createPackage, type PackageOptions } from './submission.ts';
 import { TEMPLATES } from './templates.ts';
-import { readTextFile, readTextFileSync, toLF, writeTextFile } from './text.ts';
+import { decodeText, readTextFile, toLF, writeTextFile } from './text.ts';
 
 const PORT = Number(process.env.SYNTEX_PORT ?? 3001);
 const HOST = '127.0.0.1'; // reachable only from this computer
@@ -66,6 +67,9 @@ const LOCAL_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
 app.addHook('onRequest', async (req, reply) => {
   if (!LOCAL_HOST_RE.test(req.headers.host ?? '')) {
     return reply.code(403).send({ error: 'Only accessible from this computer' });
+  }
+  if (req.headers.origin && !isSameOrigin(req.headers.origin, req.headers.host)) {
+    return reply.code(403).send({ error: 'Cross-origin requests are blocked' });
   }
 });
 
@@ -103,8 +107,15 @@ async function scanProject(dir: string): Promise<{ files: FileEntry[]; folders: 
   const files: FileEntry[] = [];
   const folders: string[] = [];
   let left = MAX_FILES;
-  const walk = async (d: string): Promise<void> => {
-    const entries = (await readdir(d, { withFileTypes: true })).filter((e) => !e.name.startsWith('.') && !SKIP_DIRS.has(e.name)); // .syntex, .keep, .git vb.
+  const walk = async (d: string, isRoot = false): Promise<void> => {
+    let rawEntries;
+    try {
+      rawEntries = await readdir(d, { withFileTypes: true });
+    } catch (e) {
+      if (isRoot) throw e;
+      return; // unreadable or vanished subdirectory
+    }
+    const entries = rawEntries.filter((e) => !e.name.startsWith('.') && !SKIP_DIRS.has(e.name)); // .syntex, .keep, .git vb.
     const subdirs: string[] = [];
     const found: string[] = [];
     for (const e of entries) {
@@ -127,9 +138,9 @@ async function scanProject(dir: string): Promise<{ files: FileEntry[]; folders: 
       });
     });
     folders.push(...subdirs.map(rel));
-    await Promise.all(subdirs.map(walk));
+    await Promise.all(subdirs.map((sub) => walk(sub)));
   };
-  await walk(dir);
+  await walk(dir, true);
   files.sort((a, b) => a.path.localeCompare(b.path));
   folders.sort((a, b) => a.localeCompare(b));
   return { files, folders };
@@ -154,9 +165,29 @@ async function readConfig(dir: string): Promise<ProjectConfig> {
 const writeConfig = (dir: string, cfg: ProjectConfig) => writeJson(join(dir, '.syntex', 'config.json'), cfg, 0o644);
 
 function requirePath(path: string | undefined): string {
-  if (!path || !path.trim()) throw new HttpError(400, 'path is required');
+  if (typeof path !== 'string' || !path.trim()) throw new HttpError(400, 'path is required');
   // Paths in the API use "/"; on Windows also accept "\" typed by the user.
   return process.platform === 'win32' ? path.trim().replace(/\\/g, '/') : path.trim();
+}
+
+/** Resolves a project-relative path, normalizes it to canonical `/`, and blocks root or hidden (`.syntex`, `.git`, …) paths. */
+function projectPath(dir: string, rawPath: string | undefined): { rel: string; full: string } {
+  const raw = requirePath(rawPath).replace(/\/+$/, '');
+  const full = safeJoin(dir, raw);
+  if (full === dir) throw new HttpError(400, 'path is required');
+  const rel = relative(dir, full).split(sep).join('/');
+  if (rel.split('/').some((part) => part.startsWith('.'))) {
+    throw new HttpError(400, 'Access to hidden files is blocked');
+  }
+  return { rel, full };
+}
+
+function requireTexMain(dir: string, rawMain: unknown): { rel: string; full: string } {
+  const input = rawMain === undefined ? 'main.tex' : rawMain;
+  if (typeof input !== 'string' || !input.trim()) throw new HttpError(400, 'main must be a .tex file');
+  const { rel, full } = projectPath(dir, input);
+  if (!/\.tex$/i.test(rel)) throw new HttpError(400, 'The main file must be a .tex file');
+  return { rel, full };
 }
 
 type P = { Params: { project: string } };
@@ -249,7 +280,8 @@ app.post<{ Body: { name?: string; template?: string } }>('/api/projects', async 
   const name = (req.body?.name ?? '').trim();
   checkNewName(name);
   const dir = resolve(PROJECTS_DIR, name);
-  const tpl = TEMPLATES[req.body?.template ?? 'article'];
+  const templateId = typeof req.body?.template === 'string' ? req.body.template : 'article';
+  const tpl = Object.hasOwn(TEMPLATES, templateId) ? TEMPLATES[templateId] : undefined;
   if (!tpl) throw new HttpError(400, 'Unknown template');
   if (tpl.dir) await cp(join(TEMPLATES_DIR, tpl.dir), dir, { recursive: true, errorOnExist: true, force: false });
   for (const [path, content] of Object.entries(tpl.files ?? {})) {
@@ -285,9 +317,10 @@ app.put<P & { Body: ProjectConfig }>('/api/projects/:project/config', async (req
   const dir = projectDir(req.params.project);
   const cfg = await readConfig(dir);
   if (req.body?.main !== undefined) {
-    if (!req.body.main.endsWith('.tex')) throw new HttpError(400, 'The main file must be a .tex file');
-    if (!existsSync(safeJoin(dir, req.body.main))) throw new HttpError(404, 'File not found');
-    cfg.main = req.body.main;
+    const { rel, full } = requireTexMain(dir, req.body.main);
+    const st = await stat(full).catch(() => null);
+    if (!st || !st.isFile()) throw new HttpError(404, 'File not found');
+    cfg.main = rel;
   }
   await writeConfig(dir, cfg);
   return cfg;
@@ -297,38 +330,46 @@ app.put<P & { Body: ProjectConfig }>('/api/projects/:project/config', async (req
 
 app.get<PF & { Querystring: { download?: string } }>('/api/projects/:project/file', async (req, reply) => {
   const dir = projectDir(req.params.project);
-  const full = safeJoin(dir, requirePath(req.query.path));
-  if (!existsSync(full)) throw new HttpError(404, 'File not found');
+  const { full } = projectPath(dir, req.query.path);
+  const st = await stat(full).catch(() => null);
+  if (!st || !st.isFile()) throw new HttpError(404, 'File not found');
   const ext = extname(full).toLowerCase();
   if (req.query.download) {
     reply
       .type(MIME[ext] ?? (TEXT_EXT.has(ext) ? 'text/plain; charset=utf-8' : 'application/octet-stream'))
+      .header('X-Content-Type-Options', 'nosniff')
       .header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(basename(full))}`);
     return reply.send(createReadStream(full));
   }
   if (TEXT_EXT.has(ext)) return { content: await readTextFile(full) };
-  reply.type(MIME[ext] ?? 'application/octet-stream').header('Cache-Control', 'no-cache');
+  reply
+    .type(MIME[ext] ?? 'application/octet-stream')
+    .header('Cache-Control', 'no-cache')
+    .header('X-Content-Type-Options', 'nosniff')
+    .header('Content-Security-Policy', "default-src 'none'; sandbox");
   return reply.send(createReadStream(full));
 });
 
 app.put<PF & { Body: { content: string; create?: boolean; ifMatch?: string } }>('/api/projects/:project/file', async (req, reply) => {
   const dir = projectDir(req.params.project);
   if (typeof req.body?.content !== 'string') throw new HttpError(400, 'content is required');
-  const rel = requirePath(req.query.path);
-  const full = safeJoin(dir, rel);
-  if (req.body.create && existsSync(full)) throw new HttpError(409, 'A file with this name already exists');
-  if (!existsSync(full)) checkNewPath(rel);
+  const { rel, full } = projectPath(dir, req.query.path);
+  const st = await stat(full).catch(() => null);
+  if (st && !st.isFile()) throw new HttpError(400, 'Not a file');
+  if (req.body.create && st) throw new HttpError(409, 'A file with this name already exists');
+  if (!st) checkNewPath(rel);
   await mkdir(dirname(full), { recursive: true });
   await history(() => keepOriginal(dir, rel, full));
-  // Only overwrite the text the editor last saw (Google Drive sync may have written a newer one).
-  // Checking and writing happen without a pause in between, so a write from Drive sync (in this
-  // same process) can't land after the check and then be overwritten.
-  if (typeof req.body.ifMatch === 'string' && existsSync(full)) {
-    const now = createHash('sha1').update(readTextFileSync(full)).digest('hex');
+  // Re-check create and ifMatch right before writing without an async pause in between,
+  // so neither concurrent creates nor Drive sync writes in this process can be clobbered.
+  if (req.body.create && existsSync(full)) throw new HttpError(409, 'A file with this name already exists');
+  const existingBuf = existsSync(full) ? readFileSync(full) : null;
+  if (typeof req.body.ifMatch === 'string' && existingBuf !== null) {
+    const now = createHash('sha1').update(toLF(decodeText(existingBuf))).digest('hex');
     if (now !== req.body.ifMatch) return reply.code(409).send({ error: 'The file changed on disk', changed: true });
   }
   // The editor's text has \n line ends; a file with \r\n keeps them.
-  writeTextFile(dir, rel, req.body.content);
+  writeTextFile(dir, rel, req.body.content, undefined, existingBuf);
   noteSave(dir, rel);
   await history(() => recordVersion(dir, rel, toLF(req.body.content)));
   return { ok: true };
@@ -347,12 +388,14 @@ async function history(fn: () => Promise<unknown>) {
 
 app.get<PF>('/api/projects/:project/history', async (req) => {
   const dir = projectDir(req.params.project);
-  return { versions: await listVersions(dir, requirePath(req.query.path)) };
+  const { rel } = projectPath(dir, req.query.path);
+  return { versions: await listVersions(dir, rel) };
 });
 
 app.get<PF & { Querystring: { id?: string } }>('/api/projects/:project/history/version', async (req) => {
   const dir = projectDir(req.params.project);
-  return { content: await readVersion(dir, requirePath(req.query.path), req.query.id ?? '') };
+  const { rel } = projectPath(dir, req.query.path);
+  return { content: await readVersion(dir, rel, req.query.id ?? '') };
 });
 
 /**
@@ -362,10 +405,9 @@ app.get<PF & { Querystring: { id?: string } }>('/api/projects/:project/history/v
  */
 app.post<PF & { Body: { content?: string; kind?: string } }>('/api/projects/:project/history', async (req) => {
   const dir = projectDir(req.params.project);
-  const rel = requirePath(req.query.path);
+  const { rel, full } = projectPath(dir, req.query.path);
   if (typeof req.body?.content !== 'string') throw new HttpError(400, 'content is required');
   const kind = req.body.kind === 'restore' || req.body.kind === 'conflict' || req.body.kind === 'replace' ? req.body.kind : 'manual';
-  const full = safeJoin(dir, rel);
   await keepOriginal(dir, rel, full);
   return { id: await recordVersion(dir, rel, req.body.content, kind) };
 });
@@ -373,9 +415,10 @@ app.post<PF & { Body: { content?: string; kind?: string } }>('/api/projects/:pro
 app.post<PF & { Body: Buffer }>('/api/projects/:project/upload', async (req) => {
   const dir = projectDir(req.params.project);
   if (!Buffer.isBuffer(req.body)) throw new HttpError(400, 'File content is required');
-  const rel = requirePath(req.query.path);
-  const full = safeJoin(dir, rel);
-  if (!existsSync(full)) checkNewPath(rel);
+  const { rel, full } = projectPath(dir, req.query.path);
+  const st = await stat(full).catch(() => null);
+  if (st && !st.isFile()) throw new HttpError(400, 'Not a file');
+  if (!st) checkNewPath(rel);
   await mkdir(dirname(full), { recursive: true });
   await writeFile(full, req.body);
   return { ok: true, size: req.body.length };
@@ -383,22 +426,20 @@ app.post<PF & { Body: Buffer }>('/api/projects/:project/upload', async (req) => 
 
 /** Source and target of a rename or copy (a file or a folder), checked. */
 async function fromTo(dir: string, body: { from?: string; to?: string } | undefined) {
-  const fromRel = requirePath(body?.from).replace(/\/+$/, '');
-  const toRel = requirePath(body?.to).replace(/\/+$/, '');
-  const from = safeJoin(dir, fromRel);
-  const to = safeJoin(dir, toRel);
-  if (from === dir || to === dir) throw new HttpError(400, 'path is required');
-  if (!existsSync(from)) throw new HttpError(404, 'File or folder not found');
+  const { rel: fromRel, full: from } = projectPath(dir, body?.from);
+  const { rel: toRel, full: to } = projectPath(dir, body?.to);
+  const st = await stat(from).catch(() => null);
+  if (!st) throw new HttpError(404, 'File or folder not found');
   checkNewPath(toRel);
-  if (toRel.split('/').some((part) => part.startsWith('.'))) throw new HttpError(400, "Names can't start with a dot");
-  const isDir = (await stat(from)).isDirectory();
-  if (isDir && to.startsWith(from + sep)) throw new HttpError(400, "A folder can't go inside itself");
+  const isDir = st.isDirectory();
+  if (isDir && !samePath(to, from) && isInside(to, from)) throw new HttpError(400, "A folder can't go inside itself");
   return { fromRel, toRel, from, to, isDir };
 }
 
 app.post<P & { Body: { from?: string; to?: string } }>('/api/projects/:project/rename', async (req) => {
   const dir = projectDir(req.params.project);
   const { fromRel, toRel, from, to, isDir } = await fromTo(dir, req.body);
+  if (from === to) return { ok: true };
   // On Windows "Fig.PNG" → "fig.png" is the same file, so it exists already; allow that rename.
   if (existsSync(to) && !samePath(from, to)) throw new HttpError(409, 'A file or folder with that name already exists at the target');
   // A folder's files keep their history and the main-file setting when it moves.
@@ -426,10 +467,7 @@ app.post<P & { Body: { from?: string; to?: string } }>('/api/projects/:project/c
 
 app.post<PF>('/api/projects/:project/folder', async (req) => {
   const dir = projectDir(req.params.project);
-  const rel = requirePath(req.query.path).replace(/\/+$/, '');
-  const full = safeJoin(dir, rel);
-  if (full === dir) throw new HttpError(400, 'path is required');
-  if (rel.split('/').some((part) => part.startsWith('.'))) throw new HttpError(400, "Folder names can't start with a dot");
+  const { rel, full } = projectPath(dir, req.query.path);
   if (existsSync(full)) throw new HttpError(409, 'A file or folder with this name already exists');
   checkNewPath(rel);
   await mkdir(full, { recursive: true });
@@ -439,11 +477,10 @@ app.post<PF>('/api/projects/:project/folder', async (req) => {
 /** An empty folder is removed; one with files goes to .syntex/trash whole, like a deleted file. */
 app.delete<PF>('/api/projects/:project/folder', async (req) => {
   const dir = projectDir(req.params.project);
-  const rel = requirePath(req.query.path).replace(/\/+$/, '');
-  const full = safeJoin(dir, rel);
-  if (full === dir) throw new HttpError(400, 'path is required');
-  if (!existsSync(full)) throw new HttpError(404, 'Folder not found');
-  if (!(await stat(full)).isDirectory()) throw new HttpError(400, 'Not a folder');
+  const { rel, full } = projectPath(dir, req.query.path);
+  const st = await stat(full).catch(() => null);
+  if (!st) throw new HttpError(404, 'Folder not found');
+  if (!st.isDirectory()) throw new HttpError(400, 'Not a folder');
   if (!(await readdir(full)).length) {
     await rmdir(full);
     return { ok: true };
@@ -464,9 +501,9 @@ async function toTrash(dir: string, rel: string, full: string): Promise<string> 
 /** Deleted files aren't removed permanently; they're moved to .syntex/trash. */
 app.delete<PF>('/api/projects/:project/file', async (req) => {
   const dir = projectDir(req.params.project);
-  const rel = requirePath(req.query.path);
-  const full = safeJoin(dir, rel);
-  if (!existsSync(full)) throw new HttpError(404, 'File not found');
+  const { rel, full } = projectPath(dir, req.query.path);
+  const st = await stat(full).catch(() => null);
+  if (!st || !st.isFile()) throw new HttpError(404, 'File not found');
   return { ok: true, trashedAs: await toTrash(dir, rel, full) };
 });
 
@@ -618,7 +655,9 @@ app.post<{ Body: Omit<RewriteInput, 'context'> & { project?: string; file?: stri
       context = undefined; // the instruction still works on the selection alone
     }
   }
-  return sendEvents(reply, rewrite({ ...body, context }));
+  const closed = new AbortController();
+  reply.raw.on('close', () => closed.abort());
+  return sendEvents(reply, rewrite({ ...body, context }, closed.signal));
 });
 
 /** A question about the project; the AI reads its files and changes nothing. */
@@ -628,7 +667,9 @@ app.post<{ Body: Omit<AskInput, 'context'> & { project?: string; file?: string }
   // A file named in an earlier question is still the subject of a follow-up
   const asked = [...recentTurns(history).map((h) => h.question), question].join('\n');
   const context = await aiContext(project, file, asked, true);
-  return sendEvents(reply, ask({ question, history, selection, pdf, context }));
+  const closed = new AbortController();
+  reply.raw.on('close', () => closed.abort());
+  return sendEvents(reply, ask({ question, history, selection, pdf, context }, closed.signal));
 });
 
 /** The project's files as they are now, to find what an agent changed. */
@@ -681,8 +722,9 @@ app.post<P & { Body: { journal?: string; main?: string } }>('/api/projects/:proj
 
 app.post<P & { Body: { main?: string } }>('/api/projects/:project/compile', async (req) => {
   const dir = projectDir(req.params.project);
-  const main = req.body?.main ?? 'main.tex';
-  safeJoin(dir, main);
+  const { rel: main, full } = requireTexMain(dir, req.body?.main);
+  const st = await stat(full).catch(() => null);
+  if (!st || !st.isFile()) throw new HttpError(404, `${main} not found`);
   // A project shared with Google Drive: send pending changes and fetch everyone's latest text first.
   const syncWarning = await flushBeforeCompile(dir);
   return { ...(await compile(dir, main)), ...(syncWarning ? { syncWarning } : {}) };
@@ -690,13 +732,15 @@ app.post<P & { Body: { main?: string } }>('/api/projects/:project/compile', asyn
 
 app.get<P & { Querystring: { main?: string; download?: string } }>('/api/projects/:project/pdf', async (req, reply) => {
   const dir = projectDir(req.params.project);
-  const pdfName = basename(req.query.main ?? 'main.tex').replace(/\.tex$/, '.pdf');
-  const full = buildOutput(dir, req.query.main ?? 'main.tex', '.pdf');
+  const { rel: main } = requireTexMain(dir, req.query.main);
+  await whenCompiled(dir);
+  const pdfName = basename(main).replace(/\.tex$/i, '.pdf');
+  const full = buildOutput(dir, main, '.pdf');
   if (!existsSync(full)) throw new HttpError(404, 'No PDF yet; compile first');
-  reply.header('Content-Type', 'application/pdf').header('Cache-Control', 'no-store');
+  reply.header('Content-Type', 'application/pdf').header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff');
   if (req.query.download) {
     // "main.pdf" says little once saved elsewhere; name it after the project instead.
-    const name = pdfName === 'main.pdf' ? `${req.params.project}.pdf` : pdfName;
+    const name = pdfName.toLowerCase() === 'main.pdf' ? `${req.params.project}.pdf` : pdfName;
     reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(name)}`);
   }
   return reply.send(createReadStream(full));
@@ -705,11 +749,13 @@ app.get<P & { Querystring: { main?: string; download?: string } }>('/api/project
 /** "Save PDF": the compiled PDF into the project folder, named after the project; replaces the previous one. */
 app.post<P & { Body: { main?: string } }>('/api/projects/:project/pdf/save', async (req) => {
   const dir = projectDir(req.params.project);
-  const pdfName = basename(req.body?.main ?? 'main.tex').replace(/\.tex$/, '.pdf');
-  const built = buildOutput(dir, req.body?.main ?? 'main.tex', '.pdf');
+  const { rel: main } = requireTexMain(dir, req.body?.main);
+  await whenCompiled(dir);
+  const pdfName = basename(main).replace(/\.tex$/i, '.pdf');
+  const built = buildOutput(dir, main, '.pdf');
   if (!existsSync(built)) throw new HttpError(404, 'No PDF yet; compile first');
   // "main.pdf" says little once it's shared; name it after the project instead
-  const name = pdfName === 'main.pdf' ? `${req.params.project}.pdf` : pdfName;
+  const name = pdfName.toLowerCase() === 'main.pdf' ? `${req.params.project}.pdf` : pdfName;
   checkNewPath(name);
   await copyFile(built, safeJoin(dir, name));
   return { path: name, full: join(dir, name) };
@@ -723,7 +769,14 @@ const pathsOf = async (dir: string) => (await listFiles(dir)).map((f) => f.path)
 /** What would go into the package, and what's wrong with it; nothing is written. */
 app.post<P & { Body: PackageBody }>('/api/projects/:project/submission/check', async (req) => {
   const dir = projectDir(req.params.project);
-  const { data: _data, ...plan } = buildPackage(dir, req.params.project, requirePath(req.body?.main), await pathsOf(dir), req.body?.options ?? {});
+  const { data: _data, ...plan } = buildPackage(
+    dir,
+    req.params.project,
+    requirePath(req.body?.main),
+    await pathsOf(dir),
+    req.body?.options ?? {},
+    { readData: false },
+  );
   return plan;
 });
 
@@ -827,6 +880,7 @@ export async function stopServer() {
   stopAllEngines();
   stopBackup();
   stopCompiles();
+  stopTerminals();
   await app.close();
 }
 

@@ -27,12 +27,17 @@ export function ChangesDialog({ project, documents, beforeStart, onDone, onClose
 
   const idOf = (p: ChangePoint) => `${p.file}/${p.id}`;
   useEffect(() => {
+    let cancelled = false;
     setPoints(null);
     setPicked(null);
     void load.run(async () => {
       await beforeStart();
-      setPoints(await api.changePoints(project, main));
+      const next = await api.changePoints(project, main);
+      if (!cancelled) setPoints(next);
     });
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project, main]);
 

@@ -13,8 +13,9 @@ export function parseMarkdown(src: string): Block[] {
   let open: { t: 'p' | 'item'; text: string } | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const fence = /^(\s*)(`{3,}|~{3,})/.exec(line);
-    if (fence) {
+    const fence = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(line);
+    // CommonMark: backtick fence info strings cannot contain backticks (avoids swallowing inline ```foo```).
+    if (fence && !(fence[2][0] === '`' && fence[3].includes('`'))) {
       const body: string[] = [];
       const close = new RegExp(`^\\s*${fence[2][0]}{${fence[2].length},}\\s*$`);
       for (i++; i < lines.length && !close.test(lines[i]); i++) {
@@ -28,13 +29,18 @@ export function parseMarkdown(src: string): Block[] {
     const math = /^\s*(\$\$|\\\[)/.exec(line);
     if (math) {
       const end = math[1] === '$$' ? '$$' : '\\]';
-      const rest = [line.slice(math[0].length), ...lines.slice(i + 1)];
-      const n = rest.findIndex((l) => l.trimEnd().endsWith(end));
-      if (n >= 0) {
-        out.push({ t: 'math', text: rest.slice(0, n + 1).join('\n').trimEnd().slice(0, -end.length) });
-        i += n;
-        open = null;
-        continue;
+      const firstRest = line.slice(math[0].length);
+      const inlineClose = firstRest.indexOf(end);
+      // Only treat as block math if there is no trailing prose after an inline closing delimiter on the same line.
+      if (inlineClose < 0 || !firstRest.slice(inlineClose + end.length).trim()) {
+        const rest = [firstRest, ...lines.slice(i + 1)];
+        const n = rest.findIndex((l) => l.trimEnd().endsWith(end));
+        if (n >= 0) {
+          out.push({ t: 'math', text: rest.slice(0, n + 1).join('\n').trimEnd().slice(0, -end.length) });
+          i += n;
+          open = null;
+          continue;
+        }
       }
     }
     const heading = /^#{1,6}\s+(.*)$/.exec(line);

@@ -4,6 +4,7 @@
  * plain text is handled whole, so the result still compiles: formulas and tables aren't cut in the
  * middle, deleted citations and figures become short notes.
  */
+import { matchSequences } from './diff.ts';
 import { citations, commands, groupAt, maskSource, references, skipSpace, sourceParts, stripComments, tableRows, type TableRow } from './latexText.ts';
 
 /** How much is shown; the caller goes down a level when a level's document doesn't compile. */
@@ -209,32 +210,18 @@ function envEnd(text: string, env: string, from: number): number {
 
 type Op<T> = { op: 'eq'; a: T; b: T } | { op: 'del'; a: T } | { op: 'ins'; b: T };
 
-/** Longest common subsequence, by key */
+/** Longest common subsequence, by key (Myers O(ND)) */
 function lcs<T extends { key: string }>(A: T[], B: T[]): Op<T>[] {
-  let pre = 0;
-  while (pre < A.length && pre < B.length && A[pre].key === B[pre].key) pre++;
-  let suf = 0;
-  while (suf < A.length - pre && suf < B.length - pre && A[A.length - 1 - suf].key === B[B.length - 1 - suf].key) suf++;
-  const a = A.slice(pre, A.length - suf);
-  const b = B.slice(pre, B.length - suf);
-  const out: Op<T>[] = A.slice(0, pre).map((x, i) => ({ op: 'eq', a: x, b: B[i] }));
-  if (a.length * b.length > 9_000_000) {
-    out.push(...a.map((x): Op<T> => ({ op: 'del', a: x })), ...b.map((x): Op<T> => ({ op: 'ins', b: x })));
-  } else {
-    const w = b.length + 1;
-    const dp = new Uint32Array((a.length + 1) * w);
-    for (let i = a.length - 1; i >= 0; i--) {
-      for (let j = b.length - 1; j >= 0; j--) dp[i * w + j] = a[i].key === b[j].key ? dp[(i + 1) * w + j + 1] + 1 : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
-    }
-    let i = 0;
-    let j = 0;
-    while (i < a.length || j < b.length) {
-      if (i < a.length && j < b.length && a[i].key === b[j].key) out.push({ op: 'eq', a: a[i++], b: b[j++] });
-      else if (j >= b.length || (i < a.length && dp[(i + 1) * w + j] >= dp[i * w + j + 1])) out.push({ op: 'del', a: a[i++] });
-      else out.push({ op: 'ins', b: b[j++] });
-    }
+  const out: Op<T>[] = [];
+  let i = 0;
+  let j = 0;
+  for (const [mi, mj] of matchSequences(A.map((x) => x.key), B.map((x) => x.key))) {
+    while (i < mi) out.push({ op: 'del', a: A[i++] });
+    while (j < mj) out.push({ op: 'ins', b: B[j++] });
+    out.push({ op: 'eq', a: A[i++], b: B[j++] });
   }
-  for (let k = 0; k < suf; k++) out.push({ op: 'eq', a: A[A.length - suf + k], b: B[B.length - suf + k] });
+  while (i < A.length) out.push({ op: 'del', a: A[i++] });
+  while (j < B.length) out.push({ op: 'ins', b: B[j++] });
   return out;
 }
 
@@ -305,8 +292,55 @@ function likeness(a: Chunk, b: Chunk): number {
   return best >= 0.35 ? best * Math.sqrt(Math.min(a.size, b.size)) : 0;
 }
 
-/** Pairs each chunk with its new version, in order; the rest were deleted or added. */
+/** Pairs each chunk with its new version, in order; anchors identical chunks first so DP only runs on changed gaps. */
 function align(A: Chunk[], B: Chunk[]): Op<Chunk>[] {
+  // Fast-path: anchor on identical unique chunks (patience-style) to avoid O(N*M) likeness DP on long documents.
+  const posA = new Map<string, number>();
+  for (let i = 0; i < A.length; i++) if (A[i].key) posA.set(A[i].key, posA.has(A[i].key) ? -1 : i);
+  const posB = new Map<string, number>();
+  for (let j = 0; j < B.length; j++) if (B[j].key) posB.set(B[j].key, posB.has(B[j].key) ? -1 : j);
+  const exact: [number, number][] = [];
+  for (let i = 0; i < A.length; i++) {
+    if (posA.get(A[i].key) !== i) continue;
+    const j = posB.get(A[i].key);
+    if (j !== undefined && j >= 0) exact.push([i, j]);
+  }
+  // Patience LIS on exact matches
+  const anchors: [number, number][] = [];
+  if (exact.length) {
+    const tails: number[] = [];
+    const prev = new Int32Array(exact.length).fill(-1);
+    for (let k = 0; k < exact.length; k++) {
+      const bj = exact[k][1];
+      let lo = 0;
+      let hi = tails.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (exact[tails[mid]][1] < bj) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo > 0) prev[k] = tails[lo - 1];
+      tails[lo] = k;
+    }
+    for (let cur = tails[tails.length - 1]; cur >= 0; cur = prev[cur]) anchors.push(exact[cur]);
+    anchors.reverse();
+  }
+  const out: Op<Chunk>[] = [];
+  let pa = 0;
+  let pb = 0;
+  for (const [ai, bi] of anchors) {
+    if (ai > pa || bi > pb) out.push(...alignGap(A.slice(pa, ai), B.slice(pb, bi)));
+    out.push({ op: 'eq', a: A[ai], b: B[bi] });
+    pa = ai + 1;
+    pb = bi + 1;
+  }
+  if (A.length > pa || B.length > pb) out.push(...alignGap(A.slice(pa), B.slice(pb)));
+  return out;
+}
+
+function alignGap(A: Chunk[], B: Chunk[]): Op<Chunk>[] {
+  if (!A.length) return B.map((b) => ({ op: 'ins', b }));
+  if (!B.length) return A.map((a) => ({ op: 'del', a }));
   let pre = 0;
   while (pre < A.length && pre < B.length && A[pre].key === B[pre].key) pre++;
   let suf = 0;
@@ -316,7 +350,8 @@ function align(A: Chunk[], B: Chunk[]): Op<Chunk>[] {
   const tail = Array.from({ length: suf }, (_, k) => same(A.length - suf + k, B.length - suf + k));
   const a = A.slice(pre, A.length - suf);
   const b = B.slice(pre, B.length - suf);
-  if (a.length * b.length > 1_500_000) return [...head, ...lcs(a, b), ...tail]; // a book: only identical paragraphs
+  if (!a.length && !b.length) return [...head, ...tail];
+  if (a.length * b.length > 250_000) return [...head, ...lcs(a, b), ...tail];
   const w = b.length + 1;
   const best = new Float64Array((a.length + 1) * w);
   const scores = new Float64Array(Math.max(1, a.length * b.length));
@@ -487,6 +522,13 @@ class Marker {
       run = '';
     };
     for (const a of atoms) {
+      // \url and \href change catcodes for %/#; passing them as a macro argument to \DIFadd{} breaks TeX.
+      const isUrlCmd = a.k === 'cmd' && (a.name === 'url' || a.name === 'href') && /[%#]/.test(a.s);
+      if (isUrlCmd) {
+        flush();
+        out += `{\\color{DIFblue}${a.s}}`;
+        continue;
+      }
       const inline =
         a.k === 'word' || a.k === 'sym' || a.k === 'space' || a.k === 'math' || a.k === 'group' ||
         (a.k === 'cmd' && (TEXT_CMDS.has(a.name!) || INLINE_CMDS.has(a.name!) || REF_CMDS.has(a.name!) || /cite/.test(a.name!) || this.inline.has(a.name!)));
@@ -551,6 +593,12 @@ class Marker {
       run = '';
     };
     for (const a of atoms) {
+      const isUrlCmd = a.k === 'cmd' && (a.name === 'url' || a.name === 'href') && /[%#]/.test(a.s);
+      if (isUrlCmd) {
+        flush();
+        if (this.level === 'full') out += `{\\color{DIFred}${a.s}}`;
+        continue;
+      }
       const whole =
         this.level === 'full' && (a.k === 'math' || (a.k === 'cmd' && (INLINE_CMDS.has(a.name!) || this.inline.has(a.name!))));
       if (whole) {

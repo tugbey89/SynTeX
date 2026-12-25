@@ -81,7 +81,12 @@ export function AgentMenu({ agents, settings, onChange, onClose, anchor }: MenuP
     const down = (e: MouseEvent) => {
       if (!menu.current?.contains(e.target as Node) && !anchor.contains(e.target as Node)) onClose();
     };
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        onClose();
+      }
+    };
     window.addEventListener('mousedown', down);
     window.addEventListener('keydown', key);
     return () => {
@@ -93,6 +98,7 @@ export function AgentMenu({ agents, settings, onChange, onClose, anchor }: MenuP
   // Agents that list their own models (Antigravity) are asked once
   useEffect(() => {
     if (!agent?.listsModels || !agent.installed || models[agent.id]) return;
+    let live = true;
     const id = agent.id;
     setModels((l) => ({ ...l, [id]: 'loading' }));
     listed[id] ??= api
@@ -103,11 +109,15 @@ export function AgentMenu({ agents, settings, onChange, onClose, anchor }: MenuP
         if (!m.length) delete listed[id];
         return m;
       });
-    void listed[id].then((m) => setModels((l) => ({ ...l, [id]: m })));
+    void listed[id].then((m) => live && setModels((l) => ({ ...l, [id]: m })));
+    return () => {
+      live = false;
+    };
   }, [agent, models]);
 
   if (!agent) return null;
-  const list = Array.isArray(models[agent.id]) ? (models[agent.id] as AgentModel[]) : agent.models;
+  const fetched = Array.isArray(models[agent.id]) ? (models[agent.id] as AgentModel[]) : [];
+  const list = fetched.length ? fetched : agent.models;
   const model = settings.model[agent.id] ?? '';
   const effort = settings.effort[agent.id] ?? '';
   const known = list.find((m) => m.id === model);
@@ -151,7 +161,13 @@ export function AgentMenu({ agents, settings, onChange, onClose, anchor }: MenuP
             onFocus={(e) => e.target.select()}
             onChange={(e) => setModel(e.target.value.trim())}
             onBlur={() => setTyping(false)}
-            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setTyping(false);
+              }
+            }}
           />
         ) : (
           // A list, not a text field with suggestions: those show only the names that match what's in the field

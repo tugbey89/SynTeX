@@ -45,14 +45,15 @@ export function parseCells(text: string): string[][] {
 }
 
 export function padRows(rows: string[][]): string[][] {
-  const width = Math.max(0, ...rows.map((r) => r.length));
+  let width = 0;
+  for (const r of rows) if (r.length > width) width = r.length;
   return rows.map((r) => [...r, ...Array<string>(width - r.length).fill('')]);
 }
 
 const ESCAPE: Record<string, string> = {
   '\\': '\\textbackslash{}', '&': '\\&', '%': '\\%', '#': '\\#', _: '\\_', $: '\\$', '{': '\\{', '}': '\\}', '~': '\\textasciitilde{}', '^': '\\textasciicircum{}',
   '±': '$\\pm$', '×': '$\\times$', '°': '$^\\circ$', '≤': '$\\leq$', '≥': '$\\geq$', '≈': '$\\approx$', '−': '$-$', '→': '$\\rightarrow$', '∞': '$\\infty$', 'µ': '$\\mu$', '²': '$^2$', '³': '$^3$',
-  'α': '$\\alpha$', 'β': '$\\beta$', 'γ': '$\\gamma$', 'δ': '$\\delta$', 'ε': '$\\varepsilon$', 'θ': '$\\theta$', 'κ': '$\\kappa$', 'λ': '$\\lambda$', 'μ': '$\\mu$', 'π': '$\\pi$', 'ρ': '$\\rho$', 'σ': '$\\sigma$', 'τ': '$\\tau$', 'φ': '$\\varphi$', 'χ': '$\\chi$', 'ψ': '$\\psi$', 'ω': '$\\omega$', 'Δ': '$\\Delta$', 'Σ': '$\\Sigma$', 'Ω': '$\\Omega$',
+  'α': '$\\alpha$', 'β': '$\\beta$', 'γ': '$\\gamma$', 'δ': '$\\delta$', 'ε': '$\\varepsilon$', 'ζ': '$\\zeta$', 'η': '$\\eta$', 'θ': '$\\theta$', 'ι': '$\\iota$', 'κ': '$\\kappa$', 'λ': '$\\lambda$', 'μ': '$\\mu$', 'ν': '$\\nu$', 'ξ': '$\\xi$', 'ο': 'o', 'π': '$\\pi$', 'ρ': '$\\rho$', 'σ': '$\\sigma$', 'τ': '$\\tau$', 'υ': '$\\upsilon$', 'φ': '$\\varphi$', 'χ': '$\\chi$', 'ψ': '$\\psi$', 'ω': '$\\omega$', 'Δ': '$\\Delta$', 'Σ': '$\\Sigma$', 'Ω': '$\\Omega$',
 };
 const NUMBER = /^[-+−]?(?:\d[\d\s,.]*)(?:[eE][-+−]?\d+)?$/;
 export const isNumber = (s: string) => NUMBER.test(s.trim());
@@ -93,7 +94,14 @@ export function guessColumns(rows: string[][], headers = 1): string[] {
 /** `raw`: cells are LaTeX already */
 export function tableToLatex(t: TableModel, raw: boolean): string {
   const cells = t.rows.map((r) => r.map((c) => (raw ? c.trim() : escapeCell(c.trim()))));
-  const widths = t.columns.map((_, c) => Math.min(30, Math.max(0, ...cells.map((r) => (r[c] ?? '').length))));
+  const widths = t.columns.map((_, c) => {
+    let w = 0;
+    for (const r of cells) {
+      const len = (r[c] ?? '').length;
+      if (len > w) w = len;
+    }
+    return Math.min(30, w);
+  });
   const line = (r: string[]) => `${t.columns.map((_, c) => (c < t.columns.length - 1 ? (r[c] ?? '').padEnd(widths[c]) : (r[c] ?? ''))).join(' & ')} \\\\`;
   const [top, mid, bottom] = t.rules === 'booktabs' ? ['\\toprule', '\\midrule', '\\bottomrule'] : t.rules === 'none' ? ['', '', ''] : ['\\hline', '\\hline', '\\hline'];
   const body: string[] = [];
@@ -141,7 +149,11 @@ export function tableAt(text: string, pos: number): FoundTable | string | null {
     if (m.index > pos && !(outer && m.index < outer[1])) break;
     const close = `\\end{${m[1]}}`;
     const e = masked.indexOf(close, m.index);
-    const end = e < 0 ? masked.length : e + close.length;
+    if (e < 0) {
+      if (m[1] === 'tabular' && pos >= m.index) return 'This table is missing \\end{tabular}. Edit it in the source.';
+      continue;
+    }
+    const end = e + close.length;
     if (m[1].startsWith('table')) outer = pos <= end ? [m.index, end] : null;
     else if ((pos >= m.index && pos <= end) || (outer && m.index > outer[0] && end <= outer[1] && from < 0)) {
       if (m[1] !== 'tabular') return `This table uses ${m[1]}, which the table editor can't change. Edit it in the source.`;

@@ -72,7 +72,14 @@ export function reader(dir: string, paths: Iterable<string>) {
 }
 
 /** What the package will hold and what's wrong with it. `paths`: every file of the project. */
-export function buildPackage(dir: string, project: string, main: string, paths: string[], o: PackageOptions): Built {
+export function buildPackage(
+  dir: string,
+  project: string,
+  main: string,
+  paths: string[],
+  o: PackageOptions,
+  { readData = true }: { readData?: boolean } = {},
+): Built {
   const known = new Set(paths);
   const read = reader(dir, paths);
   if (!main.endsWith('.tex') || read(main) === null) throw new HttpError(404, `${main} isn't in the project`);
@@ -85,7 +92,8 @@ export function buildPackage(dir: string, project: string, main: string, paths: 
 
   // --- The document's text ---
   const docs = documentFiles(main, read);
-  const flat = o.oneFile ? flatten(main, read) : null;
+  const flatAll = flatten(main, read);
+  const flat = o.oneFile ? flatAll : null;
   /** Project files written with a text of their own (the main file, and kept parts without comments) */
   const texts = new Map<string, string>();
   const parts = flat ? docs.filter((d) => d.path === main || flat.kept.includes(d.path)) : docs;
@@ -97,7 +105,7 @@ export function buildPackage(dir: string, project: string, main: string, paths: 
   if (o.oneFile && flat?.kept.length) {
     add('info', `Kept as separate files, because the way they're included needs it: ${[...new Set(flat.kept)].join(', ')}.`);
   }
-  for (const m of flatten(main, read).missing) {
+  for (const m of flatAll.missing) {
     const other = byLower.get(normalizePath(mainDir + m.name).toLowerCase()) ?? byLower.get(`${normalizePath(mainDir + m.name)}.tex`.toLowerCase());
     if (other) add('error', `\\input{${m.name}}: the file is called ${other}. Capital letters matter on the journal's server.`, m.file);
     else if (/[/]|\.tex$/.test(m.name)) add('error', `\\input{${m.name}}: this file isn't in the project.`, m.file);
@@ -218,7 +226,9 @@ export function buildPackage(dir: string, project: string, main: string, paths: 
       const c = where.at(-1)!;
       texts.set(main, text.slice(0, c.from) + bbl.trim() + text.slice(c.end));
       inlined = true;
-    } else inlined = true; // the plan before the first compile
+    } else if (!readData) {
+      inlined = true; // preview plan before the first compile
+    }
   }
   if (inlined) for (const b of new Set(bibFiles)) used.delete(b);
 
@@ -260,27 +270,49 @@ export function buildPackage(dir: string, project: string, main: string, paths: 
   const nameOf = (p: string) => p.slice(strip);
   const data = all.map((p) => {
     const own = texts.get(p);
-    return { name: nameOf(p), source: p, data: own !== undefined ? Buffer.from(own, 'utf8') : readFileSync(safeJoin(dir, p)) };
+    if (own !== undefined) {
+      const buf = Buffer.from(own, 'utf8');
+      return { name: nameOf(p), source: p as string | null, size: buf.length, data: buf };
+    }
+    const full = safeJoin(dir, p);
+    if (!readData) {
+      let size = 0;
+      try {
+        size = statSync(full).size;
+      } catch {
+        size = 0;
+      }
+      return { name: nameOf(p), source: p as string | null, size, data: Buffer.alloc(0) };
+    }
+    const buf = readFileSync(full);
+    return { name: nameOf(p), source: p as string | null, size: buf.length, data: buf };
   });
-  const list: { name: string; source: string | null; data: Buffer }[] = data;
-  if (hasBibliography && !inlined && bbl?.trim()) list.push({ name: nameOf(main).replace(/\.tex$/, '.bbl'), source: null, data: Buffer.from(bbl, 'utf8') });
+  const list: { name: string; source: string | null; size: number; data: Buffer }[] = data;
+  if (hasBibliography && !inlined && bbl?.trim()) {
+    const bblName = nameOf(main).replace(/\.tex$/i, '.bbl');
+    const buf = Buffer.from(bbl, 'utf8');
+    const idx = list.findIndex((f) => f.name === bblName);
+    const entry = { name: bblName, source: null, size: buf.length, data: buf };
+    if (idx >= 0) list[idx] = entry;
+    else list.push(entry);
+  }
 
   for (const f of list) {
     if (/[^\x21-\x7e]/.test(f.name)) add('warning', `${f.name}: spaces and accented letters in file names cause trouble in some submission systems.`);
   }
-  const total = list.reduce((n, f) => n + f.data.length, 0);
+  const total = list.reduce((n, f) => n + f.size, 0);
   if (total > 50 * 1024 * 1024) add('warning', `The files add up to ${Math.round(total / 1024 / 1024)} MB; arXiv takes at most 50 MB.`);
   const left = paths.filter((p) => !used.has(p) && !docs.some((d) => d.path === p) && !bibFiles.includes(p) && !p.endsWith('.zip'));
   if (left.length) {
     add('info', `Left out, because the paper doesn't use ${left.length === 1 ? 'it' : 'them'}: ${left.slice(0, 8).join(', ')}${left.length > 8 ? ` and ${left.length - 8} more` : ''}.`);
   }
-  const base = basename(main).replace(/\.tex$/, '');
+  const base = basename(main).replace(/\.tex$/i, '');
   return {
     main: nameOf(main),
-    files: list.map((f) => ({ name: f.name, source: f.source, size: f.data.length })),
+    files: list.map((f) => ({ name: f.name, source: f.source, size: f.size })),
     checks,
     zip: `${base === 'main' ? project : base}-submission.zip`,
-    data: list,
+    data: list.map(({ name, data }) => ({ name, data })),
   };
 }
 
@@ -332,7 +364,7 @@ export interface PackageResult extends PackagePlan {
 /** Compiles the paper (for an up-to-date reference list), packs it, and tries the package on its own. */
 export async function createPackage(dir: string, project: string, main: string, listPaths: () => Promise<string[]>, o: PackageOptions): Promise<PackageResult> {
   const first = await compile(dir, main);
-  if (!first.pdf) {
+  if (!first.ok || !first.pdf) {
     const why = first.diagnostics.find((d) => d.severity === 'error')?.message ?? 'see the log';
     throw new HttpError(422, `The paper doesn't compile, so it can't be packed yet: ${why}`);
   }
@@ -346,9 +378,13 @@ export async function createPackage(dir: string, project: string, main: string, 
   }));
   const entries = plan.data.map(({ name, data }) => ({ name, data }));
   if (o.withPdf && pdf) {
-    const name = plan.main.replace(/\.tex$/, '.pdf');
-    entries.push({ name, data: pdf });
-    plan.files.push({ name, source: null, size: pdf.length });
+    const name = plan.main.replace(/\.tex$/i, '.pdf');
+    const idx = entries.findIndex((e) => e.name === name);
+    if (idx >= 0) entries[idx] = { name, data: pdf };
+    else entries.push({ name, data: pdf });
+    const fidx = plan.files.findIndex((f) => f.name === name);
+    if (fidx >= 0) plan.files[fidx] = { name, source: null, size: pdf.length };
+    else plan.files.push({ name, source: null, size: pdf.length });
   }
   checkNewPath(plan.zip);
   const full = safeJoin(dir, plan.zip);

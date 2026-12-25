@@ -30,7 +30,7 @@ import { ProjectMenu } from './components/ProjectMenu';
 import { GoogleDialog } from './components/GoogleDialog';
 import { AiSettingsDialog, FixDialog } from './components/AiDialogs';
 import { AssistDialog, actionLabel } from './components/AssistDialog';
-import { askProject, isRunning, onAssistFinished, rewriteText, sendToAgent, useAssistChat } from './lib/assistChat';
+import { askProject, dropChat, onAssistFinished, renameChat, rewriteText, sendToAgent, useAssistRunning } from './lib/assistChat';
 import { BibCheckDialog } from './components/BibCheckDialog';
 import { ChangesDialog } from './components/ChangesDialog';
 import { ConvertDialog } from './components/ConvertDialog';
@@ -72,6 +72,7 @@ const AUTO_COMPILE_DELAY = 1500;
 const AUTO_SAVE_DELAY = 1500;
 /** Co-authors' cursor line is sent at most this often. */
 const PRESENCE_DELAY = 2000;
+const EMPTY_NOTES: { id: string; from: number; to: number; active: boolean }[] = [];
 
 type PaneView = 'tex' | 'both' | 'pdf';
 /** The view switch in the top bar: the source alone, both side by side, or the PDF alone */
@@ -256,11 +257,14 @@ export function App() {
         setTemplates(s.templates);
       })
       .catch(() => setTectonic(null));
-    api.projects().then((list) => {
-      setProjects(list);
-      const last = localStorage.getItem('syntex.project');
-      setProject(list.some((p) => p.name === last) ? last : (list[0]?.name ?? null));
-    });
+    api
+      .projects()
+      .then((list) => {
+        setProjects(list);
+        const last = localStorage.getItem('syntex.project');
+        setProject(list.some((p) => p.name === last) ? last : (list[0]?.name ?? null));
+      })
+      .catch((e) => setMessage((e as Error).message));
   }, []);
 
   const compileOnce = useCallback(async (proj: string, mainFile: string) => {
@@ -348,7 +352,12 @@ export function App() {
     if (f.type === 'binary') return;
     let text = buffers.current.get(f.path);
     if (text === undefined) {
-      text = await api.read(proj, f.path);
+      try {
+        text = await api.read(proj, f.path);
+      } catch (e) {
+        if (proj === currentProject.current) setMessage(`Couldn't open ${f.path}: ${(e as Error).message}`);
+        return;
+      }
       if (proj !== currentProject.current) return;
       // Loaded (and maybe changed) by something else while this read was on its way
       const loaded = buffers.current.get(f.path);
@@ -363,17 +372,17 @@ export function App() {
     setEditorDoc({ id: `${proj}/${f.path}`, path: f.path, content: text });
   }, []);
 
-  // On project change: load all text files (for citation/label completion), open the main file, compile.
+  // On project change: reset all state (including when last project is removed), then load text files and compile.
   useEffect(() => {
-    if (!project) return;
-    localStorage.setItem('syntex.project', project);
-    api.markOpened(project).catch(() => {});
     clearTimeout(autoTimer.current);
     clearTimeout(saveTimer.current);
+    clearTimeout(presence.current.timer);
+    presence.current = { file: null, line: null, sent: '' };
     buffers.current.clear();
     onDisk.current.clear();
     mtimes.current.clear();
     bibCache.current.clear();
+    writing.current.clear();
     lastTex.current = null;
     const openedBefore = opened.current;
     setDirty(new Set());
@@ -383,6 +392,19 @@ export function App() {
     compiledFile.current = null;
     setSelected(null);
     setEditorDoc(null);
+    setPendingInsert(null);
+    setAgentRequest(null);
+    setMessage(null);
+    setMessageAction(null);
+    if (!project) {
+      setFiles([]);
+      setFolders([]);
+      setProjectPath(null);
+      setMain(null);
+      return;
+    }
+    localStorage.setItem('syntex.project', project);
+    api.markOpened(project).catch(() => {});
     let cancelled = false;
     (async () => {
       const { files, main } = await refreshFiles(project);
@@ -402,10 +424,10 @@ export function App() {
         files
           .filter((f) => f.type === 'text' && f.size < 2_000_000)
           .map(async (f) => {
-            const text = await api.read(project, f.path);
+            const text = await api.read(project, f.path).catch(() => null);
             // Switched to another project meanwhile: its buffers were cleared, keep them clean.
             // Opened by the user meanwhile: it's loaded, and may have been typed in already.
-            if (cancelled || buffers.current.has(f.path)) return;
+            if (cancelled || text === null || buffers.current.has(f.path)) return;
             buffers.current.set(f.path, text);
             onDisk.current.set(f.path, text);
             mtimes.current.set(f.path, f.mtime);
@@ -415,7 +437,7 @@ export function App() {
       const first = files.find((f) => f.path === main) ?? files.find((f) => f.type === 'text');
       // Unless the user has opened one already
       if (first && !cancelled && opened.current === openedBefore) await openFile(project, first);
-    })().catch((e) => setMessage((e as Error).message));
+    })().catch((e) => !cancelled && setMessage((e as Error).message));
     return () => {
       cancelled = true;
     };
@@ -426,14 +448,23 @@ export function App() {
   /** Set below: opens the search in all files */
   const openSearchRef = useRef<() => void>(() => {});
 
+  /** Saves run one after another, so two saves of a file never race. */
+  const saving = useRef<Promise<unknown>>(Promise.resolve());
+  const serializeWrite = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+    const next = saving.current.then(fn, fn);
+    saving.current = next.catch(() => {});
+    return next;
+  }, []);
+
   /**
    * Writes a file and remembers its text as what's on disk. In a project synced with Google Drive
    * the save only overwrites the text the editor last saw; if sync wrote a newer one meanwhile,
    * that's merged into the editor first and the merged text is saved.
    */
   const writeFile = useCallback(async (proj: string, path: string, text: string) => {
+    const key = `${proj}/${path}`;
     const known = onDisk.current.get(path);
-    writing.current.set(path, text);
+    writing.current.set(key, text);
     try {
       if (driveLinkedRef.current && known !== undefined) {
         try {
@@ -441,8 +472,9 @@ export function App() {
         } catch (e) {
           if (!(e instanceof ChangedOnDisk)) throw e;
           await syncFromDiskRef.current();
+          if (proj !== currentProject.current) return;
           text = buffers.current.get(path) ?? text;
-          writing.current.set(path, text);
+          writing.current.set(key, text);
           await api.write(proj, path, text, await sha1(onDisk.current.get(path) ?? ''));
         }
       } else {
@@ -450,29 +482,24 @@ export function App() {
       }
       if (proj === currentProject.current) onDisk.current.set(path, text);
     } finally {
-      writing.current.delete(path);
+      if (writing.current.get(key) === text) writing.current.delete(key);
     }
   }, []);
-
-  /** Saves run one after another, so two saves of a file never race. */
-  const saving = useRef<Promise<unknown>>(Promise.resolve());
 
   /** Saves all unsaved files; throws on error. */
   const saveAll = useCallback(async () => {
     if (!project) return;
-    const run = async () => {
+    return serializeWrite(async () => {
       // A file without a loaded text has nothing to save (never an empty file over the one on disk).
       const toSave = [...dirtyRef.current].filter((p) => buffers.current.has(p));
       if (project !== currentProject.current) return; // the texts in memory are another project's by now
       // Text typed while saving stays dirty: only files whose buffer is what was saved are marked clean.
       const texts = new Map(toSave.map((p) => [p, buffers.current.get(p)!]));
       await Promise.all(toSave.map((p) => writeFile(project, p, texts.get(p)!)));
+      if (project !== currentProject.current) return;
       markClean(toSave.filter((p) => buffers.current.get(p) === onDisk.current.get(p)));
-    };
-    const next = saving.current.then(run, run);
-    saving.current = next.catch(() => {});
-    return next;
-  }, [project, writeFile]);
+    });
+  }, [project, writeFile, serializeWrite]);
 
   /**
    * What Compile builds: the .tex file being edited when it's a document of its own (it has
@@ -514,19 +541,22 @@ export function App() {
         current={() => buffers.current.get(path) ?? ''}
         onRestore={async (text) => {
           // Keep the text being replaced, then restore through the editor so Ctrl+Z undoes it.
-          const now = buffers.current.get(path);
-          if (now !== undefined) await api.saveVersion(project, path, now, 'restore');
-          editor.current?.setText(docId(path), text);
-          buffers.current.set(path, text);
-          await writeFile(project, path, text);
-          markClean([path]);
+          await serializeWrite(async () => {
+            if (project !== currentProject.current) return;
+            const now = buffers.current.get(path);
+            if (now !== undefined) await api.saveVersion(project, path, now, 'restore');
+            editor.current?.setText(docId(path), text);
+            buffers.current.set(path, text);
+            await writeFile(project, path, text);
+            markClean([path]);
+          });
           const target = compileTarget();
           if (target) compileNow(project, target);
         }}
         onClose={closeDialog}
       />,
     );
-  }, [project, compileTarget, editorPath, docId, closeDialog, compileNow, writeFile]);
+  }, [project, compileTarget, editorPath, docId, closeDialog, compileNow, writeFile, serializeWrite]);
 
   const onChange = useCallback(
     (text: string) => {
@@ -1013,11 +1043,17 @@ export function App() {
         onCheckUpdates={() => openUpdates(true)}
         onChanged={(list, change) => {
           setProjects(list);
-          if (change?.renamed && change.renamed[0] === project) setProject(change.renamed[1]);
-          if (change?.removed && change.removed === project) {
-            setDirty(new Set());
-            const next = [...list].filter((p) => !p.missing).sort((a, b) => (b.opened ?? 0) - (a.opened ?? 0))[0];
-            setProject(next?.name ?? null);
+          if (change?.renamed) {
+            renameChat(change.renamed[0], change.renamed[1]);
+            if (change.renamed[0] === currentProject.current) setProject(change.renamed[1]);
+          }
+          if (change?.removed) {
+            dropChat(change.removed);
+            if (change.removed === currentProject.current) {
+              setDirty(new Set());
+              const next = [...list].filter((p) => !p.missing).sort((a, b) => (b.opened ?? 0) - (a.opened ?? 0))[0];
+              setProject(next?.name ?? null);
+            }
           }
         }}
         onClose={closeDialog}
@@ -1073,18 +1109,22 @@ export function App() {
         onAdd={async (bibPath, bibtex, key, cite) => {
           // The file may have changed on disk, or not be loaded (it's new, or large): the entry is
           // added to its current text, never written over it.
-          await syncFromDiskRef.current();
-          let old = buffers.current.get(bibPath);
-          if (old === undefined) {
-            const exists = (await api.files(project)).files.some((f) => f.path === bibPath);
-            old = exists ? await api.read(project, bibPath) : '';
-            if (exists) onDisk.current.set(bibPath, old);
-          }
-          const text = `${old.trimEnd() ? `${old.trimEnd()}\n\n` : ''}${bibtex.replace(/\r\n?/g, '\n')}\n`;
-          buffers.current.set(bibPath, text);
-          editor.current?.setText(docId(bibPath), text);
-          await writeFile(project, bibPath, text);
-          markClean([bibPath]);
+          await serializeWrite(async () => {
+            await syncFromDiskRef.current();
+            if (project !== currentProject.current) return;
+            let old = buffers.current.get(bibPath);
+            if (old === undefined) {
+              const exists = (await api.files(project)).files.some((f) => f.path === bibPath);
+              old = exists ? await api.read(project, bibPath) : '';
+              if (exists) onDisk.current.set(bibPath, old);
+            }
+            const text = `${old.trimEnd() ? `${old.trimEnd()}\n\n` : ''}${bibtex.replace(/\r\n?/g, '\n')}\n`;
+            buffers.current.set(bibPath, text);
+            editor.current?.setText(docId(bibPath), text);
+            await writeFile(project, bibPath, text);
+            markClean([bibPath]);
+          });
+          if (project !== currentProject.current) return;
           if (!files.some((f) => f.path === bibPath)) await refreshFiles(project);
           if (cite) insertIntoTex(`\\cite{${key}}`);
           setMessage(`Added "${key}" to ${bibPath}.`);
@@ -1137,90 +1177,111 @@ export function App() {
   /** Files changed on disk since the last check, waiting to be compiled once the changes settle */
   const changedOutside = useRef(false);
 
+  /** Shared in-flight promise so concurrent callers (polling, 409 retry, convert, agent) coalesce. */
+  const syncInFlight = useRef<Promise<void> | null>(null);
+
   /**
    * Reloads text files that another program changed. Files with unsaved edits aren't touched;
    * the user is told instead, so neither version is lost silently.
    */
   const syncFromDisk = useCallback(async () => {
     if (!project) return;
-    const r = await api.files(project).catch(() => null);
-    // Another project was opened meanwhile: this listing and its texts belong to the old one.
-    if (!r || project !== currentProject.current) return;
-    // Changed files, and new ones (their labels and references are offered too)
-    const candidates = r.files.filter((f) => f.type === 'text' && f.size < 2_000_000 && mtimes.current.get(f.path) !== f.mtime);
-    const listChanged = r.files.length !== mtimes.current.size || r.files.some((f) => !mtimes.current.has(f.path));
-    let added = false;
-    mtimes.current = new Map(r.files.map((f) => [f.path, f.mtime]));
-    const reloaded: string[] = [];
-    const conflicts: string[] = [];
-    const merged: string[] = [];
-    for (const f of candidates) {
-      const before = onDisk.current.get(f.path);
-      const text = await api.read(project, f.path).catch(() => null);
-      if (project !== currentProject.current) return;
-      const old = onDisk.current.get(f.path);
-      if (text === null || text === old || text === writing.current.get(f.path)) continue; // our own save
-      // Saved here while it was being read, so this may be the text from before the save: look again next time.
-      if (old !== before) {
-        mtimes.current.delete(f.path);
-        continue;
+    if (syncInFlight.current) return syncInFlight.current;
+    const run = (async () => {
+      const r = await api.files(project).catch(() => null);
+      // Another project was opened meanwhile: this listing and its texts belong to the old one.
+      if (!r || project !== currentProject.current) return;
+      // Changed files, and new ones (their labels and references are offered too)
+      const candidates = r.files.filter((f) => f.type === 'text' && f.size < 2_000_000 && mtimes.current.get(f.path) !== f.mtime);
+      const listChanged = r.files.length !== mtimes.current.size || r.files.some((f) => !mtimes.current.has(f.path));
+      let added = false;
+      // Remove deleted paths and record binary mtimes now; text file mtimes update only after read succeeds.
+      const listed = new Set(r.files.map((f) => f.path));
+      for (const p of [...mtimes.current.keys()]) if (!listed.has(p)) mtimes.current.delete(p);
+      for (const f of r.files) {
+        if (f.type === 'binary' || f.size >= 2_000_000) mtimes.current.set(f.path, f.mtime);
       }
-      onDisk.current.set(f.path, text);
-      if (old === undefined && !buffers.current.has(f.path)) {
-        buffers.current.set(f.path, text);
-        added = true;
-        continue;
-      }
-      if (text === buffers.current.get(f.path)) continue;
-      bibCache.current.delete(f.path);
-      if (dirtyRef.current.has(f.path)) {
-        if (!driveLinked || old === undefined) {
-          conflicts.push(f.path);
+      const reloaded: string[] = [];
+      const conflicts: string[] = [];
+      const merged: string[] = [];
+      for (const f of candidates) {
+        const before = onDisk.current.get(f.path);
+        const text = await api.read(project, f.path).catch(() => null);
+        if (project !== currentProject.current) return;
+        if (text === null) continue; // leave mtime stale so the next check retries
+        const old = onDisk.current.get(f.path);
+        // Saved here while it was being read, so this may be the text from before the save: look again next time.
+        if (old !== before) {
+          mtimes.current.delete(f.path);
           continue;
         }
-        // A co-author's change arrived while this file has unsaved typing: merge both.
-        const mine = buffers.current.get(f.path) ?? '';
-        const m = merge3(old, mine, text);
-        if (m.conflicts) {
-          await api.saveVersion(project, f.path, text, 'conflict').catch(() => {});
-          merged.push(f.path);
+        mtimes.current.set(f.path, f.mtime);
+        if (text === old || text === writing.current.get(`${project}/${f.path}`)) continue; // our own save
+        onDisk.current.set(f.path, text);
+        if (old === undefined && !buffers.current.has(f.path)) {
+          buffers.current.set(f.path, text);
+          added = true;
+          continue;
         }
-        buffers.current.set(f.path, m.text);
-        editor.current?.applyRemote(docId(f.path), m.text);
-        continue;
+        if (text === buffers.current.get(f.path)) continue;
+        bibCache.current.delete(f.path);
+        if (dirtyRef.current.has(f.path)) {
+          if (!driveLinkedRef.current || old === undefined) {
+            conflicts.push(f.path);
+            continue;
+          }
+          // A co-author's change arrived while this file has unsaved typing: merge both.
+          const mineBefore = buffers.current.get(f.path) ?? '';
+          let m = merge3(old, mineBefore, text);
+          if (m.conflicts) {
+            await api.saveVersion(project, f.path, text, 'conflict').catch(() => {});
+            if (project !== currentProject.current) return;
+            merged.push(f.path);
+            // Re-merge if the user kept typing while saveVersion was in flight.
+            const mineNow = buffers.current.get(f.path) ?? '';
+            if (mineNow !== mineBefore) m = merge3(old, mineNow, text);
+          }
+          buffers.current.set(f.path, m.text);
+          editor.current?.applyRemote(docId(f.path), m.text);
+          continue;
+        }
+        buffers.current.set(f.path, text);
+        if (driveLinkedRef.current) editor.current?.applyRemote(docId(f.path), text);
+        else editor.current?.setText(docId(f.path), text);
+        reloaded.push(f.path);
       }
-      buffers.current.set(f.path, text);
-      if (driveLinked) editor.current?.applyRemote(docId(f.path), text);
-      else editor.current?.setText(docId(f.path), text);
-      reloaded.push(f.path);
-    }
-    if (merged.length) {
-      setMessage(
-        `${merged.join(', ')}: a co-author changed the same text you were editing. Your text was kept; theirs is saved in the file's History as "sync conflict".`,
-      );
-    }
-    if (reloaded.length) markClean(reloaded);
-    if (reloaded.length || merged.length || added) textsChanged();
-    if (listChanged) {
-      setFiles(r.files);
-      setMain(r.main);
-    }
-    // Folders made or removed outside SynTeX (keep the same array when nothing changed)
-    const nextFolders = r.folders ?? [];
-    setFolders((prev) => (prev.join('\n') === nextFolders.join('\n') ? prev : nextFolders));
-    if (conflicts.length) {
-      setMessage(
-        `${conflicts.join(', ')} changed on disk, but you have unsaved changes to ${conflicts.length === 1 ? 'it' : 'them'} in the editor, so ${conflicts.length === 1 ? 'it was' : 'they were'} not reloaded. Saving keeps your version and overwrites the change on disk.`,
-      );
-    }
-    // Compile once the changes have settled (no new change at the next check). In a Drive
-    // project co-authors' typing arrives all the time, so only with auto-compile on.
-    if (reloaded.length) changedOutside.current = !driveLinked || autoCompile;
-    else if (changedOutside.current && compileTarget()) {
-      changedOutside.current = false;
-      compileNow(project, compileTarget()!);
-    }
-  }, [project, compileTarget, docId, compileNow, driveLinked, autoCompile]);
+      if (merged.length) {
+        setMessage(
+          `${merged.join(', ')}: a co-author changed the same text you were editing. Your text was kept; theirs is saved in the file's History as "sync conflict".`,
+        );
+      }
+      if (reloaded.length) markClean(reloaded);
+      if (reloaded.length || merged.length || added) textsChanged();
+      if (listChanged) {
+        setFiles(r.files);
+        setMain(r.main);
+      }
+      // Folders made or removed outside SynTeX (keep the same array when nothing changed)
+      const nextFolders = r.folders ?? [];
+      setFolders((prev) => (prev.join('\n') === nextFolders.join('\n') ? prev : nextFolders));
+      if (conflicts.length) {
+        setMessage(
+          `${conflicts.join(', ')} changed on disk, but you have unsaved changes to ${conflicts.length === 1 ? 'it' : 'them'} in the editor, so ${conflicts.length === 1 ? 'it was' : 'they were'} not reloaded. Saving keeps your version and overwrites the change on disk.`,
+        );
+      }
+      // Compile once the changes have settled (no new change at the next check). In a Drive
+      // project co-authors' typing arrives all the time, so only with auto-compile on.
+      if (reloaded.length) changedOutside.current = !driveLinkedRef.current || autoCompile;
+      else if (changedOutside.current && compileTarget()) {
+        changedOutside.current = false;
+        compileNow(project, compileTarget()!);
+      }
+    })().finally(() => {
+      if (syncInFlight.current === run) syncInFlight.current = null;
+    });
+    syncInFlight.current = run;
+    return run;
+  }, [project, compileTarget, docId, compileNow, autoCompile, textsChanged]);
   syncFromDiskRef.current = syncFromDisk;
 
   // Files are added and edited outside SynTeX too (file manager, terminal, other editors), and in a
@@ -1228,15 +1289,8 @@ export function App() {
   // is visible, and when it comes back. More often while a terminal is open or Drive is syncing.
   useEffect(() => {
     if (!project) return;
-    let running = false;
-    const check = async () => {
-      if (document.hidden || running) return;
-      running = true;
-      try {
-        await syncFromDisk();
-      } finally {
-        running = false;
-      }
+    const check = () => {
+      if (!document.hidden) void syncFromDisk();
     };
     const id = window.setInterval(check, driveLinked ? 1500 : terminal !== 'closed' ? 2000 : 3000);
     window.addEventListener('focus', check);
@@ -1252,12 +1306,17 @@ export function App() {
 
   /** Newest sync notice already shown */
   const lastNotice = useRef<number | null>(null);
+  const lastSyncJson = useRef<string>('');
 
   const refreshSync = useCallback(async () => {
     if (!project) return;
     const s = await api.syncStatus(project).catch(() => null);
-    if (!s) return;
-    setSync(s);
+    if (!s || project !== currentProject.current) return;
+    const serialized = JSON.stringify(s);
+    if (serialized !== lastSyncJson.current) {
+      lastSyncJson.current = serialized;
+      setSync(s);
+    }
     const notices = s.notices ?? [];
     const newest = notices.at(-1)?.id ?? 0;
     // Notices from before this project was opened aren't shown again.
@@ -1269,11 +1328,17 @@ export function App() {
     }
   }, [project]);
 
+  // Reset Drive sync state only when switching projects (never when driveLinked toggles).
   useEffect(() => {
     setSync(null);
     lastNotice.current = null;
+    lastSyncJson.current = '';
+    if (project) void refreshSync();
+  }, [project, refreshSync]);
+
+  // Adjust poll cadence when Drive link state changes without resetting sync state.
+  useEffect(() => {
     if (!project) return;
-    refreshSync();
     const id = window.setInterval(refreshSync, driveLinked ? 2000 : 15000);
     return () => window.clearInterval(id);
   }, [project, driveLinked, refreshSync]);
@@ -1283,12 +1348,14 @@ export function App() {
   const sendPresence = useCallback(() => {
     const p = presence.current;
     if (!project || !driveLinkedRef.current || p.timer !== undefined) return;
+    const proj = project;
     p.timer = window.setTimeout(() => {
       p.timer = undefined;
+      if (proj !== currentProject.current) return;
       const key = `${p.file}:${p.line}`;
       if (key === p.sent) return;
       p.sent = key;
-      api.setPresence(project, p.file, p.line).catch(() => {});
+      api.setPresence(proj, p.file, p.line).catch(() => {});
     }, PRESENCE_DELAY);
   }, [project]);
   /** The heading the cursor is under. Kept as state, not the cursor's line, so moving the cursor only updates the window when it changes. */
@@ -1517,7 +1584,7 @@ export function App() {
   const assist = useCallback(() => openAssist(), [openAssist]);
   const assistText = useCallback(() => openAssist({ writing: true }), [openAssist]);
 
-  const assistWorking = isRunning(useAssistChat(project));
+  const assistWorking = useAssistRunning(project);
   useEffect(
     () =>
       onAssistFinished((proj, turn) => {
@@ -1677,31 +1744,36 @@ export function App() {
   const rewriteFiles = async (next: Map<string, string>): Promise<Map<string, string>> => {
     const before = new Map<string, string>();
     if (!project) return before;
-    for (const [path, text] of next) {
-      const now = buffers.current.get(path);
-      if (now === undefined || now === text) continue;
-      await api.saveVersion(project, path, now, 'replace');
-      if (project !== currentProject.current) return before;
-      // Typed in meanwhile: that text isn't the one the change was made for
-      if (buffers.current.get(path) !== now) throw new Error(`${path} changed in the meantime, so it was left as it is.`);
-      before.set(path, now);
-      editor.current?.setText(docId(path), text);
-      buffers.current.set(path, text);
-      bibCache.current.delete(path);
-      await writeFile(project, path, text);
-      markClean([path]);
-    }
-    textsChanged();
-    return before;
+    return serializeWrite(async () => {
+      for (const [path, text] of next) {
+        if (project !== currentProject.current) return before;
+        const now = buffers.current.get(path);
+        if (now === undefined || now === text) continue;
+        await api.saveVersion(project, path, now, 'replace');
+        if (project !== currentProject.current) return before;
+        // Typed in meanwhile: that text isn't the one the change was made for
+        if (buffers.current.get(path) !== now) throw new Error(`${path} changed in the meantime, so it was left as it is.`);
+        before.set(path, now);
+        editor.current?.setText(docId(path), text);
+        buffers.current.set(path, text);
+        bibCache.current.delete(path);
+        await writeFile(project, path, text);
+        markClean([path]);
+      }
+      textsChanged();
+      return before;
+    });
   };
 
   /** After a change to several files: what was done, with a way back. */
   const offerUndo = (text: string, before: Map<string, string>, after: Map<string, string>) => {
+    const proj = project;
     setMessage(text);
     setMessageAction({
       for: text,
       label: 'Undo',
       run: () => {
+        if (!proj || proj !== currentProject.current) return;
         const back = new Map([...before].filter(([path]) => buffers.current.get(path) === after.get(path)));
         const kept = before.size - back.size;
         rewriteFiles(back)
@@ -1842,14 +1914,18 @@ export function App() {
     // Notes are only ever added, so the same number means the same notes
     if (events && project === currentProject.current) setNoteEvents((old) => (old.length === events.length ? old : events));
   }, [project]);
+  // Reset notes only on project change so resolving Drive status never wipes an active note draft.
   useEffect(() => {
     setNoteEvents([]);
     setNoteDraft(null);
     setActiveNote(null);
     void loadNotes();
+  }, [loadNotes]);
+  useEffect(() => {
+    if (!project) return;
     const id = window.setInterval(() => !document.hidden && void loadNotes(), driveLinked ? 4000 : 15000);
     return () => window.clearInterval(id);
-  }, [loadNotes, driveLinked]);
+  }, [project, loadNotes, driveLinked]);
 
   /** Each note with its words' place now, in reading order */
   const notes = useMemo<PlacedNote[]>(() => {
@@ -1866,10 +1942,12 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noteEvents, textsVersion, files, dirty, main]);
   const openNotes = notes.filter((n) => !n.resolved).length;
-  const editorNotes = useMemo(
-    () => notes.filter((n) => n.file === editorPath && n.place && (!n.resolved || n.id === activeNote)).map((n) => ({ id: n.id, from: n.place!.from, to: n.place!.to, active: n.id === activeNote })),
-    [notes, editorPath, activeNote],
-  );
+  const editorNotes = useMemo(() => {
+    const filtered = notes
+      .filter((n) => n.file === editorPath && n.place && (!n.resolved || n.id === activeNote))
+      .map((n) => ({ id: n.id, from: n.place!.from, to: n.place!.to, active: n.id === activeNote }));
+    return filtered.length ? filtered : EMPTY_NOTES;
+  }, [notes, editorPath, activeNote]);
   const onNoteClick = useStable((id: string) => {
     setActiveNote(id);
     setFilesHidden(false);
@@ -2035,14 +2113,16 @@ export function App() {
       if (!project || !pdfFile) return;
       try {
         const { result } = await api.synctexInverse(project, pdfFile, page, x, y);
+        if (project !== currentProject.current) return;
         if (!result) return setMessage('No source line found for this spot in the PDF.');
         const f = files.find((x) => x.path === result.file);
         if (!f) return setMessage(`The source file isn't in the project: ${result.file}`);
         if (f.path !== editorPath || selected !== f.path) await openFile(project, f);
+        if (project !== currentProject.current) return;
         showSide('tex');
         setReveal({ line: result.line, nonce: Date.now() });
       } catch (e) {
-        setMessage((e as Error).message);
+        if (project === currentProject.current) setMessage((e as Error).message);
       }
     },
     [project, pdfFile, files, editorPath, selected, openFile, showSide],
@@ -2055,6 +2135,7 @@ export function App() {
     const at = (b: PdfSelection['boxes'][number]) =>
       api.synctexInverse(proj, pdf, s.page, b.x + b.w / 2, b.y + b.h / 2).then((r) => r.result, () => null);
     const [first, last] = await Promise.all([at(s.boxes[0]!), at(s.boxes.at(-1)!)]);
+    if (proj !== currentProject.current) return undefined;
     const start = first ?? last;
     const text = start?.file ? buffers.current.get(start.file) : undefined;
     if (!start?.file || text === undefined) return undefined;
@@ -2069,7 +2150,9 @@ export function App() {
     await saveAll().catch((e) => {
       throw new Error(`Couldn't save: ${(e as Error).message}`);
     });
+    if (proj !== currentProject.current) return;
     const passage = passageOf(s, await sourceOf(s));
+    if (proj !== currentProject.current) return;
     const agent = chatAgent(agents, agentSettings);
     if (!agent) return void askProject(proj, question, passage.source?.file ?? editorPath ?? undefined, undefined, passage);
     void sendToAgent(proj, agent.name, {
@@ -2096,6 +2179,7 @@ export function App() {
     if (!cur) return;
     try {
       const { boxes } = await api.synctexForward(project, pdfFile, editorPath, cur.line);
+      if (project !== currentProject.current) return;
       if (!boxes.length) {
         setMessage(
           dirtyRef.current.size
@@ -2107,7 +2191,7 @@ export function App() {
       showSide('pdf');
       pdfViewer.current?.showBoxes(boxes);
     } catch (e) {
-      setMessage((e as Error).message);
+      if (project === currentProject.current) setMessage((e as Error).message);
     }
   }, [project, pdfFile, editorPath, showSide]);
 
@@ -2138,14 +2222,17 @@ export function App() {
     [project, files, editorPath, selected, openFile, showSide],
   );
 
+  const headingJumpGen = useRef(0);
   /** Ctrl+click on a heading: where it is in the PDF */
   const headingInPdf = useCallback(
     async (item: OutlineItem) => {
       if (!project || !pdfFile) return;
+      const gen = ++headingJumpGen.current;
       try {
         // The heading's own line may give no box (e.g. a \section{…} split over lines): try the next few.
         for (let line = item.line; line <= item.line + 3; line++) {
           const { boxes } = await api.synctexForward(project, pdfFile, item.file, line);
+          if (project !== currentProject.current || gen !== headingJumpGen.current) return;
           if (boxes.length) {
             showSide('pdf');
             return pdfViewer.current?.showBoxes(boxes);
@@ -2157,7 +2244,7 @@ export function App() {
             : 'This heading wasn\'t found in the PDF.',
         );
       } catch (e) {
-        setMessage((e as Error).message);
+        if (project === currentProject.current && gen === headingJumpGen.current) setMessage((e as Error).message);
       }
     },
     [project, pdfFile, showSide],
@@ -2174,6 +2261,9 @@ export function App() {
     [project, main, files, editorPath, selected, openFile],
   );
 
+  const splitDragCleanup = useRef<(() => void) | null>(null);
+  useEffect(() => () => splitDragCleanup.current?.(), []);
+
   const startDrag = (e: React.MouseEvent) => {
     e.preventDefault();
     const container = (e.currentTarget as HTMLElement).parentElement!;
@@ -2181,17 +2271,27 @@ export function App() {
     let pct = split;
     const move = (ev: MouseEvent) => {
       pct = Math.min(80, Math.max(20, ((ev.clientX - rect.left) / rect.width) * 100));
-      setSplit(pct);
+      // Mutate grid directly during drag to avoid re-rendering the entire 2600-line App at 60-120fps.
+      container.style.gridTemplateColumns = `${pct}% 6px 1fr`;
     };
-    const up = () => {
+    const cleanup = () => {
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
+      window.removeEventListener('blur', up);
       document.body.classList.remove('dragging');
+      if (splitDragCleanup.current === cleanup) splitDragCleanup.current = null;
+    };
+    const up = () => {
+      cleanup();
+      setSplit(pct);
       localStorage.setItem('syntex.split', String(Math.round(pct)));
     };
+    splitDragCleanup.current?.();
+    splitDragCleanup.current = cleanup;
     document.body.classList.add('dragging');
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
+    window.addEventListener('blur', up);
   };
 
   const fileDiagnostics = useMemo(() => result?.diagnostics.filter((d) => d.file === editorPath) ?? [], [result, editorPath]);
@@ -2623,7 +2723,10 @@ export function App() {
                   onAgentSettings={changeAgentSettings}
                   onStartAgent={startAgent}
                   onHide={() => setTerminal('hidden')}
-                  onClose={() => setTerminal('closed')}
+                  onClose={() => {
+                    setTerminal('closed');
+                    setAgentRequest(null);
+                  }}
                 />
               )}
           </section>

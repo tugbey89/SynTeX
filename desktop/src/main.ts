@@ -4,7 +4,7 @@ import { BrowserWindow, Menu, app, dialog, ipcMain, screen, shell, type MenuItem
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, join, sep } from 'node:path';
+import { delimiter, isAbsolute, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { canSelfUpdate, downloadUpdate, installAndRestart, updateReady } from './updater.js';
 
@@ -18,7 +18,7 @@ const REPO_ROOT = join(HERE, '..', '..'); // only meaningful when not packaged
 const PREFERRED_PORT = 41731;
 
 let serverUrl = '';
-let backend: { flushDrive(timeoutMs?: number): Promise<void> } | null = null;
+let backend: { flushDrive(timeoutMs?: number): Promise<void>; stopServer(): Promise<void> } | null = null;
 let mainWindow: BrowserWindow | null = null;
 const IS_MAC = process.platform === 'darwin';
 
@@ -38,8 +38,8 @@ if (!app.requestSingleInstanceLock()) {
 
 app.on('window-all-closed', () => app.quit());
 
-// Quitting: the interface saves what's typed, then the server sends what Google Drive doesn't
-// have yet, so nothing needs saving or syncing by hand before closing.
+// Quitting: the interface saves what's typed, then the server flushes Drive and stops cleanly
+// (closing compiles, terminals, sync engines and the HTTP socket).
 let readyToQuit = false;
 let quitting = false;
 app.on('before-quit', (e) => {
@@ -49,10 +49,39 @@ app.on('before-quit', (e) => {
   quitting = true;
   void (async () => {
     await saveOpenEdits();
-    await withTimeout(backend!.flushDrive(10_000), 12_000).catch(() => {});
+    await withTimeout(backend!.stopServer(), 12_000).catch(() => {});
     readyToQuit = true;
     app.quit();
   })();
+});
+
+// Enforce navigation & popup guards on ALL windows (including child windows opened via window.open).
+app.on('web-contents-created', (_ev, contents) => {
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isLocal(url)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          autoHideMenuBar: true,
+          width: 1000,
+          height: 1100,
+          webPreferences: {
+            preload: undefined,
+            contextIsolation: true,
+            sandbox: true,
+            nodeIntegration: false,
+          },
+        },
+      };
+    }
+    openExternal(url);
+    return { action: 'deny' };
+  });
+  contents.on('will-navigate', (e, url) => {
+    if (isLocal(url)) return;
+    e.preventDefault();
+    openExternal(url);
+  });
 });
 
 const withTimeout = <T>(p: Promise<T>, ms: number) =>
@@ -77,12 +106,18 @@ function fixMacPath() {
   if (!IS_MAC) return;
   const parts = (process.env.PATH ?? '').split(delimiter).filter(Boolean);
   try {
-    const shellPath = execFileSync(process.env.SHELL || '/bin/zsh', ['-l', '-c', 'printf %s "$PATH"'], {
+    const sh = process.env.SHELL || '/bin/zsh';
+    const isFish = /(?:^|\/)fish$/i.test(sh);
+    const cmd = isFish
+      ? 'printf "__SYNTEX_PATH__%s__SYNTEX_PATH__" (string join : $PATH)'
+      : 'printf "__SYNTEX_PATH__%s__SYNTEX_PATH__" "$PATH"';
+    const out = execFileSync(sh, ['-l', '-c', cmd], {
       encoding: 'utf8',
       timeout: 5000,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
-    parts.unshift(...shellPath.trim().split(delimiter).filter(Boolean));
+    const m = /__SYNTEX_PATH__([\s\S]*?)__SYNTEX_PATH__/.exec(out);
+    if (m) parts.unshift(...m[1].trim().split(delimiter).filter(Boolean));
   } catch {
     /* a broken or slow shell profile: fall back to the usual folders */
   }
@@ -135,6 +170,7 @@ async function startBackend(): Promise<string> {
   const server = (await import(pathToFileURL(join(HERE, 'server.mjs')).href)) as {
     startServer(o: { port?: number; host?: string }): Promise<string>;
     flushDrive(timeoutMs?: number): Promise<void>;
+    stopServer(): Promise<void>;
     setReleaseInstaller(i: { download(): Promise<string> } | null): void;
   };
   backend = server;
@@ -218,30 +254,20 @@ function createWindow() {
   win.once('ready-to-show', () => win.show());
   // Closing the window saves what's typed first (see before-quit), so it doesn't ask.
   let saved = false;
+  let saving = false;
   win.on('close', (e) => {
     saveBounds(win);
     if (saved) return;
     e.preventDefault();
+    if (saving) return;
+    saving = true;
     void saveOpenEdits().finally(() => {
+      saving = false;
       saved = true;
-      win.close();
+      if (!win.isDestroyed()) win.close();
     });
   });
   win.on('closed', () => (mainWindow = null));
-
-  // Reference links (doi.org, journal guidelines) open in the system browser; the PDF opens in its own window.
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (isLocal(url)) {
-      return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, width: 1000, height: 1100 } };
-    }
-    openExternal(url);
-    return { action: 'deny' };
-  });
-  win.webContents.on('will-navigate', (e, url) => {
-    if (isLocal(url)) return;
-    e.preventDefault();
-    openExternal(url);
-  });
 
   // With unsaved changes the interface blocks unloading via beforeunload; in Electron
   // it's up to us to ask the user (otherwise the window silently refuses to close).
@@ -255,7 +281,14 @@ function createWindow() {
       message: 'You have unsaved changes',
       detail: 'If you continue, changes since your last save will be lost.',
     });
-    if (choice === 0) e.preventDefault();
+    if (choice === 0) {
+      e.preventDefault();
+    } else {
+      // User cancelled close/quit: re-arm save and quit handlers for the next close attempt.
+      saved = false;
+      readyToQuit = false;
+      quitting = false;
+    }
   });
 
   void win.loadURL(serverUrl);
@@ -343,16 +376,18 @@ ipcMain.handle('syntex:pick-folder', async (e) => {
   return r.canceled ? null : (r.filePaths[0] ?? null);
 });
 
-// Opens a project folder in the file manager. Only folders: opening a file could run it.
-ipcMain.handle('syntex:show-folder', (e, path: unknown) => {
-  if (!isLocal(e.senderFrame?.url ?? '') || typeof path !== 'string') return false;
+// Opens a project folder in the file manager. Rejects UNC/network paths and macOS executable bundles.
+const MAC_BUNDLE_RE = /\.(app|pkg|mpkg|prefpane|bundle|action|workflow|command|inetloc)\/?$/i;
+ipcMain.handle('syntex:show-folder', async (e, path: unknown) => {
+  if (!isLocal(e.senderFrame?.url ?? '') || typeof path !== 'string' || !isAbsolute(path)) return false;
+  if (/^(\\\\|\/\/)/.test(path)) return false; // block Windows UNC / SMB network paths
+  if (IS_MAC && MAC_BUNDLE_RE.test(path)) return false; // macOS bundles are directories that openPath would execute
   try {
     if (!statSync(path).isDirectory()) return false;
   } catch {
     return false;
   }
-  void shell.openPath(path);
-  return true;
+  return (await shell.openPath(path)) === '';
 });
 
 // Opens one of SynTeX's own pages in the system browser (choosing from Google Drive needs the
@@ -388,10 +423,10 @@ ipcMain.handle('syntex:spelling-add', (e, word: unknown) => {
 // installer closes SynTeX without waiting for before-quit.
 ipcMain.handle('syntex:restart', async (e) => {
   if (!isLocal(e.senderFrame?.url ?? '')) return;
+  await saveOpenEdits();
+  if (backend) await withTimeout(backend.stopServer(), 12_000).catch(() => {});
+  readyToQuit = true;
   if (updateReady()) {
-    await saveOpenEdits();
-    if (backend) await withTimeout(backend.flushDrive(10_000), 12_000).catch(() => {});
-    readyToQuit = true;
     installAndRestart();
     return;
   }

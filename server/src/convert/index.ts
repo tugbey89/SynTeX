@@ -3,6 +3,8 @@ import { cp, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { parseBib, type BibEntry } from '../../../shared/bibtex.ts';
+import { whenCompiled } from '../compiler.ts';
+import { flushBeforeCompile, withoutEngine } from '../google/sync.ts';
 import { linkFolder } from '../links.ts';
 import { keepOriginal, recordVersion } from '../history.ts';
 import { HttpError, PROJECTS_DIR, checkNewPath, isInside, isValidProjectName, readLinks, safeJoin, samePath } from '../paths.ts';
@@ -128,7 +130,7 @@ export async function analyse(dir: string, mainFile: string, j: JournalProfile, 
     stats,
     abstractWords: wordStats(draft.abstract).text,
     bib,
-    citeKeys: citeKeys(fullBody + draft.abstract),
+    citeKeys: citeKeys(`${fullBody}\n${draft.abstract}`),
     headings: sectionHeadings(fullBody),
     introWords: introWordCount(fullBody),
     options,
@@ -240,32 +242,43 @@ export async function convertProject(
   const target = outputFolder(dir, name);
   if (samePath(target, dir)) throw new HttpError(400, 'Source and target project are the same');
   // In the projects folder it would hide a folder from elsewhere listed under the same name.
-  if (samePath(dirname(target), resolve(PROJECTS_DIR)) && name in readLinks()) {
+  if (samePath(dirname(target), resolve(PROJECTS_DIR)) && Object.hasOwn(readLinks(), name)) {
     throw new HttpError(409, `A project named "${name}" (a folder from elsewhere) is in the project list already; rename that one first.`);
   }
+  const writeCopy = async () => {
+    if (existsSync(target)) {
+      if (!overwrite) throw new HttpError(409, `"${displayPath(target)}" already exists`);
+      await toTrash(target);
+    }
+    await cp(dir, target, {
+      recursive: true,
+      // Build output and git history (possible in folders opened from elsewhere) aren't copied.
+      filter: (src) => !isInside(src, join(dir, '.syntex')) && !isInside(src, join(dir, '.git')),
+    });
+    // The main file is rewritten under the same name; other files (figures, .bib, \inputs) are already copied.
+    safeJoin(target, mainFile); // inside the copy
+    writeTextFile(target, mainFile, tex);
+    if (blank) await addSkeletonBib(target, mainFile, draft);
+    await mkdir(join(target, '.syntex'), { recursive: true });
+    await writeFile(
+      join(target, '.syntex', 'config.json'),
+      JSON.stringify(
+        { main: mainFile, convertedFrom: { project, mainFile, journal: j.id, at: new Date().toISOString() } },
+        null,
+        2,
+      ),
+    );
+  };
   if (existsSync(target)) {
     if (!overwrite) throw new HttpError(409, `"${displayPath(target)}" already exists`);
-    await toTrash(target);
+    await flushBeforeCompile(target, 10_000).catch(() => {});
+    await withoutEngine(target, async () => {
+      await whenCompiled(target);
+      await writeCopy();
+    });
+  } else {
+    await writeCopy();
   }
-
-  await cp(dir, target, {
-    recursive: true,
-    // Build output and git history (possible in folders opened from elsewhere) aren't copied.
-    filter: (src) => !isInside(src, join(dir, '.syntex')) && !isInside(src, join(dir, '.git')),
-  });
-  // The main file is rewritten under the same name; other files (figures, .bib, \inputs) are already copied.
-  safeJoin(target, mainFile); // inside the copy
-  writeTextFile(target, mainFile, tex);
-  if (blank) await addSkeletonBib(target, mainFile, draft);
-  await mkdir(join(target, '.syntex'), { recursive: true });
-  await writeFile(
-    join(target, '.syntex', 'config.json'),
-    JSON.stringify(
-      { main: mainFile, convertedFrom: { project, mainFile, journal: j.id, at: new Date().toISOString() } },
-      null,
-      2,
-    ),
-  );
   // Next to a folder from elsewhere: added to the project list like "Open folder" (its name there may differ).
   const opened = samePath(dirname(target), resolve(PROJECTS_DIR)) ? name : await linkFolder(target);
   return { project: opened, path: displayPath(target), checks: sortChecks(checks), notes: [...draft.notes, ...notes] };
@@ -292,6 +305,7 @@ export async function convertInPlace(
   if (file !== undefined) {
     rel = file.trim().replace(/\\/g, '/').replace(/^\/+/, '');
     if (!rel || rel.endsWith('/')) throw new HttpError(400, 'Give a name for the new file');
+    if (rel.split('/').some((part) => part.startsWith('.'))) throw new HttpError(400, "Names can't start with a dot");
     if (!/\.tex$/i.test(rel)) rel += '.tex';
     if (samePath(safeJoin(dir, rel), safeJoin(dir, mainFile))) {
       throw new HttpError(400, `${rel} is the main file: choose "Overwrite" to replace it`);

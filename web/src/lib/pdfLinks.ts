@@ -21,9 +21,19 @@ interface TextItem {
   height: number;
 }
 
+function safePdfUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'mailto:' ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function addLinkLayer(wrap: HTMLElement, page: PDFPageProxy, viewport: PageViewport) {
   const annots = ((await page.getAnnotations({ intent: 'display' })) as LinkAnnotation[]).filter(
-    (a) => a.subtype === 'Link' && (a.dest || a.url || a.unsafeUrl),
+    (a) => a.subtype === 'Link' && (a.dest || safePdfUrl(a.url)),
   );
   if (!annots.length) return;
   const hasCites = annots.some((a) => typeof a.dest === 'string' && a.dest.startsWith('cite.'));
@@ -46,16 +56,18 @@ export async function addLinkLayer(wrap: HTMLElement, page: PDFPageProxy, viewpo
     el.style.top = `${top}px`;
     el.style.width = `${w}px`;
     el.style.height = `${h}px`;
-    const url = a.url ?? a.unsafeUrl;
+    const url = safePdfUrl(a.url);
     if (url) {
       el.href = url;
       el.target = '_blank';
       el.rel = 'noreferrer';
       el.title = url;
-    } else {
+    } else if (a.dest) {
       el.dataset.dest = JSON.stringify(a.dest);
       // no "double-click to jump to the source" tooltip from the page over a link
       el.title = '';
+    } else {
+      continue;
     }
     const cite = typeof a.dest === 'string' && a.dest.startsWith('cite.');
     let num: NumberRun | null = null;
@@ -91,12 +103,15 @@ export async function addLinkLayer(wrap: HTMLElement, page: PDFPageProxy, viewpo
 type Rect = [number, number, number, number];
 
 let measureCtx: CanvasRenderingContext2D | null = null;
+const spanCache = new WeakMap<TextItem, { c: string; x1: number; x2: number }[]>();
 
 /**
  * Where each character of a text item lies. pdf.js gives a whole line as one item with only its
  * total width, so the characters' widths are measured in a similar serif font and scaled to fit.
  */
 function charSpans(t: TextItem): { c: string; x1: number; x2: number }[] {
+  const cached = spanCache.get(t);
+  if (cached) return cached;
   measureCtx ??= document.createElement('canvas').getContext('2d');
   const chars = [...t.str];
   const size = Math.hypot(t.transform[0], t.transform[1]) || 10;
@@ -108,11 +123,13 @@ function charSpans(t: TextItem): { c: string; x1: number; x2: number }[] {
   const natural = widths.reduce((a, b) => a + b, 0) || 1;
   const k = t.width / natural;
   let x = t.transform[4];
-  return chars.map((c, i) => {
+  const out = chars.map((c, i) => {
     const x1 = x;
     x += widths[i] * k;
     return { c, x1, x2: x };
   });
+  spanCache.set(t, out);
+  return out;
 }
 
 /**

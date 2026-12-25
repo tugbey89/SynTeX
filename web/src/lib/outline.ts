@@ -164,9 +164,10 @@ export function buildOutline(main: string, read: (path: string) => string | null
       return lo + 1;
     };
 
-    COMMAND.lastIndex = 0;
+    // Use a per-call RegExp so recursive walk() calls never clobber the parent's lastIndex.
+    const re = new RegExp(COMMAND.source, 'g');
     let m: RegExpExecArray | null;
-    while ((m = COMMAND.exec(clean))) {
+    while ((m = re.exec(clean))) {
       // \\section is a line break followed by "section", not a command.
       let backslashes = 0;
       for (let i = m.index - 1; i >= 0 && clean[i] === '\\'; i--) backslashes++;
@@ -187,7 +188,7 @@ export function buildOutline(main: string, read: (path: string) => string | null
         if (/(^|[^\\])#\d/.test(arg.body)) continue;
         const title = plainTitle(arg.body) || (short ? plainTitle(short) : '');
         items.push({ level: LEVELS[cmd], title: title || '(untitled)', file, line: lineAt(m.index), starred: m[2] === '*' });
-        COMMAND.lastIndex = arg.end;
+        re.lastIndex = arg.end;
         continue;
       }
       // \import{dir}{file} and relatives take a folder first.
@@ -207,7 +208,7 @@ export function buildOutline(main: string, read: (path: string) => string | null
       const base = relative ? dir + folder : folder.startsWith('/') ? folder.slice(1) : mainDir + folder;
       const target = resolve(name, folder ? [base] : [mainDir, dir], has);
       if (target) walk(target, dirOf(target), depth + 1);
-      if (arg) COMMAND.lastIndex = arg.end;
+      re.lastIndex = arg ? arg.end : i + name.length;
     }
     visiting.delete(file);
   };

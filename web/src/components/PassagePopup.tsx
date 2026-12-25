@@ -6,7 +6,7 @@ import { FreeLimit } from './FreeLimit';
 import { Icon } from './Icon';
 import { PdfAnswers, PdfAskBox, type PdfAsk, type PdfSelection } from './PdfAsk';
 import { LanguageBar } from './TargetLanguage';
-import { ALWAYS_AI, cached } from './WordPopup';
+import { ALWAYS_AI, cached, registerFreeCache } from './WordPopup';
 
 interface Props {
   /** The text selected in the PDF */
@@ -23,6 +23,7 @@ interface Props {
 
 const translations = new Map<string, Promise<PassageTranslation>>();
 const explanations = new Map<string, Promise<PassageExplanation>>();
+registerFreeCache(translations);
 
 /**
  * Text dragged over in the PDF: its translation from a free service at once, and on
@@ -37,6 +38,9 @@ export function PassagePopup({ text, source, pos, ask, selection, onClose }: Pro
   const [aiError, setAiError] = useState('');
   const [alwaysAi, setAlwaysAi] = useState(() => localStorage.getItem(ALWAYS_AI) === '1');
   const [copied, setCopied] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
+  const copyTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   /** Counts what is being looked up: an AI answer for an earlier text or language is dropped */
   const run = useRef(0);
@@ -57,7 +61,7 @@ export function PassagePopup({ text, source, pos, ask, selection, onClose }: Pro
     };
     // askAi reads only text and target
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [text, source, target]);
+  }, [text, source, target, retryTick]);
 
   function askAi() {
     const id = run.current;
@@ -77,7 +81,12 @@ export function PassagePopup({ text, source, pos, ask, selection, onClose }: Pro
   }
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        onClose();
+      }
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
@@ -89,10 +98,14 @@ export function PassagePopup({ text, source, pos, ask, selection, onClose }: Pro
   };
 
   const copy = () => {
-    void navigator.clipboard.writeText(text).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    });
+    void navigator.clipboard.writeText(text).then(
+      () => {
+        setCopied(true);
+        window.clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
+      },
+      () => {},
+    );
   };
 
   return (
@@ -154,7 +167,7 @@ export function PassagePopup({ text, source, pos, ask, selection, onClose }: Pro
             </div>
           )}
         </section>
-        <FreeLimit />
+        <FreeLimit onUpdated={() => setRetryTick((n) => n + 1)} />
         {ask && <PdfAnswers ask={ask} selection={selection} />}
       </div>
 

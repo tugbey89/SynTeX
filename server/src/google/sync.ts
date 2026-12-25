@@ -25,8 +25,9 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { merge3 } from '../../../shared/merge.ts';
 import { NOTES_DIR } from '../../../shared/notes.ts';
 import { keepOriginal, recordVersion } from '../history.ts';
+import { writeJson } from '../jsonFile.ts';
 import { linkFolder } from '../links.ts';
-import { HttpError, PROJECTS_DIR, checkNewPath, isValidProjectName, readLinks, safeJoin } from '../paths.ts';
+import { HttpError, PROJECTS_DIR, checkNewPath, isPortableProjectName, isValidProjectName, readLinks, safeJoin, samePath } from '../paths.ts';
 import { decodeText, usesCRLF, writeTextFile } from '../text.ts';
 import { NEEDS_WHOLE_DRIVE, NotConnected, account } from './auth.ts';
 import { DOC_MIME, FOLDER_MIME } from './config.ts';
@@ -113,10 +114,7 @@ export function readState(dir: string): SyncState | null {
 }
 
 async function writeState(dir: string, s: SyncState) {
-  await mkdir(join(dir, '.syntex'), { recursive: true });
-  const tmp = stateFile(dir) + '.tmp';
-  await writeFile(tmp, JSON.stringify(s));
-  await rename(tmp, stateFile(dir));
+  await writeJson(stateFile(dir), s, 0o644);
 }
 
 export const isLinkedToDrive = (dir: string) => existsSync(stateFile(dir));
@@ -171,23 +169,31 @@ interface LocalFile {
 async function scanLocal(dir: string): Promise<Map<string, LocalFile>> {
   let count = 0;
   // Runs every second, so each folder's files are looked at together rather than one after another.
-  const walk = async (d: string): Promise<[string, LocalFile][]> => {
-    const entries = (await readdir(d, { withFileTypes: true })).filter((e) => !isHidden(e.name) && !SKIP_DIRS.has(e.name));
+  const walk = async (d: string, isRoot = false): Promise<[string, LocalFile][]> => {
+    let rawEntries;
+    try {
+      rawEntries = await readdir(d, { withFileTypes: true });
+    } catch (e) {
+      if (isRoot) throw e;
+      return [];
+    }
+    const entries = rawEntries.filter((e) => !isHidden(e.name) && !SKIP_DIRS.has(e.name));
     const files = entries.filter((e) => e.isFile()).map((e) => join(d, e.name));
     count += files.length;
     if (count > MAX_FILES) throw new HttpError(400, `More than ${MAX_FILES} files; this folder is too large to sync with Google Drive.`);
     const [found, inside] = await Promise.all([
       Promise.all(
-        files.map(async (full): Promise<[string, LocalFile]> => {
-          const s = await stat(full);
+        files.map(async (full): Promise<[string, LocalFile] | null> => {
+          const s = await stat(full).catch(() => null);
+          if (!s) return null;
           return [relative(dir, full).split(sep).join('/'), { full, mtime: s.mtimeMs, size: s.size }];
         }),
       ),
       Promise.all(entries.filter((e) => e.isDirectory()).map((e) => walk(join(d, e.name)))),
     ]);
-    return [...found, ...inside.flat()];
+    return [...found.filter((x): x is [string, LocalFile] => x !== null), ...inside.flat()];
   };
-  return new Map(await walk(dir));
+  return new Map(await walk(dir, true));
 }
 
 /** Reads a local text file with \n line ends; null if it's gone. */
@@ -510,15 +516,34 @@ export class SyncEngine {
       this.seen.set(p, { mtime: l.mtime, size: l.size });
     }
 
+    // Drop vanished untracked paths so rename detection never reads a missing entry.
+    for (const p of [...this.newSince.keys()]) {
+      if (!local.has(p)) this.newSince.delete(p);
+    }
+
     // A missing file and a new file with the same content: a rename or move.
     for (const [from, since] of [...this.missingSince]) {
       if (!ready(since)) continue;
       const f = this.state.files[from];
-      for (const [to, since2] of this.newSince) {
+      if (!f) {
+        this.missingSince.delete(from);
+        continue;
+      }
+      for (const [to, since2] of [...this.newSince]) {
         if (!ready(since2)) continue;
-        const l = local.get(to)!;
-        const same =
-          f.kind === 'bin' ? md5(await readFile(l.full)) === f.md5 : TEXT_EXT.test(to) && readText(l.full)?.text === f.base;
+        const l = local.get(to);
+        if (!l) {
+          this.newSince.delete(to);
+          continue;
+        }
+        let same = false;
+        if (f.kind === 'bin') {
+          const buf = await readFile(l.full).catch(() => null);
+          same = !!buf && !!f.md5 && md5(buf) === f.md5;
+        } else if (TEXT_EXT.test(to) && f.base !== undefined) {
+          const t = readText(l.full);
+          same = t !== null && t.text === f.base;
+        }
         if (!same) continue;
         await this.moveRemote(from, to);
         this.missingSince.delete(from);
@@ -579,6 +604,10 @@ export class SyncEngine {
   /** Sends a changed file to Drive. */
   private async sendChange(p: string, l: LocalFile, f: FileState) {
     if (f.kind === 'doc') return; // converted in the remote pass, with this text
+    if (l.size > MAX_FILE_SIZE) {
+      this.notice('warning', `${p} is larger than 100 MB and isn't synced with Google Drive.`, p, `big:${p}`);
+      return;
+    }
     if (f.kind === 'text') {
       const t = readText(l.full);
       if (t && t.text !== f.base) await this.syncText(p, f);
@@ -687,7 +716,9 @@ export class SyncEngine {
     await keepOriginal(this.dir, p, full).catch(() => {});
     if (!existsSync(full)) return; // deleted meanwhile: handled as a local deletion
     const now = toLF(decodeText(readFileSync(full)));
-    const out = now === expected ? text : merge3(expected, now, text).text;
+    const merged = now === expected ? null : merge3(expected, now, text);
+    if (merged?.conflicts) await this.keepConflict(p, text, merged.conflicts);
+    const out = merged ? merged.text : text;
     if (out !== now) writeTextFile(this.dir, p, out, !!f.crlf);
     // Don't send this write back as a local change (unless it holds new typing).
     const s = statSync(full);
@@ -813,7 +844,8 @@ export class SyncEngine {
       if (from === undefined || from === path) continue;
       const src = safeJoin(this.dir, from);
       const dst = safeJoin(this.dir, path);
-      if (s.files[path] || existsSync(dst)) {
+      // Allow case-only renames on case-insensitive filesystems (Windows/macOS).
+      if (s.files[path] || (existsSync(dst) && !samePath(src, dst))) {
         this.notice('warning', `${from} was renamed to ${path} on Google Drive, but that file already exists here.`, from, `ren:${id}:${path}`);
         continue;
       }
@@ -829,15 +861,38 @@ export class SyncEngine {
       this.notice('info', `${from} was renamed to ${path} on Google Drive.`, path);
     }
 
-    // New or changed on Drive
+    // Never adopt a remote file whose Drive id is already tracked (e.g. a skipped rename above).
+    const trackedIds = new Set(Object.values(s.files).map((f) => f.id));
+    const toAdopt: { path: string; file: DriveFile }[] = [];
+    const toUpdate: { path: string; f: FileState; file: DriveFile }[] = [];
     for (const [id, { path, file }] of remote) {
       const f = s.files[path];
       if (f && f.id !== id) continue; // another file is synced at this path
-      if (!f) await this.adoptRemote(path, file);
-      else if (file.md5Checksum && file.md5Checksum !== f.md5) {
-        if (f.kind === 'text') await this.syncText(path, f, file);
-        else await this.pullBinary(path, f, file);
+      if (!f) {
+        if (trackedIds.has(id)) continue;
+        toAdopt.push({ path, file });
+      } else if (file.md5Checksum && file.md5Checksum !== f.md5) {
+        if (Number(file.size ?? 0) > MAX_FILE_SIZE) {
+          this.notice('warning', `${path} on Google Drive is larger than 100 MB and isn't downloaded.`, path, `bigr:${path}`);
+          continue;
+        }
+        toUpdate.push({ path, f, file });
       }
+    }
+
+    // Download new files with bounded concurrency (speeds up initial join).
+    let adoptIdx = 0;
+    const adoptWorker = async () => {
+      while (adoptIdx < toAdopt.length) {
+        const item = toAdopt[adoptIdx++];
+        await this.adoptRemote(item.path, item.file);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, toAdopt.length) }, adoptWorker));
+
+    for (const { path, f, file } of toUpdate) {
+      if (f.kind === 'text') await this.syncText(path, f, file);
+      else await this.pullBinary(path, f, file);
     }
 
     await this.adoptMain();
@@ -1054,13 +1109,20 @@ interface Manifest {
 // --- Engines per project -----------------------------------------------------------
 
 const engines = new Map<string, SyncEngine>();
-/** Folders being renamed, removed, unlinked, shared or downloaded: no engine starts for them meanwhile. */
-const busy = new Set<string>();
-export const isBusy = (dir: string) => busy.has(dir);
+/** Ref-counted busy folders (renamed, removed, unlinked, shared or downloaded): no engine starts meanwhile. */
+const busy = new Map<string, number>();
+const dirLocks = new Map<string, Promise<unknown>>();
+export const isBusy = (dir: string) => (busy.get(dir) ?? 0) > 0;
+const markBusy = (dir: string) => busy.set(dir, (busy.get(dir) ?? 0) + 1);
+const unmarkBusy = (dir: string) => {
+  const next = (busy.get(dir) ?? 1) - 1;
+  if (next <= 0) busy.delete(dir);
+  else busy.set(dir, next);
+};
 
 /** The running engine for a project folder linked to Drive (started if needed); null if not linked. */
 export function engineFor(dir: string): SyncEngine | null {
-  if (busy.has(dir)) return null;
+  if (isBusy(dir)) return null;
   let e = engines.get(dir);
   if (!e) {
     const state = readState(dir);
@@ -1079,7 +1141,7 @@ export function engineFor(dir: string): SyncEngine | null {
  * this person as present). Does nothing for one that's syncing already.
  */
 export async function syncInBackground(dir: string): Promise<void> {
-  if (busy.has(dir)) return;
+  if (isBusy(dir)) return;
   let e = engines.get(dir);
   if (e?.running) return;
   if (!e) {
@@ -1107,16 +1169,24 @@ export async function flushAllEngines(timeoutMs = 10_000): Promise<void> {
   clearTimeout(timer);
 }
 
-/** Stops a folder's sync, waits for the step under way, and does `work` before it can start again. */
+/** Stops a folder's sync, waits for the step under way (serialized per folder), and does `work` before it can start again. */
 export async function withoutEngine<T>(dir: string, work: () => Promise<T>): Promise<T> {
-  const e = engines.get(dir);
-  busy.add(dir);
+  const prev = dirLocks.get(dir) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const tail = prev.catch(() => {}).then(() => gate);
+  dirLocks.set(dir, tail);
+  await prev.catch(() => {});
+  markBusy(dir);
   try {
+    const e = engines.get(dir);
     await e?.close();
     engines.delete(dir);
     return await work();
   } finally {
-    busy.delete(dir);
+    unmarkBusy(dir);
+    release();
+    if (dirLocks.get(dir) === tail) dirLocks.delete(dir);
   }
 }
 
@@ -1156,12 +1226,12 @@ export async function flushBeforeCompile(dir: string, timeoutMs = 10_000): Promi
 export async function shareProject(name: string, dir: string, main: string | null): Promise<{ folderUrl: string }> {
   if (readState(dir)) throw new HttpError(409, 'This project is already shared with Google Drive.');
   // The regular backup and the user may both ask: one Drive folder is enough.
-  if (busy.has(dir)) throw new HttpError(409, 'This project is being sent to Google Drive already.');
-  busy.add(dir);
+  if (isBusy(dir)) throw new HttpError(409, 'This project is being sent to Google Drive already.');
+  markBusy(dir);
   try {
     return await upload(name, dir, main);
   } finally {
-    busy.delete(dir);
+    unmarkBusy(dir);
   }
 }
 
@@ -1174,10 +1244,28 @@ async function upload(name: string, dir: string, main: string | null): Promise<{
     const state: SyncState = { format: 1, folderId: root.id, folders: { '': root.id }, files: {} };
     const engine = new SyncEngine(dir, state);
     const local = await scanLocal(dir);
-    for (const [p, l] of local) {
-      if (l.size > MAX_FILE_SIZE) continue;
-      await engine.createRemote(p, l);
+    const items = [...local.entries()].filter(([, l]) => l.size <= MAX_FILE_SIZE);
+    // Create all unique subfolders sequentially first so parallel file uploads never race on ensureFolder.
+    const dirs = [...new Set(items.map(([p]) => parentPath(p)).filter(Boolean))].sort((a, b) => a.split('/').length - b.split('/').length);
+    for (const d of dirs) {
+      let cur = '';
+      for (const seg of d.split('/')) {
+        const next = cur ? `${cur}/${seg}` : seg;
+        if (!(next in state.folders)) {
+          const f = await drive.createFolder(seg, state.folders[cur]);
+          state.folders[next] = f.id;
+        }
+        cur = next;
+      }
     }
+    let idx = 0;
+    const worker = async () => {
+      while (idx < items.length) {
+        const [p, l] = items[idx++];
+        await engine.createRemote(p, l);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker));
     const manifest: Manifest = { format: 2, app: 'SynTeX', main };
     const m = await drive.uploadFile(MANIFEST_NAME, root.id, Buffer.from(JSON.stringify(manifest, null, 2)), 'application/json');
     state.manifestId = m.id;
@@ -1213,20 +1301,32 @@ export async function joinProject(folderId: string, target?: string): Promise<st
   let dir: string;
   if (target) {
     dir = resolve(target);
-    if (existsSync(dir) && (await readdir(dir)).some((n) => !n.startsWith('.'))) {
-      throw new HttpError(409, 'The chosen folder isn\'t empty; choose an empty folder or let SynTeX make one.');
+    if (existsSync(dir)) {
+      const st = await stat(dir).catch(() => null);
+      if (!st?.isDirectory()) throw new HttpError(400, 'The chosen path is a file, not a folder.');
+      if (existsSync(join(dir, '.syntex')) || (await readdir(dir)).some((n) => !n.startsWith('.'))) {
+        throw new HttpError(409, 'The chosen folder isn\'t empty; choose an empty folder or let SynTeX make one.');
+      }
     }
   } else {
-    const base = root.name.replace(/^SynTeX\s*[–-]\s*/, '').replace(/[^\p{L}\p{N} ._-]/gu, '-').replace(/^[^\p{L}\p{N}]+/u, '').replace(/[-. ]+$/u, '').slice(0, 70) || 'shared';
+    const rawBase = root.name
+      .replace(/^SynTeX\s*[–-]\s*/, '')
+      .replace(/[^\p{L}\p{N} ._-]/gu, '-')
+      .replace(/\.{2,}/g, '.')
+      .replace(/^[^\p{L}\p{N}]+/u, '')
+      .slice(0, 70)
+      .replace(/[-. ]+$/u, '');
+    const base = rawBase && isPortableProjectName(rawBase) ? rawBase : 'shared';
     let name = base;
     const links = readLinks();
-    for (let i = 2; existsSync(join(PROJECTS_DIR, name)) || name in links; i++) name = `${base}-${i}`;
+    for (let i = 2; existsSync(join(PROJECTS_DIR, name)) || Object.hasOwn(links, name); i++) name = `${base}-${i}`;
     if (!isValidProjectName(name)) throw new HttpError(400, `Couldn't make a project name from "${root.name}"`);
     dir = join(PROJECTS_DIR, name);
   }
+  if (isBusy(dir)) throw new HttpError(409, 'This folder is already being synced or modified.');
   const made = !existsSync(dir);
   // The regular backup would take the half-downloaded folder for a project that isn't in Drive yet.
-  busy.add(dir);
+  markBusy(dir);
   try {
     await mkdir(dir, { recursive: true });
     const state: SyncState = { format: 1, folderId: id, folders: { '': id }, files: {} };
@@ -1241,7 +1341,7 @@ export async function joinProject(folderId: string, target?: string): Promise<st
     }
     await writeState(dir, state);
   } finally {
-    busy.delete(dir);
+    unmarkBusy(dir);
   }
 
   // Returns the folder's name for a folder in the projects folder, else adds it as an outside folder.

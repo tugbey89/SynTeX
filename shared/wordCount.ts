@@ -1,11 +1,12 @@
 /** Counting a paper's words, shared by the server (journal limits) and the interface (word counter). */
+import { maskSource } from './latexText.ts';
 import { flatten } from './project.ts';
 
-// Comments are "masked" with spaces of the same length, so positions found in the masked text are
-// also valid in the original.
+// Comments and verbatim blocks are "masked" with spaces of the same length, so positions found in
+// the masked text are also valid in the original.
 
 export function maskComments(s: string): string {
-  return s.replace(/(^|[^\\])(%.*)$/gm, (_m, pre: string, c: string) => pre + ' '.repeat(c.length));
+  return maskSource(s);
 }
 
 /** If text[open] is '{', returns the position after the matching '}'. */
@@ -44,6 +45,10 @@ export function findCommands(masked: string, names: string[], from = 0, to = mas
   re.lastIndex = from;
   let m: RegExpExecArray | null;
   while ((m = re.exec(masked)) && m.index < to) {
+    // \\cite is a line break followed by "cite", not a command.
+    let bs = 0;
+    for (let k = m.index - 1; k >= 0 && masked[k] === '\\'; k--) bs++;
+    if (bs % 2 === 1) continue;
     if (!names.includes(m[1])) continue;
     let p = re.lastIndex;
     while (/\s/.test(masked[p] ?? '')) p++;
@@ -106,17 +111,35 @@ export interface WordStats {
   tableRows: number;
 }
 
+/** Replaces a list of non-overlapping/arbitrary spans with a single space in O(N). */
+function removeSpansWithSpace(text: string, spans: { start: number; end: number }[]): string {
+  if (!spans.length) return text;
+  const sorted = [...spans].sort((a, b) => a.start - b.start);
+  const parts: string[] = [];
+  let at = 0;
+  for (const s of sorted) {
+    if (s.end <= at) continue;
+    if (s.start > at) parts.push(text.slice(at, s.start));
+    parts.push(' ');
+    at = Math.max(at, s.end);
+  }
+  if (at < text.length) parts.push(text.slice(at));
+  return parts.join('');
+}
+
 /** Approximate word count of LaTeX text. */
 export function wordStats(tex: string): WordStats {
   let t = maskComments(tex);
   let displayRows = 0;
+  const displaySpans: { start: number; end: number }[] = [];
   for (const env of DISPLAY_ENVS) {
-    for (const e of findEnvs(t, env).reverse()) {
+    for (const e of findEnvs(t, env)) {
       displayRows += (e.inner.match(/\\\\/g)?.length ?? 0) + 1;
-      t = t.slice(0, e.start) + ' ' + t.slice(e.end);
+      displaySpans.push(e);
     }
   }
-  t = t.replace(/\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$/g, () => {
+  t = removeSpansWithSpace(t, displaySpans);
+  t = t.replace(/\\\[[\s\S]*?\\\]|(?<!\\)(?:\\\\)*\$\$[\s\S]*?(?<!\\)\$\$/g, () => {
     displayRows++;
     return ' ';
   });
@@ -125,23 +148,28 @@ export function wordStats(tex: string): WordStats {
   let figures = 0;
   let tables = 0;
   let tableRows = 0;
+  const floatSpans: { start: number; end: number }[] = [];
   for (const env of ['figure', 'figure*', 'table', 'table*']) {
-    for (const e of findEnvs(t, env).reverse()) {
+    for (const e of findEnvs(t, env)) {
       if (env.startsWith('figure')) figures++;
       else {
         tables++;
         tableRows += e.inner.match(/\\\\/g)?.length ?? 0;
       }
       for (const c of findCommands(e.inner, ['caption'])) captions += countPlain(c.arg);
-      t = t.slice(0, e.start) + ' ' + t.slice(e.end);
+      floatSpans.push(e);
     }
   }
+  t = removeSpansWithSpace(t, floatSpans);
   return { text: countPlain(t), captions, displayRows, figures, tables, tableRows };
 }
 
 function countPlain(s: string): number {
-  let t = s.replace(/\$[^$]*\$/g, ' x ');
-  for (const c of findCommands(t, DROP_ARG_CMDS).reverse()) t = t.slice(0, c.start) + ' ' + t.slice(c.end);
+  // Replace inline math ($...$ and \(...\)) while ignoring escaped \$ currency signs.
+  let t = s
+    .replace(/(?<!\\)(?:\\\\)*\$(?:\\.|[^$\\])*\$/g, ' x ')
+    .replace(/\\\([\s\S]*?\\\)/g, ' x ');
+  t = removeSpansWithSpace(t, findCommands(t, DROP_ARG_CMDS));
   t = t
     .replace(/\\(begin|end)\{[^}]*\}/g, ' ')
     .replace(/\\[A-Za-z]+\*?(\[[^\]]*\])?/g, ' ')
@@ -169,11 +197,11 @@ export function countDocument(main: string, read: (path: string) => string | nul
   if (read(main) == null) return null;
   const all = maskComments(flatten(main, read).text);
   const begin = all.indexOf('\\begin{document}');
-  const end = all.indexOf('\\end{document}');
+  const end = begin < 0 ? -1 : all.indexOf('\\end{document}', begin + 16);
   let body = begin < 0 ? all : all.slice(begin + 16, end < 0 ? undefined : end);
   const preamble = begin < 0 ? '' : all.slice(0, begin);
   const cut = (spans: { start: number; end: number }[]) => {
-    for (const s of [...spans].sort((a, b) => b.start - a.start)) body = body.slice(0, s.start) + ' ' + body.slice(s.end);
+    body = removeSpansWithSpace(body, spans);
   };
   let abstract = 0;
   const envs = findEnvs(body, 'abstract');

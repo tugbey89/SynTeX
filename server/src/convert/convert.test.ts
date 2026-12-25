@@ -410,3 +410,53 @@ test('Elsevier running head: initials, particles kept with the surname, et al. f
   assert.equal(elsevierRunningAuthor(['G{\\"o}del Kurt']), 'G{\\"o}del Kurt', 'names with TeX accents are left whole');
   assert.equal(elsevierRunningAuthor([]), '');
 });
+
+test('elsarticle (Carbon) round-trip preserves authors, corresponding email, affiliations and keywords', () => {
+  const d = parseDraft(
+    wrap(
+      String.raw`\usepackage{authblk}
+\title{Carbon Fibers}
+\author[1]{Ayşe Yılmaz\thanks{\texttt{ayse@uni.edu}}}
+\author[1,2]{Bob Lee}
+\affil[1]{Uni A, Ankara}
+\affil[2]{Uni B, Izmir}`,
+      String.raw`\maketitle
+\begin{abstract}Carbon abstract.\end{abstract}
+\noindent\textbf{Keywords:} graphene; carbon nanotubes
+\section{Introduction} Hello world.
+\bibliography{refs}`,
+    ),
+  );
+  const carbon = JOURNALS.find((j) => j.id === 'carbon')!;
+  const rendered = carbon.render(d, {}).tex;
+  const back = parseDraft(rendered);
+  assert.equal(back.title, 'Carbon Fibers');
+  assert.equal(back.abstract, 'Carbon abstract.');
+  assert.deepEqual(back.keywords, ['graphene', 'carbon nanotubes']);
+  assert.deepEqual(back.affiliations, ['Uni A, Ankara', 'Uni B, Izmir']);
+  assert.deepEqual(
+    back.authors.map((a) => ({ name: a.name, aff: a.affiliations, email: a.email ?? null, corr: !!a.corresponding })),
+    [
+      { name: 'Ayşe Yılmaz', aff: [0], email: 'ayse@uni.edu', corr: true },
+      { name: 'Bob Lee', aff: [0, 1], email: null, corr: false },
+    ],
+  );
+});
+
+test('nested braces in removed headings and amsmath options with timesFont', () => {
+  const d = parseDraft(
+    wrap(
+      String.raw`\usepackage[fleqn]{amsmath}
+\title{T}\author{A\thanks{\texttt{a@b.cd}}}`,
+      String.raw`\maketitle
+\begin{abstract}x\end{abstract}
+\section{Study of \textbf{MoS$_2$} layers}
+Body text.`,
+    ),
+  );
+  const nl = JOURNALS.find((j) => j.id === 'nano-letters')!;
+  const { tex } = nl.render(d, { removeHeadings: true, timesFont: true });
+  assert.match(tex, /% \[SynTeX\] Section heading removed: \\section\{Study of \\textbf\{MoS\$_2\$\} layers\}/);
+  assert.doesNotMatch(tex, /^layers\}$/m);
+  assert.match(tex, /\\PassOptionsToPackage\{fleqn\}\{amsmath\}/);
+});

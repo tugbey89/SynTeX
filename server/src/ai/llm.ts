@@ -35,7 +35,10 @@ export async function checkApiKey(provider: Exclude<Provider, 'anthropic'>, key:
   } catch {
     return;
   }
-  if (res.ok || res.status === 429 || res.status >= 500) return; // busy or down: not the key's fault
+  if (res.ok || res.status === 429 || res.status >= 500) {
+    await res.body?.cancel().catch(() => {});
+    return; // busy or down: not the key's fault
+  }
   let detail = '';
   try {
     const body = (await res.json()) as { error?: { message?: string } };
@@ -56,12 +59,12 @@ async function routeFor(task: AiTask, slot?: AiSlot): Promise<AiRoute> {
 }
 
 /** Asks the option's model (or agent) for a JSON answer matching the schema. */
-export async function generateJson<S extends z.ZodType>(task: AiTask, prompt: Prompt, schema: S, slot?: AiSlot): Promise<z.infer<S>> {
+export async function generateJson<S extends z.ZodType>(task: AiTask, prompt: Prompt, schema: S, slot?: AiSlot, signal?: AbortSignal): Promise<z.infer<S>> {
   const route = await routeFor(task, slot);
   if (route.via === 'agent') {
     const answer = `one JSON object (no code fence) that matches this JSON Schema:\n${JSON.stringify(jsonSchema(schema, 'openai'))}\n`;
     let text = '';
-    for await (const d of runAgent(route, agentMessage(prompt, answer))) text += d;
+    for await (const d of runAgent(route, agentMessage(prompt, answer), signal)) text += d;
     let data: unknown;
     try {
       data = jsonFromText(text);
@@ -75,14 +78,17 @@ export async function generateJson<S extends z.ZodType>(task: AiTask, prompt: Pr
   const params = await requestParams(task, route.model);
   if (params.provider === 'anthropic') {
     const client = await getClient();
-    const stream = client.beta.messages.stream({
-      model: params.model,
-      max_tokens: MAX_TOKENS,
-      ...params.fallback,
-      output_config: { effort: params.effort, format: betaZodOutputFormat(schema) },
-      system: prompt.system,
-      messages: [{ role: 'user', content: prompt.user }],
-    });
+    const stream = client.beta.messages.stream(
+      {
+        model: params.model,
+        max_tokens: MAX_TOKENS,
+        ...params.fallback,
+        output_config: { effort: params.effort, format: betaZodOutputFormat(schema) },
+        system: prompt.system,
+        messages: [{ role: 'user', content: prompt.user }],
+      },
+      signal ? { signal } : undefined,
+    );
     const msg = await stream.finalMessage();
     checkStop(msg);
     if (!msg.parsed_output) throw new HttpError(502, `${params.name} didn't return a valid answer.`);
@@ -90,7 +96,7 @@ export async function generateJson<S extends z.ZodType>(task: AiTask, prompt: Pr
   }
 
   let text = '';
-  for await (const d of streamFromHttp(params.provider, params.model, params.effort, prompt, jsonSchema(schema, params.provider))) text += d;
+  for await (const d of streamFromHttp(params.provider, params.model, params.effort, prompt, jsonSchema(schema, params.provider), signal)) text += d;
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -106,26 +112,29 @@ export async function generateJson<S extends z.ZodType>(task: AiTask, prompt: Pr
  * Streams the option's model's (or agent's) plain-text answer as deltas.
  * `answer`: what an agent is told to reply with.
  */
-export async function* streamText(task: AiTask, prompt: Prompt, slot?: AiSlot, answer = 'the revised passage'): AsyncGenerator<string> {
+export async function* streamText(task: AiTask, prompt: Prompt, slot?: AiSlot, answer = 'the revised passage', signal?: AbortSignal): AsyncGenerator<string> {
   const route = await routeFor(task, slot);
   if (route.via === 'agent') {
-    yield* runAgent(route, agentMessage(prompt, answer));
+    yield* runAgent(route, agentMessage(prompt, answer), signal);
     return;
   }
   const params = await requestParams(task, route.model);
   if (params.provider !== 'anthropic') {
-    yield* streamFromHttp(params.provider, params.model, params.effort, prompt);
+    yield* streamFromHttp(params.provider, params.model, params.effort, prompt, undefined, signal);
     return;
   }
   const client = await getClient();
-  const stream = client.beta.messages.stream({
-    model: params.model,
-    max_tokens: MAX_TOKENS,
-    ...params.fallback,
-    output_config: { effort: params.effort },
-    system: prompt.system,
-    messages: [{ role: 'user', content: prompt.user }],
-  });
+  const stream = client.beta.messages.stream(
+    {
+      model: params.model,
+      max_tokens: MAX_TOKENS,
+      ...params.fallback,
+      output_config: { effort: params.effort },
+      system: prompt.system,
+      messages: [{ role: 'user', content: prompt.user }],
+    },
+    signal ? { signal } : undefined,
+  );
   for await (const ev of stream) {
     if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta') yield ev.delta.text;
   }
@@ -158,12 +167,15 @@ export function jsonSchema(schema: z.ZodType, provider: Exclude<Provider, 'anthr
 
 // --- HTTP providers ------------------------------------------------------------------------
 
+const HTTP_STREAM_TIMEOUT_MS = 10 * 60_000;
+
 async function* streamFromHttp(
   provider: Exclude<Provider, 'anthropic'>,
   model: string,
   effort: 'medium' | 'high',
   prompt: Prompt,
   schema?: Record<string, unknown>,
+  signal?: AbortSignal,
 ): AsyncGenerator<string> {
   const key = await getApiKey(provider);
   const name = PROVIDER_NAMES[provider];
@@ -196,35 +208,50 @@ async function* streamFromHttp(
     };
   }
 
+  const timeout = AbortSignal.timeout(HTTP_STREAM_TIMEOUT_MS);
+  const fetchSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let res: Response;
   try {
-    res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
-  } catch {
+    res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal: fetchSignal });
+  } catch (e) {
+    if (signal?.aborted) return;
     throw new HttpError(502, `Couldn't connect to the ${name}; check your internet connection.`);
   }
   if (!res.ok || !res.body) throw await httpError(provider, res);
 
+  const state = { completed: false, emitted: false };
   try {
     for await (const data of sseData(res.body)) {
+      if (signal?.aborted) return;
       let ev: Record<string, any>;
       try {
         ev = JSON.parse(data);
       } catch {
         continue;
       }
-      if (provider === 'openai') yield* openaiEvent(ev);
-      else yield* geminiEvent(ev);
+      const chunks = provider === 'openai' ? openaiEvent(ev, state) : geminiEvent(ev, state);
+      for (const chunk of chunks) {
+        state.emitted = true;
+        yield chunk;
+      }
     }
   } catch (e) {
+    if (signal?.aborted) return;
     if (e instanceof HttpError) throw e;
     throw new HttpError(502, `The connection to the ${name} was lost before the answer was complete; try again.`);
   }
+  if (!signal?.aborted && (!state.completed || !state.emitted)) {
+    throw new HttpError(502, `The ${name} closed the stream before completing its answer; try again.`);
+  }
 }
 
-function* openaiEvent(ev: Record<string, any>): Generator<string> {
+function* openaiEvent(ev: Record<string, any>, state: { completed: boolean }): Generator<string> {
   switch (ev.type) {
     case 'response.output_text.delta':
       if (typeof ev.delta === 'string') yield ev.delta;
+      return;
+    case 'response.completed':
+      state.completed = true;
       return;
     case 'response.refusal.delta':
     case 'response.refusal.done':
@@ -241,7 +268,7 @@ function* openaiEvent(ev: Record<string, any>): Generator<string> {
   }
 }
 
-function* geminiEvent(ev: Record<string, any>): Generator<string> {
+function* geminiEvent(ev: Record<string, any>, state: { completed: boolean }): Generator<string> {
   if (ev.promptFeedback?.blockReason) throw new HttpError(422, `Gemini declined this request (${ev.promptFeedback.blockReason}).`);
   const cand = ev.candidates?.[0];
   if (!cand) return;
@@ -250,6 +277,7 @@ function* geminiEvent(ev: Record<string, any>): Generator<string> {
     if (typeof part.text === 'string' && !part.thought) yield part.text;
   }
   const reason = cand.finishReason;
+  if (reason === 'STOP') state.completed = true;
   if (reason === 'MAX_TOKENS') throw new HttpError(422, 'The response hit the length limit; try with shorter text.');
   if (reason && !['STOP', 'FINISH_REASON_UNSPECIFIED'].includes(reason)) {
     throw new HttpError(422, `Gemini stopped without an answer (${reason}).`);

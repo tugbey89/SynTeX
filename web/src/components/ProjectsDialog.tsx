@@ -155,7 +155,7 @@ export function ProjectsDialog(props: Props) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && shown[0] && !shown[0].missing) void open(shown[0].name);
+              if (e.key === 'Enter' && !act.busy && shown[0] && !shown[0].missing) void open(shown[0].name);
             }}
           />
           <select
@@ -240,8 +240,9 @@ export function ProjectsDialog(props: Props) {
                         value={value}
                         onChange={(e) => setValue(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && value.trim()) void apply();
+                          if (e.key === 'Enter' && !act.busy && value.trim()) void apply();
                           if (e.key === 'Escape') {
+                            e.preventDefault();
                             e.stopPropagation();
                             setEdit(null);
                           }

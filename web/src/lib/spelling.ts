@@ -51,13 +51,17 @@ const WORD = /[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*/gu;
 const isName = (word: string, next: string) => /^.+\p{Lu}/u.test(word) || /\d/.test(next);
 
 const checked = new Map<string, boolean>();
+const MAX_CHECKED = 10_000;
 const isWrong = (word: string): boolean => {
   let wrong = checked.get(word);
-  if (wrong === undefined) checked.set(word, (wrong = !!desktop?.misspelled?.(word)));
+  if (wrong === undefined) {
+    if (checked.size >= MAX_CHECKED) checked.clear();
+    checked.set(word, (wrong = !!desktop?.misspelled?.(word)));
+  }
   return wrong;
 };
-/** Whether words can be asked about: a dictionary is loaded, and it knows this isn't a word. */
-const canAsk = () => isWrong('qzxjvw');
+/** Whether words can be asked about: never cache a negative probe while dictionaries are still loading. */
+const canAsk = () => !!desktop?.misspelled?.('qzxjvw');
 
 const recheck = StateEffect.define<null>();
 const views = new Set<EditorView>();
@@ -77,11 +81,26 @@ const wrongMark = Decoration.mark({ class: 'cm-misspelled' });
 const skip = Decoration.mark({ attributes: { spellcheck: 'false' } });
 /** Longer documents aren't checked: finding what to skip on every key would slow typing down. */
 const MAX_LENGTH = 600_000;
+const PARSE_DEBOUNCE_MS = 250;
+
+/** Merges overlapping line-expanded visible ranges so `spans` scanning stays monotonic. */
+function mergedVisibleLines(view: EditorView): { start: number; end: number }[] {
+  const ranges: { start: number; end: number }[] = [];
+  for (const { from, to } of view.visibleRanges) {
+    const start = view.state.doc.lineAt(from).from;
+    const end = view.state.doc.lineAt(to).to;
+    const prev = ranges.at(-1);
+    if (prev && start <= prev.end) prev.end = Math.max(prev.end, end);
+    else ranges.push({ start, end });
+  }
+  return ranges;
+}
 
 const skipper = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
     spans: Span[];
+    private timer: number | undefined;
     constructor(readonly view: EditorView) {
       views.add(view);
       this.spans = this.find(view);
@@ -109,10 +128,8 @@ const skipper = ViewPlugin.fromClass(
       const marks: Range<Decoration>[] = [];
       const { head, empty } = view.state.selection.main;
       let i = 0;
-      for (const { from, to } of view.visibleRanges) {
-        // Whole lines, so a word isn't cut at the edge
-        const start = view.state.doc.lineAt(from).from;
-        const text = view.state.sliceDoc(start, view.state.doc.lineAt(to).to);
+      for (const { start, end } of mergedVisibleLines(view)) {
+        const text = view.state.sliceDoc(start, end);
         for (const m of text.matchAll(WORD)) {
           const a = start + m.index;
           const b = a + m[0].length;
@@ -126,11 +143,36 @@ const skipper = ViewPlugin.fromClass(
       return Decoration.set(marks, true);
     }
     update(u: ViewUpdate) {
-      if (u.docChanged) this.spans = this.find(u.view);
       const again = u.transactions.some((t) => t.effects.some((e) => e.is(recheck)));
-      if (u.docChanged || u.viewportChanged || u.selectionSet || u.focusChanged || again) this.decorations = this.build(u.view);
+      if (again) {
+        window.clearTimeout(this.timer);
+        this.timer = undefined;
+        this.spans = this.find(u.view);
+        this.decorations = this.build(u.view);
+        return;
+      }
+      if (u.docChanged) {
+        // Map existing spans cheaply during rapid typing and debounce the full nonProse() re-parse.
+        const mapped: Span[] = [];
+        for (const s of this.spans) {
+          const from = u.changes.mapPos(s.from, 1);
+          const to = u.changes.mapPos(s.to, -1);
+          if (to > from) mapped.push({ from, to });
+        }
+        this.spans = mapped;
+        this.decorations = this.build(u.view);
+        window.clearTimeout(this.timer);
+        this.timer = window.setTimeout(() => {
+          this.timer = undefined;
+          if (!views.has(this.view)) return;
+          this.view.dispatch({ effects: recheck.of(null) });
+        }, PARSE_DEBOUNCE_MS);
+        return;
+      }
+      if (u.viewportChanged || u.selectionSet || u.focusChanged) this.decorations = this.build(u.view);
     }
     destroy() {
+      window.clearTimeout(this.timer);
       views.delete(this.view);
     }
   },
@@ -156,7 +198,11 @@ export function misspelledAt(view: EditorView, pos: number): { from: number; to:
   while (to > from && /['’]/.test(line.text[to - 1])) to--;
   const word = line.text.slice(from, to);
   if (word.length < 2 || isName(word, line.text[to] ?? '')) return null;
-  if (nonProse(view.state.doc.toString()).some((s) => s.from < line.from + to && s.to > line.from + from)) return null;
+  const plugin = view.plugin(skipper);
+  const spans =
+    plugin?.spans ??
+    (view.state.doc.length > MAX_LENGTH ? [{ from: 0, to: view.state.doc.length }] : nonProse(view.state.doc.toString()));
+  if (spans.some((s) => s.from < line.from + to && s.to > line.from + from)) return null;
   const suggestions = desktop.misspelled(word);
   return suggestions && { from: line.from + from, to: line.from + to, word, suggestions };
 }

@@ -17,8 +17,9 @@ export async function fetchDoi(input: string, existingKeys: string[]): Promise<D
   if (!doi) throw new HttpError(400, 'Not a valid DOI (e.g. 10.1103/PhysRev.47.777)');
 
   let res: Response;
+  const encoded = doi.split('/').map(encodeURIComponent).join('/');
   try {
-    res = await fetch(`https://doi.org/${encodeURI(doi)}`, {
+    res = await fetch(`https://doi.org/${encoded}`, {
       headers: { Accept: 'application/x-bibtex; charset=utf-8', 'User-Agent': 'SynTeX/0.1' },
       redirect: 'follow',
       signal: AbortSignal.timeout(15000),

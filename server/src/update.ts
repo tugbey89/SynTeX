@@ -67,6 +67,7 @@ export function setReleaseInstaller(i: ReleaseInstaller | null) {
 }
 
 let cached: UpdateStatus | null = null;
+let checking: Promise<UpdateStatus> | null = null;
 let applying = false;
 
 const isGitCheckout = () => process.env.SYNTEX_PACKAGED !== '1' && existsSync(join(ROOT, '.git'));
@@ -114,50 +115,78 @@ function checkoutVersion(): string | undefined {
 
 async function checkGit(): Promise<UpdateStatus> {
   const base = { kind: 'git' as const, version: checkoutVersion(), available: false, commits: [], behind: 0, canApply: false, checkedAt: Date.now() };
-  const current = await git(['rev-parse', '--short', 'HEAD']);
-  const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
-  if (branch === 'HEAD') return { ...base, current, error: 'This copy of SynTeX isn\'t on a branch, so there\'s nothing to compare with.' };
-  let upstream: string;
   try {
-    upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
-  } catch {
-    return { ...base, current, branch, error: `The branch "${branch}" isn't connected to a remote branch (git push -u), so there's nothing to compare with.` };
-  }
-  try {
-    await git(['fetch', '--quiet', upstream.split('/')[0]], 60_000);
-  } catch (e) {
-    return { ...base, current, branch, error: `Couldn't reach the repository: ${(e as Error).message.split('\n').pop()}` };
-  }
-  const behind = Number(await git(['rev-list', '--count', 'HEAD..@{u}']));
-  const ahead = Number(await git(['rev-list', '--count', '@{u}..HEAD']));
-  const log = behind ? await git(['log', '--format=%h%x1f%s', '-n', '30', 'HEAD..@{u}']) : '';
-  const commits = log
-    .split('\n')
-    .filter(Boolean)
-    .map((l) => {
-      const [sha, subject] = l.split('\x1f');
-      return { sha, subject };
-    });
-  let blockedBy: string | undefined;
-  if (behind && ahead) {
-    blockedBy = `This copy has ${ahead} commit${ahead === 1 ? '' : 's'} of its own that the new version doesn't have; update it with git in a terminal (git pull).`;
-  } else if (behind) {
-    const changed = (await git(['status', '--porcelain', '--untracked-files=no'])).split('\n').filter(Boolean);
-    if (changed.length) {
-      const names = changed.slice(0, 4).map((l) => l.slice(3));
-      blockedBy = `SynTeX's own files have changes that aren't committed (${names.join(', ')}${changed.length > 4 ? ', …' : ''}). Commit or discard them, then update.`;
+    const current = await git(['rev-parse', '--short', 'HEAD']);
+    const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
+    if (branch === 'HEAD') return { ...base, current, error: 'This copy of SynTeX isn\'t on a branch, so there\'s nothing to compare with.' };
+    let upstream: string;
+    try {
+      upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
+    } catch {
+      return { ...base, current, branch, error: `The branch "${branch}" isn't connected to a remote branch (git push -u), so there's nothing to compare with.` };
     }
+    try {
+      await git(['fetch', '--quiet', upstream.split('/')[0]], 60_000);
+    } catch (e) {
+      return { ...base, current, branch, error: `Couldn't reach the repository: ${(e as Error).message.split('\n').pop()}` };
+    }
+    const behind = Number(await git(['rev-list', '--count', 'HEAD..@{u}']));
+    const ahead = Number(await git(['rev-list', '--count', '@{u}..HEAD']));
+    const log = behind ? await git(['log', '--format=%h%x1f%s', '-n', '30', 'HEAD..@{u}']) : '';
+    const commits = log
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => {
+        const [sha, subject] = l.split('\x1f');
+        return { sha, subject };
+      });
+    let blockedBy: string | undefined;
+    if (behind && ahead) {
+      blockedBy = `This copy has ${ahead} commit${ahead === 1 ? '' : 's'} of its own that the new version doesn't have; update it with git in a terminal (git pull).`;
+    } else if (behind) {
+      const changed = (await git(['status', '--porcelain', '--untracked-files=no'])).split('\n').filter(Boolean);
+      if (changed.length) {
+        const names = changed.slice(0, 4).map((l) => l.slice(3));
+        blockedBy = `SynTeX's own files have changes that aren't committed (${names.join(', ')}${changed.length > 4 ? ', …' : ''}). Commit or discard them, then update.`;
+      }
+    }
+    return { ...base, current, branch, behind, commits, available: behind > 0, canApply: behind > 0 && !blockedBy, blockedBy };
+  } catch (e) {
+    return { ...base, current: '', error: `Couldn't check git status: ${(e as Error).message.split('\n').pop()}` };
   }
-  return { ...base, current, branch, behind, commits, available: behind > 0, canApply: behind > 0 && !blockedBy, blockedBy };
 }
 
-/** "v0.2.0" → [0, 2, 0]; compares numerically. */
-function newer(latest: string, current: string): boolean {
-  const parse = (v: string) => v.replace(/^v/, '').split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
-  const a = parse(latest);
-  const b = parse(current);
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+/** "v0.2.0" vs "v0.2.0-beta.1": compares major.minor.patch numerically; stable beats pre-release. */
+export function newer(latest: string, current: string): boolean {
+  const split = (v: string) => {
+    const clean = v.replace(/^v/i, '').split('+')[0];
+    const dash = clean.indexOf('-');
+    const core = (dash >= 0 ? clean.slice(0, dash) : clean).split('.').map((x) => Number.parseInt(x, 10) || 0);
+    const pre = dash >= 0 ? clean.slice(dash + 1).split('.') : null;
+    return { core, pre };
+  };
+  const a = split(latest);
+  const b = split(current);
+  for (let i = 0; i < Math.max(a.core.length, b.core.length); i++) {
+    const da = a.core[i] ?? 0;
+    const db = b.core[i] ?? 0;
+    if (da !== db) return da > db;
+  }
+  if (!a.pre && b.pre) return true;
+  if (a.pre && !b.pre) return false;
+  if (!a.pre && !b.pre) return false;
+  for (let i = 0; i < Math.max(a.pre!.length, b.pre!.length); i++) {
+    const pa = a.pre![i];
+    const pb = b.pre![i];
+    if (pa === undefined) return false;
+    if (pb === undefined) return true;
+    const na = /^\d+$/.test(pa) ? Number(pa) : null;
+    const nb = /^\d+$/.test(pb) ? Number(pb) : null;
+    if (na !== null && nb !== null) {
+      if (na !== nb) return na > nb;
+    } else if (pa !== pb) {
+      return pa > pb;
+    }
   }
   return false;
 }
@@ -201,10 +230,16 @@ async function checkRelease(): Promise<UpdateStatus> {
 
 export async function checkForUpdates(force = false): Promise<UpdateStatus> {
   if (!force && cached && Date.now() - cached.checkedAt < CACHE_MS) return cached;
-  if (isGitCheckout()) cached = await checkGit();
-  else if (process.env.SYNTEX_PACKAGED === '1') cached = await checkRelease();
-  else cached = { kind: 'none', current: process.env.SYNTEX_APP_VERSION ?? '', version: process.env.SYNTEX_APP_VERSION, available: false, commits: [], behind: 0, canApply: false, checkedAt: Date.now(), error: 'This copy of SynTeX can\'t check for updates.' };
-  return cached;
+  if (checking) return checking;
+  checking = (async () => {
+    if (isGitCheckout()) cached = await checkGit();
+    else if (process.env.SYNTEX_PACKAGED === '1') cached = await checkRelease();
+    else cached = { kind: 'none', current: process.env.SYNTEX_APP_VERSION ?? '', version: process.env.SYNTEX_APP_VERSION, available: false, commits: [], behind: 0, canApply: false, checkedAt: Date.now(), error: 'This copy of SynTeX can\'t check for updates.' };
+    return cached;
+  })().finally(() => {
+    checking = null;
+  });
+  return checking;
 }
 
 /**

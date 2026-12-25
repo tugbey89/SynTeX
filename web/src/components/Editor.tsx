@@ -72,10 +72,20 @@ export interface LineEdit {
   replacement: string;
 }
 
-/** Applies line edits to a text; returns null if the original lines don't match. */
+/** Applies line edits to a text; returns null if bounds are invalid, overlapping, or original lines don't match. */
 export function applyLineEditsToText(text: string, edits: LineEdit[]): string | null {
   const lines = text.split('\n');
-  for (const e of [...edits].sort((a, b) => b.startLine - a.startLine)) {
+  const sorted = [...edits].sort((a, b) => a.startLine - b.startLine);
+  let prevEnd = 0;
+  for (const e of sorted) {
+    if (!Number.isInteger(e.startLine) || !Number.isInteger(e.endLine) || e.startLine < 1 || e.endLine < e.startLine || e.endLine > lines.length) {
+      return null;
+    }
+    if (e.startLine <= prevEnd) return null;
+    prevEnd = e.endLine;
+  }
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const e = sorted[i];
     if (lines.slice(e.startLine - 1, e.endLine).join('\n') !== e.original) return null;
     lines.splice(e.startLine - 1, e.endLine - e.startLine + 1, ...e.replacement.split('\n'));
   }
@@ -207,6 +217,8 @@ function remoteChanges(from: string, to: string): ChangeSpec[] {
   return textEdits(from, to).map((e) => ({ from: e.from, to: e.to, insert: e.insert }));
 }
 const remoteTx = [Transaction.addToHistory.of(false), Transaction.remote.of(true)];
+/** Programmatic setText: stays undoable via Ctrl+Z, but doesn't trigger onChange. */
+const silentTx = [Transaction.remote.of(true)];
 
 const texLanguage = StreamLanguage.define(stex);
 
@@ -299,21 +311,28 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
   const hideRef = useRef(hide);
   hideRef.current = hide;
 
+  const flashTimer = useRef<number | undefined>(undefined);
+
   useEffect(() => {
     const v = new EditorView({ parent: host.current! });
     view.current = v;
-    return () => v.destroy();
+    return () => {
+      window.clearTimeout(flashTimer.current);
+      flashTimer.current = undefined;
+      view.current = null;
+      v.destroy();
+    };
   }, []);
 
   useImperativeHandle(ref, () => ({
     setText(id, text) {
       const v = view.current;
       if (v && current.current === id) {
-        v.dispatch({ changes: remoteChanges(v.state.doc.toString(), text) });
+        v.dispatch({ changes: remoteChanges(v.state.doc.toString(), text), annotations: silentTx });
         return;
       }
       const saved = states.current.get(id);
-      if (saved) states.current.set(id, saved.update({ changes: remoteChanges(saved.doc.toString(), text) }).state);
+      if (saved) states.current.set(id, saved.update({ changes: remoteChanges(saved.doc.toString(), text), annotations: silentTx }).state);
     },
     applyRemote(id, text) {
       const v = view.current;
@@ -435,7 +454,8 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
     },
     async edit(command) {
       const v = view.current;
-      if (!v || !current.current) return false;
+      const origDocId = current.current;
+      if (!v || !origDocId) return false;
       v.focus();
       if (command === 'selectAll') {
         v.dispatch({ selection: { anchor: 0, head: v.state.doc.length } });
@@ -445,20 +465,28 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
         if (command === 'paste') {
           if (imageRef.current && navigator.clipboard.read) {
             for (const item of await navigator.clipboard.read().catch(() => [])) {
+              if (view.current !== v || current.current !== origDocId) return false;
               const type = imageIn(item.types);
               if (!type || item.types.includes('text/plain')) continue;
-              imageRef.current(await item.getType(type));
+              const blob = await item.getType(type);
+              if (view.current !== v || current.current !== origDocId) return false;
+              imageRef.current(blob);
               return true;
             }
           }
           const text = await navigator.clipboard.readText();
+          if (view.current !== v || current.current !== origDocId) return false;
           v.dispatch({ ...v.state.replaceSelection(text), userEvent: 'input.paste', scrollIntoView: true });
           return true;
         }
+        const origDoc = v.state.doc;
         const { from, to } = v.state.selection.main;
         if (from === to) return false;
-        await navigator.clipboard.writeText(v.state.sliceDoc(from, to));
-        if (command === 'cut') v.dispatch({ changes: { from, to }, userEvent: 'delete.cut', scrollIntoView: true });
+        await navigator.clipboard.writeText(origDoc.sliceString(from, to));
+        if (command === 'cut') {
+          if (view.current !== v || current.current !== origDocId || v.state.doc !== origDoc) return false;
+          v.dispatch({ changes: { from, to }, userEvent: 'delete.cut', scrollIntoView: true });
+        }
         return true;
       } catch {
         return false; // the clipboard was refused (the browser may ask for permission)
@@ -485,9 +513,15 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
       const state = current.current === id && v ? v.state : states.current.get(id);
       if (!state) return false;
       const doc = state.doc;
+      const sorted = [...edits].sort((a, b) => a.startLine - b.startLine);
+      let prevEnd = 0;
       const changes = [];
-      for (const e of edits) {
-        if (e.endLine > doc.lines) return false;
+      for (const e of sorted) {
+        if (!Number.isInteger(e.startLine) || !Number.isInteger(e.endLine) || e.startLine < 1 || e.endLine < e.startLine || e.endLine > doc.lines) {
+          return false;
+        }
+        if (e.startLine <= prevEnd) return false;
+        prevEnd = e.endLine;
         const from = doc.line(e.startLine).from;
         const to = doc.line(e.endLine).to;
         if (doc.sliceString(from, to) !== e.original) return false;
@@ -510,8 +544,12 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
     if (!v || current.current === docId) return;
     const keepState = () => {
       if (!current.current) return;
+      window.clearTimeout(flashTimer.current);
+      flashTimer.current = undefined;
+      // Clear any transient flash highlight before caching the outgoing state.
+      const cleanState = v.state.update({ effects: flashLine.of(null) }).state;
       states.current.delete(current.current); // to the end: opened last
-      states.current.set(current.current, v.state);
+      states.current.set(current.current, cleanState);
       for (const id of [...states.current.keys()].slice(0, -MAX_STATES)) states.current.delete(id);
     };
     if (!docId || content === null) {
@@ -627,6 +665,8 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
         }),
     );
     current.current = docId;
+    lastLine.current = 0; // report the line in the newly opened document
+    cursorRef.current?.(v.state.doc.lineAt(v.state.selection.main.head).number);
     // Let the user type in the opened file right away; don't steal focus from a form field.
     const active = document.activeElement;
     if (!(active instanceof HTMLInputElement || active instanceof HTMLSelectElement || active instanceof HTMLTextAreaElement)) {
@@ -671,8 +711,6 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
     const v = view.current;
     if (!v || !docId || current.current !== docId) return;
     v.dispatch({ effects: setPeers.of(peers ?? []) });
-    lastLine.current = 0; // report the line in the newly opened document
-    cursorRef.current?.(v.state.doc.lineAt(v.state.selection.main.head).number);
   }, [peers, docId, content]);
 
   useEffect(() => {
@@ -688,7 +726,12 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
       effects: [EditorView.scrollIntoView(exact?.anchor ?? line.from, { y: 'center' }), flashLine.of(line.from)],
     });
     v.focus();
-    window.setTimeout(() => v.dispatch({ effects: flashLine.of(null) }), 1500);
+    window.clearTimeout(flashTimer.current);
+    const targetDoc = docId;
+    flashTimer.current = window.setTimeout(() => {
+      flashTimer.current = undefined;
+      if (view.current === v && current.current === targetDoc) v.dispatch({ effects: flashLine.of(null) });
+    }, 1500);
   }, [reveal, docId]);
 
   return <div className="editor" ref={host} />;

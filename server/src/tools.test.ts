@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { checkBibliography, removeEntries } from '../../shared/bibCheck.ts';
+import { diffWords } from '../../shared/diff.ts';
+import { detectLanguage } from '../../shared/languages.ts';
 import { maskSource } from '../../shared/latexText.ts';
 import { NOTES_DIR, anchorAt, locateAnchor, noteThreads } from '../../shared/notes.ts';
 import { findInGlyphs, layoutGlyphs } from '../../shared/pdfWords.ts';
@@ -12,6 +14,7 @@ import { findMatches, queryRegExp, replaceMatches } from '../../shared/projectSe
 import { nonProse } from '../../shared/prose.ts';
 import { escapeCell, guessColumns, parseCells, tableAt, tableToLatex, type FoundTable } from '../../shared/table.ts';
 import { countDocument } from '../../shared/wordCount.ts';
+import { buildOutline } from '../../web/src/lib/outline.ts';
 import { addNote, moveNotes, readNotes } from './notes.ts';
 
 test('search: places, whole words, regular expressions', () => {
@@ -144,4 +147,38 @@ test('text in a PDF page, over line breaks and ligatures', () => {
   assert.deepEqual(findInGlyphs(g, 'Efficient').map(text), ['eﬃcient']);
   assert.deepEqual(findInGlyphs(g, 'translation of etude').map(text), ['transla-\ntion of Étude']);
   assert.deepEqual(findInGlyphs(g, '  '), []);
+});
+
+test('regressions: duplicate bib spans, unclosed table, escaped $, Turkish İ, large Myers diff, unbraced \\input', () => {
+  // Duplicate spans in removeEntries must not double-delete surrounding entries
+  const bib = '@article{a, title={A}}\n\n@article{b, title={B}}\n\n@article{c, title={C}}\n';
+  const entryB = { from: bib.indexOf('@article{b'), to: bib.indexOf('@article{c') };
+  const removed = removeEntries(bib, [entryB, { ...entryB }]);
+  assert.ok(removed.includes('@article{a') && !removed.includes('@article{b') && removed.includes('@article{c'));
+
+  // Unclosed tabular must return an error message instead of swallowing to EOF
+  assert.match(tableAt('\\begin{tabular}{ll}\na & b \\\\\n', 10) as string, /missing \\end\{tabular\}/);
+
+  // Escaped \$ must not open math mode in wordCount (otherwise words between \$ and \$ are swallowed)
+  const files: Record<string, string> = {
+    'main.tex': '\\documentclass{article}\\begin{document}\\section{Cost}It costs \\$50 for five apples and \\$10 more.\\end{document}',
+  };
+  const wc = countDocument('main.tex', (p) => files[p])!;
+  assert.equal(wc.text, 10);
+
+  // Turkish capital dotted İ must detect as Turkish
+  assert.equal(detectLanguage('İstanbul iklimi ve bilimsel çalışmalar için örnek bir metin ve sonuçlar.'), 'tr');
+
+  // Large word diff uses Myers O(ND) without collapsing everything into one del+ins
+  const base = Array.from({ length: 600 }, (_, i) => `word${i}`).join(' ');
+  const edited = base.replace('word300', 'CHANGED');
+  const ops = diffWords(base, edited);
+  assert.equal(ops.filter((o) => o.op !== 'eq').length, 2);
+  assert.ok(ops.some((o) => o.op === 'eq' && o.text.includes('word0')));
+
+  // Unbraced \input must not hang buildOutline in an infinite loop
+  const outline = buildOutline('main.tex', (p) =>
+    p === 'main.tex' ? '\\section{Start}\n\\input chapter1\n\\input\n\\section{End}\n' : p === 'chapter1.tex' ? '\\section{Middle}\n' : null,
+  );
+  assert.deepEqual(outline.map((h) => h.title), ['Start', 'Middle', 'End']);
 });

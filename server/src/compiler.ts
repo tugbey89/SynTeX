@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import path, { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { ROOT, buildOutput } from './paths.ts';
@@ -51,7 +51,7 @@ export function findTectonic(): string | null {
 
 export function tectonicVersion(bin: string): string {
   if (found?.bin === bin) return found.version;
-  return spawnSync(bin, ['--version'], { encoding: 'utf8' }).stdout.trim();
+  return (spawnSync(bin, ['--version'], { encoding: 'utf8' }).stdout ?? '').trim();
 }
 
 /**
@@ -114,20 +114,33 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
   }
 
   const out = (ext: string) => buildOutput(projectPath, mainFile, ext);
-  const outDir = dirname(out('.pdf'));
+  const pdfPath = out('.pdf');
+  const logPath = out('.log');
+  const blgPath = out('.blg');
+  const prevPdfMtime = await stat(pdfPath).then((s) => s.mtimeMs, () => -1);
+  const outDir = dirname(pdfPath);
   await mkdir(outDir, { recursive: true });
   const started = Date.now();
 
-  const args = ['--outdir', outDir, '--synctex', '--keep-logs', '--keep-intermediates', mainFile];
+  const args = ['--outdir', outDir, '--synctex', '--keep-logs', '--keep-intermediates', '--', mainFile];
   let stopped: string | null = null;
   const output = await new Promise<{ code: number | null; text: string }>((res) => {
-    const child = spawn(bin, args, { cwd: projectPath });
+    const child = spawn(bin, args, { cwd: projectPath, stdio: ['ignore', 'pipe', 'pipe'] });
     running.add(child);
     let text = '';
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
     const stop = (why: string) => {
       if (stopped) return;
       stopped = why;
       child.kill();
+      killTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          /* already exited */
+        }
+      }, 5000);
+      killTimer.unref();
     };
     let idle = setTimeout(() => stop(`Tectonic printed nothing for ${Math.round(IDLE_LIMIT_MS / 1000)} seconds`), IDLE_LIMIT_MS);
     const limit = setTimeout(() => stop(`the compile took longer than ${Math.round(TIME_LIMIT_MS / 60_000)} minutes`), TIME_LIMIT_MS);
@@ -145,6 +158,7 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
     const done = (code: number | null, out: string) => {
       clearTimeout(idle);
       clearTimeout(limit);
+      if (killTimer) clearTimeout(killTimer);
       running.delete(child);
       // Windows builds of Tectonic end lines with \r\n.
       res({ code, text: out.replace(/\r\n/g, '\n') });
@@ -153,9 +167,10 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
     child.on('error', (err) => done(-1, String(err)));
   });
 
-  const pdfPath = out('.pdf');
-  const logPath = out('.log');
-  const pdfExists = existsSync(pdfPath) && (await stat(pdfPath)).mtimeMs >= started - 1000;
+  const pdfStat = await stat(pdfPath).catch(() => null);
+  const pdfExists =
+    pdfStat !== null &&
+    (prevPdfMtime < 0 ? pdfStat.mtimeMs >= started - 1000 : pdfStat.mtimeMs > prevPdfMtime || (output.code === 0 && !stopped && pdfStat.mtimeMs >= started - 1000));
 
   const diagnostics = parseTectonicOutput(output.text);
   if (stopped) {
@@ -168,14 +183,15 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
   }
   if (output.code !== 0 && !diagnostics.some((d) => d.severity === 'error')) {
     // If Tectonic didn't print the error, look at the TeX log file.
-    const log = existsSync(logPath) ? (await readFile(logPath, 'utf8')).replace(/\r\n/g, '\n') : '';
+    const log = await readFile(logPath, 'utf8').then((s) => s.replace(/\r\n/g, '\n'), () => '');
     diagnostics.push(...parseTexLog(log, mainFile));
   }
   // BibTeX's own messages (repeated entries, syntax errors, missing entries) are in the .blg
   // file; Tectonic only says that BibTeX had errors.
-  const blgPath = out('.blg');
-  if (existsSync(blgPath) && (await stat(blgPath)).mtimeMs >= started - 1000) {
-    const bib = parseBibtexLog((await readFile(blgPath, 'utf8')).replace(/\r\n/g, '\n'));
+  const blgStat = await stat(blgPath).catch(() => null);
+  if (blgStat && blgStat.mtimeMs >= started - 1000) {
+    const blgText = await readFile(blgPath, 'utf8').then((s) => s.replace(/\r\n/g, '\n'), () => '');
+    const bib = blgText ? parseBibtexLog(blgText) : [];
     if (bib.length) {
       const summary = diagnostics.findIndex((d) => !d.file && /(errors|warnings) were issued by BibTeX/.test(d.message));
       if (summary >= 0) diagnostics.splice(summary, 1, ...bib);
@@ -201,8 +217,22 @@ async function runTectonic(projectPath: string, mainFile: string): Promise<Compi
 export function projectRelative(projectPath: string, file: string, p: typeof path = path): string {
   let f = file.replace(/\\/g, '/').replace(/^\.\//, '');
   if (p.isAbsolute(file)) {
-    const rel = p.relative(projectPath, file).split(p.sep).join('/');
-    if (!rel.startsWith('..') && !p.isAbsolute(rel)) f = rel;
+    const roots = [projectPath];
+    if (p === path) {
+      try {
+        const real = realpathSync(projectPath);
+        if (real !== projectPath) roots.push(real);
+      } catch {
+        /* ignore */
+      }
+    }
+    for (const root of roots) {
+      const rel = p.relative(root, file).split(p.sep).join('/');
+      if (!rel.startsWith('..') && !p.isAbsolute(rel)) {
+        f = rel;
+        break;
+      }
+    }
   }
   return f;
 }

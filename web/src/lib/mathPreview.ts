@@ -3,6 +3,7 @@ import 'katex/contrib/mhchem';
 import 'katex/dist/katex.min.css';
 import { StateField, type EditorState, type Extension } from '@codemirror/state';
 import { EditorView, showTooltip, type Tooltip, type TooltipView, type ViewUpdate } from '@codemirror/view';
+import { commentStart } from './comments';
 import { keys } from './platform';
 
 /**
@@ -95,12 +96,17 @@ export function findMath(text: string, pos: number, base = 0): MathRange | null 
       continue;
     }
     if (c === '$') {
-      const kind = text[i + 1] === '$' ? '$$' : '$';
       if (!open) {
+        const kind: '$' | '$$' = text[i + 1] === '$' ? '$$' : '$';
         open = { kind };
         start = i;
         contentStart = i + kind.length;
-      } else if (open.kind === kind) {
+        i += kind.length;
+        continue;
+      }
+      // When already inside single-dollar inline math ($x$$y$), treat the next $ as closing it.
+      const kind: '$' | '$$' = open.kind === '$' ? '$' : text[i + 1] === '$' ? '$$' : '$';
+      if (open.kind === kind) {
         const found = done(i + kind.length, i);
         if (found) return found;
         open = null;
@@ -200,15 +206,38 @@ const BUILTIN_MACROS: Record<string, string> = {
 /** \newcommand, \renewcommand and \DeclareMathOperator in the preamble, so the preview uses them. */
 export function preambleMacros(preamble: string): Record<string, string> {
   const macros: Record<string, string> = { ...BUILTIN_MACROS };
+  // Strip % comments so commented-out \newcommand definitions don't override real macros.
+  const clean = preamble
+    .split('\n')
+    .map((line) => {
+      const at = commentStart(line);
+      return at < 0 ? line : line.slice(0, at);
+    })
+    .join('\n');
   const re = /\\(newcommand|renewcommand|providecommand|DeclareMathOperator)\*?\s*(\{\\[a-zA-Z]+\}|\\[a-zA-Z]+)/g;
-  for (const m of preamble.matchAll(re)) {
+  for (const m of clean.matchAll(re)) {
     const name = m[2].replace(/[{}]/g, '');
     let i = m.index! + m[0].length;
     if (m[1] !== 'DeclareMathOperator') {
-      const args = /^\s*\[\d\]/.exec(preamble.slice(i));
-      if (args) i += args[0].length;
+      const args = /^\s*\[\d\]/.exec(clean.slice(i));
+      if (args) {
+        i += args[0].length;
+        // Skip optional default-argument group: \newcommand{\foo}[2][default]{body}
+        while (clean[i] === ' ' || clean[i] === '\n') i++;
+        if (clean[i] === '[') {
+          let depth = 0;
+          for (let j = i; j < clean.length; j++) {
+            if (clean[j] === '\\') j++;
+            else if (clean[j] === '[') depth++;
+            else if (clean[j] === ']' && --depth === 0) {
+              i = j + 1;
+              break;
+            }
+          }
+        }
+      }
     }
-    const body = group(preamble, i);
+    const body = group(clean, i);
     if (!body) continue;
     macros[name] = m[1] === 'DeclareMathOperator' ? `\\operatorname{${body[0]}}` : body[0];
   }
@@ -216,16 +245,29 @@ export function preambleMacros(preamble: string): Record<string, string> {
 }
 
 const BEGIN_DOCUMENT = '\\begin{document}';
-let macroCache = { preamble: '', macros: BUILTIN_MACROS };
+let macroCache: { doc: EditorState['doc'] | null; preamble: string | null; macros: Record<string, string> } = {
+  doc: null,
+  preamble: null,
+  macros: BUILTIN_MACROS,
+};
 /** The preview's macros: the document's own (\newcommand …) and stand-ins for siunitx. */
 export function macrosFor(state: EditorState): Record<string, string> {
-  // Asked on every keystroke in a formula: usually the preamble is as it was, and only it is read.
+  // Exact Text instance hit (e.g. cursor moves without edits).
+  if (macroCache.doc === state.doc) return macroCache.macros;
   const { preamble: known } = macroCache;
-  if (known && state.doc.sliceString(0, known.length + BEGIN_DOCUMENT.length) === known + BEGIN_DOCUMENT) return macroCache.macros;
+  // Fast prefix check when the document has a known preamble (including empty preamble at offset 0).
+  if (known !== null && known.length > 0 && state.doc.sliceString(0, known.length + BEGIN_DOCUMENT.length) === known + BEGIN_DOCUMENT) {
+    macroCache.doc = state.doc;
+    return macroCache.macros;
+  }
   const doc = state.doc.toString();
   const end = doc.indexOf(BEGIN_DOCUMENT);
   const preamble = end < 0 ? '' : doc.slice(0, end);
-  if (preamble !== known) macroCache = { preamble, macros: preambleMacros(preamble) };
+  if (preamble !== known) {
+    macroCache = { doc: state.doc, preamble, macros: preamble ? preambleMacros(preamble) : BUILTIN_MACROS };
+  } else {
+    macroCache.doc = state.doc;
+  }
   return macroCache.macros;
 }
 
