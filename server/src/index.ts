@@ -60,20 +60,23 @@ const MIME: Record<string, string> = {
 
 const app = Fastify({ logger: { level: 'warn' }, bodyLimit: 50 * 1024 * 1024 });
 
+// Register @fastify/websocket first so its onRequest hook marks request.ws before our
+// Host/Origin guard can reject an upgrade with 403; otherwise its onResponse hook won't
+// destroy the raw upgrade socket.
+await registerTerminal(app);
+
 // Only answer requests addressed to this computer. Binding to 127.0.0.1 alone isn't enough:
 // a website can resolve its own domain to 127.0.0.1 (DNS rebinding) and send requests through
 // the browser. Those requests carry that domain in the Host header.
 const LOCAL_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
 app.addHook('onRequest', async (req, reply) => {
   if (!LOCAL_HOST_RE.test(req.headers.host ?? '')) {
-    return reply.code(403).send({ error: 'Only accessible from this computer' });
+    return reply.header('Connection', 'close').code(403).send({ error: 'Only accessible from this computer' });
   }
   if (req.headers.origin && !isSameOrigin(req.headers.origin, req.headers.host)) {
-    return reply.code(403).send({ error: 'Cross-origin requests are blocked' });
+    return reply.header('Connection', 'close').code(403).send({ error: 'Cross-origin requests are blocked' });
   }
 });
-
-await registerTerminal(app);
 
 // Uploads arrive as raw bytes.
 app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) =>
@@ -881,6 +884,7 @@ export async function stopServer() {
   stopBackup();
   stopCompiles();
   stopTerminals();
+  app.server.closeIdleConnections?.();
   await app.close();
 }
 
