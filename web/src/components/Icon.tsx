@@ -118,6 +118,17 @@ const PATHS: Record<string, ReactNode> = {
     </>
   ),
   star: <path d="M12 4l2.4 5 5.4.6-4 3.7 1.1 5.3L12 16l-4.9 2.6 1.1-5.3-4-3.7 5.4-.6z" />,
+  grip: (
+    <g fill="currentColor" stroke="none">
+      {[7, 12, 17].map((y) => (
+        <g key={y}>
+          <circle cx="9" cy={y} r="1.4" />
+          <circle cx="15" cy={y} r="1.4" />
+        </g>
+      ))}
+    </g>
+  ),
+  quote: <path d="M10 7.5c-3 .8-4.5 2.8-4.5 6v3h4.5v-4.5H7.7M18.5 7.5c-3 .8-4.5 2.8-4.5 6v3h4.5v-4.5h-2.3" />,
   chevron: <path d="M7 9.5l5 5 5-5" />,
   chevronRight: <path d="M9.5 7l5 5-5 5" />,
   laptop: (

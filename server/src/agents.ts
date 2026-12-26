@@ -79,7 +79,8 @@ export const AGENTS: AgentDef[] = [
     modelArgs: ['--model', '{model}'],
     effortArgs: ['--effort', '{effort}'],
     promptArgs: [],
-    printArgs: ['--output-format', 'text', '--no-session-persistence', '-p'],
+    // Reading is all it needs (a long request comes as a file), whatever a text it's given may say
+    printArgs: ['--tools', '"Read"', '--strict-mcp-config', '--output-format', 'text', '--no-session-persistence', '-p'],
     chatArgs: ['--permission-mode', 'acceptEdits', '--disallowedTools', '"Bash,PowerShell"', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '-p'],
     // Only the tools that read exist then, so nothing in the user's own settings can allow an edit
     answerArgs: ['--tools', '"Read,Grep,Glob"', '--strict-mcp-config', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '-p'],

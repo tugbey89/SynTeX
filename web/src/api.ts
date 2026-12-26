@@ -1,5 +1,6 @@
 import type { PdfPassage } from '../../shared/pdfPassage.ts';
 import type { NewNoteEvent, NoteEvent } from '../../shared/notes.ts';
+import type { CitedWork, SourcePdf, Verdict } from '../../shared/citeCheck.ts';
 
 export interface ProjectInfo {
   name: string;
@@ -40,6 +41,32 @@ export interface CompileResult {
   output: string;
   /** Set when a project shared with Google Drive couldn't be synced before compiling */
   syncWarning?: string;
+}
+
+export type PaperpalCheckKey = 'plagiarism' | 'references' | 'journal';
+
+export interface PaperpalStatus {
+  connected: boolean;
+  /** Words left for each check, as far as known: Paperpal only tells them along with a check */
+  quota: Partial<Record<PaperpalCheckKey, { remaining: number; total: number; renewed: string | null }>>;
+}
+
+export interface PaperpalRun {
+  id: string;
+  main: string;
+  /** When the PDF was sent (ms) */
+  at: number;
+  running: boolean;
+  checks: {
+    key: string;
+    label: string;
+    status: 'queued' | 'running' | 'complete' | 'failed' | 'unavailable';
+    summary: string;
+    findings: string[];
+    report: string | null;
+  }[];
+  blocked: { key: string; reason: string }[];
+  problem?: string;
 }
 
 export interface GoogleStatus {
@@ -113,6 +140,110 @@ export interface SyncStatus {
   notices?: SyncNotice[];
   presence?: Peer[];
   me?: string;
+}
+
+/** One citing sentence checked against one source (server/src/citations.ts) */
+export interface CitationResult {
+  sentence: string;
+  verdict: Verdict;
+  purpose: string;
+  reason: string;
+  /** The source's own words, and their page in its PDF */
+  quote: string;
+  page: number | null;
+}
+
+export interface SourceResult {
+  at: number;
+  basis: 'pdf' | 'abstract';
+  pdf: string | null;
+  partial?: { read: number; pages: number };
+  places: CitationResult[];
+}
+
+/** A paper that may be a better source; `key`: it's in the .bib already */
+export interface SourceCandidate {
+  title: string;
+  authors: string;
+  year: string;
+  venue: string;
+  doi: string | null;
+  abstract: string;
+  citedBy: number;
+  key: string | null;
+}
+
+export interface CitationState {
+  /** The folder of the cited papers' PDFs, or where it would be made */
+  folder: { path: string; exists: boolean };
+  pdfs: SourcePdf[];
+  /** PDFs chosen by hand; null: none of them */
+  chosen: Record<string, string | null>;
+  results: Record<string, SourceResult>;
+  /** The references' numbers in the PDF, as of the last compile; null: cited by author and year */
+  numbers: Record<string, string> | null;
+  /** Sentences that need a citation and have none, when they were looked for */
+  claims: Claims | null;
+  /** Sentences the user said need none */
+  fine: string[];
+}
+
+export interface Claims {
+  at: number;
+  items: { sentence: string; reason: string }[];
+}
+
+/** A passage of the paper that changed since the version the referees read */
+export interface PaperChange {
+  id: string;
+  file: string;
+  line: number;
+  section: string;
+  old: string;
+  now: string;
+}
+
+export interface RefereeComment {
+  id: string;
+  reviewer: string;
+  comment: string;
+}
+
+export interface DraftReply {
+  id: string;
+  done: 'yes' | 'partly' | 'no' | 'none';
+  /** PaperChange ids */
+  changes: string[];
+  reply: string;
+  todo: string;
+}
+
+/** What's been done on the answer to the referees */
+export interface ResponseState {
+  main: string;
+  text: string;
+  /** The version the referees read; null: not chosen */
+  against: { time: number } | { file: string } | null;
+  items: (RefereeComment & Partial<Omit<DraftReply, 'id'>>)[];
+}
+
+/** What a reference's publisher says about it */
+export interface OnlineIssue {
+  kind: 'retracted' | 'notice' | 'published' | 'differs' | 'doi';
+  message: string;
+  /** Values that would put it right */
+  fields?: Record<string, string>;
+  /** The published version's DOI */
+  replaceWith?: string;
+  url?: string;
+}
+
+/** A quantity the paper gives differently in different places */
+export interface NumberIssue {
+  quantity: string;
+  kind: 'conflict' | 'rounding';
+  reason: string;
+  places: { file: string; line: number; from: number; to: number; quote: string; value: string }[];
 }
 
 /** Thrown by write() when the file on disk isn't the text the editor last saw. */
@@ -300,7 +431,7 @@ export interface AiModel {
 }
 
 /** Each AI option that can go to its own API model or agent */
-export type AiSlot = 'polish' | 'grammar' | 'shorten' | 'translate' | 'custom' | 'ask' | 'fix' | 'review';
+export type AiSlot = 'polish' | 'grammar' | 'shorten' | 'translate' | 'custom' | 'ask' | 'cite' | 'fix' | 'review';
 
 /** An API model (billed to the API key) or a coding agent on this computer (its own sign-in) */
 export type AiRoute = { via: 'api'; model: string } | { via: 'agent'; agent: string; model?: string; effort?: string };
@@ -311,6 +442,8 @@ export interface AiStatus {
   catalog: AiModel[];
   defaultModel: string;
   routes: Record<AiSlot, AiRoute>;
+  /** Where the OpenAlex key for paper searches comes from */
+  openAlex: 'settings' | 'env' | null;
   /** The settings file holding the keys, on the computer running SynTeX */
   settingsFile: string;
 }
@@ -533,6 +666,7 @@ export const api = {
     req<{ routes: Record<AiSlot, AiRoute> }>('/api/ai/routes', json('PUT', { slot, route })),
   aiSetKey: (provider: AiProvider, key: string | null) =>
     req<{ providers: Record<AiProvider, AiSource> }>('/api/ai/key', json('PUT', { provider, key })),
+  setOpenAlexKey: (key: string | null) => req<{ source: AiStatus['openAlex'] }>('/api/literature/key', json('PUT', { key })),
   aiFix: (body: { path: string; content: string; diagnostics: Diagnostic[]; log?: string }) =>
     req<{ explanation: string; edits: FixEdit[] }>('/api/ai/fix', json('POST', body)),
   aiRewrite: (
@@ -622,6 +756,58 @@ export const api = {
   savePdf: (project: string, main: string) => req<{ path: string; full: string }>(`${p(project)}/pdf/save`, json('POST', { main })),
   notes: (project: string) => req<{ events: NoteEvent[] }>(`${p(project)}/notes`).then((r) => r.events),
   addNote: (project: string, event: NewNoteEvent) => req<NoteEvent>(`${p(project)}/notes`, json('POST', event)),
+  citations: (project: string, main: string) => req<CitationState>(`${p(project)}/citations?main=${encodeURIComponent(main)}`),
+  /** Keeps the text read from a PDF of the project */
+  keepSourceText: (project: string, pdf: { path: string; size: number; mtime: number }, pages: string[]) =>
+    req<SourcePdf>(`${p(project)}/citations/text`, json('PUT', { path: pdf.path, size: pdf.size, mtime: pdf.mtime, pages })),
+  /** null: none of the PDFs is this source; undefined: find it by itself again */
+  chooseSourcePdf: (project: string, key: string, path: string | null | undefined) => req<{ ok: true }>(`${p(project)}/citations/pdf`, json('PUT', { key, path })),
+  /** Checks a source where it's cited; a null result: no readable PDF and no abstract */
+  checkCitation: (
+    project: string,
+    body: { work: CitedWork; places: { sentence: string; before: string; after: string }[]; pdf: string | null },
+    signal?: AbortSignal,
+  ) => req<{ result: SourceResult | null }>(`${p(project)}/citations/check`, { ...json('POST', body), signal }),
+  checkClaims: (project: string, main: string, sentences: string[], signal?: AbortSignal) =>
+    req<{ result: Claims }>(`${p(project)}/citations/claims`, { ...json('POST', { main, sentences }), signal }).then((r) => r.result),
+  markFine: (project: string, sentence: string, fine: boolean) => req<{ ok: true }>(`${p(project)}/citations/fine`, json('PUT', { sentence, fine })),
+  response: (project: string) => req<{ state: ResponseState | null }>(`${p(project)}/response`).then((r) => r.state),
+  saveResponse: (project: string, state: ResponseState) => req<{ ok: true }>(`${p(project)}/response`, json('PUT', { state })),
+  splitComments: (project: string, text: string, signal?: AbortSignal) =>
+    req<{ result: RefereeComment[] }>(`${p(project)}/response/split`, { ...json('POST', { text }), signal }).then((r) => r.result),
+  paperChanges: (project: string, main: string, against: { time: number } | { file: string }) =>
+    req<{ changes: PaperChange[] }>(`${p(project)}/response/changes`, json('POST', { main, ...against })).then((r) => r.changes),
+  draftReplies: (project: string, main: string, comments: RefereeComment[], changes: PaperChange[], signal?: AbortSignal) =>
+    req<{ result: DraftReply[] }>(`${p(project)}/response/draft`, { ...json('POST', { main, comments, changes }), signal }).then((r) => r.result),
+  makeLetter: (project: string, main: string, items: (RefereeComment & { reply: string; changes: string[] })[], changes: PaperChange[]) =>
+    req<{ path: string; plain: boolean; problem: string | null }>(`${p(project)}/response/letter`, json('POST', { main, items, changes })),
+  checkReference: (entry: Record<'type' | 'doi' | 'eprint' | 'title' | 'author' | 'year' | 'journal' | 'volume' | 'pages', string>, signal?: AbortSignal) =>
+    req<{ found: boolean; issues: OnlineIssue[] }>('/api/literature/check', { ...json('POST', entry), signal }),
+  checkNumbers: (project: string, documents: string[], signal?: AbortSignal) =>
+    req<{ result: NumberIssue[] }>(`${p(project)}/numbers`, { ...json('POST', { documents }), signal }).then((r) => r.result),
+  suggestSources: (
+    project: string,
+    body: {
+      place: { sentence: string; before: string; after: string };
+      key: string;
+      now: { title: string; reason: string } | null;
+      cited: string[];
+      own: CitedWork[];
+    },
+    signal?: AbortSignal,
+  ) => req<{ result: { needs: string; candidates: SourceCandidate[] } }>(`${p(project)}/citations/suggest`, { ...json('POST', body), signal }).then((r) => r.result),
+  judgeSource: (
+    project: string,
+    body: { work: CitedWork; place: { sentence: string; before: string; after: string }; pdf?: string | null; pages?: string[] | null },
+    signal?: AbortSignal,
+  ) => req<{ result: (CitationResult & { basis: 'pdf' | 'abstract' }) | null }>(`${p(project)}/citations/judge`, { ...json('POST', body), signal }).then((r) => r.result),
+  /** A free PDF of a paper, or null when there's none */
+  openPdf: async (work: { doi: string | null; eprint: string | null; title: string }, skip: string[], signal?: AbortSignal): Promise<{ data: ArrayBuffer; url: string } | null> => {
+    const res = await fetch('/api/literature/pdf', { ...json('POST', { ...work, skip }), signal });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${res.status}`);
+    return { data: await res.arrayBuffer(), url: res.headers.get('X-Pdf-Url') ?? '' };
+  },
   submissionCheck: (project: string, main: string, options: PackageOptions) =>
     req<PackagePlan>(`${p(project)}/submission/check`, json('POST', { main, options })),
   createSubmission: (project: string, main: string, options: PackageOptions) =>
@@ -630,6 +816,12 @@ export const api = {
     req<{ points: ChangePoint[] }>(`${p(project)}/changes?main=${encodeURIComponent(main)}`).then((r) => r.points),
   makeChanges: (project: string, main: string, against: { time: number } | { file: string }) =>
     req<ChangesResult>(`${p(project)}/changes`, json('POST', { main, ...against })),
+  paperpalStatus: () => req<PaperpalStatus>('/api/paperpal/status'),
+  paperpalConnect: () => req<{ url: string }>('/api/paperpal/connect', { method: 'POST' }),
+  paperpalDisconnect: () => req<{ ok: true }>('/api/paperpal/disconnect', { method: 'POST' }),
+  paperpalRun: (project: string, main: string) => req<{ run: PaperpalRun | null }>(`${p(project)}/paperpal?main=${encodeURIComponent(main)}`),
+  /** Sends the compiled PDF to Paperpal and starts the checks */
+  paperpalStart: (project: string, main: string, checks: PaperpalCheckKey[]) => req<PaperpalRun>(`${p(project)}/paperpal`, json('POST', { main, checks })),
   pdfUrl: (project: string, main: string, version: number) =>
     `${p(project)}/pdf?main=${encodeURIComponent(main)}&v=${version}`,
 };

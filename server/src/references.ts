@@ -1,4 +1,6 @@
 import { normalizeDoi } from '../../shared/bibtex.ts';
+import { getOpenAlexKey } from './ai/client.ts';
+import { HttpError } from './paths.ts';
 
 /** What the citation popup shows beyond the .bib entry: found by DOI, or else by title. */
 export interface RefDetails {
@@ -54,11 +56,30 @@ async function lookup(doi: string | null, title: string): Promise<RefDetails> {
   return fromOpenAlex ?? fromCrossref ?? EMPTY;
 }
 
-async function getJson(url: string): Promise<unknown> {
-  const res = await fetch(url, {
-    headers: { Accept: 'application/json', 'User-Agent': 'SynTeX/0.1' },
-    signal: AbortSignal.timeout(12000),
-  });
+const OPENALEX = 'https://api.openalex.org/';
+const get = (url: string) => fetch(url, { headers: { Accept: 'application/json', 'User-Agent': 'SynTeX/0.1' }, signal: AbortSignal.timeout(12000) });
+const withKey = (url: string, key: string) => `${url}${url.includes('?') ? '&' : '?'}api_key=${encodeURIComponent(key)}`;
+
+/** Asks OpenAlex whether a key works, before it's saved. Returns it without spaces picked up when copying. */
+export async function checkOpenAlexKey(typed: string): Promise<string> {
+  const key = typed.replace(/\s+/g, '');
+  if (!/^[\x21-\x7e]{8,200}$/.test(key)) throw new HttpError(400, "This doesn't look like an OpenAlex API key.");
+  // Offline: saved without the check
+  const res = await get(withKey(`${OPENALEX}rate-limit`, key)).catch(() => null);
+  await res?.body?.cancel().catch(() => {});
+  if (res?.status === 401 || res?.status === 403) throw new HttpError(400, "OpenAlex didn't accept this key.");
+  return key;
+}
+
+export async function getJson(url: string): Promise<unknown> {
+  // Without a key OpenAlex has a small daily limit, shared by everyone on the network
+  const key = url.startsWith(OPENALEX) ? (await getOpenAlexKey())?.key : undefined;
+  let res = await get(key ? withKey(url, key) : url);
+  // A key that was deleted at OpenAlex: it still answers without one
+  if (key && res.status === 401) {
+    await res.body?.cancel().catch(() => {});
+    res = await get(url);
+  }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -155,7 +176,7 @@ function tidy(s: string): string {
 }
 
 /** A .bib title without TeX markup, for searching. */
-function plainTitle(t: string): string {
+export function plainTitle(t: string): string {
   return t.replace(/\\[a-zA-Z]+\s*/g, (m) => m.slice(1)).replace(/[{}$\\]/g, '').replace(/\s+/g, ' ').trim();
 }
 

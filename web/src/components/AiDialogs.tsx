@@ -96,6 +96,41 @@ function sourceText(p: (typeof PROVIDERS)[number], src: Exclude<AiSource, null>)
   return `Using the ${p.env} environment variable.`;
 }
 
+/** A field for a key, which is checked before it's saved. */
+function KeyRow({ label, placeholder, saved, onSave }: { label: string; placeholder: string; saved: boolean; onSave: (key: string | null) => Promise<void> }) {
+  const [key, setKey] = useState('');
+  const { busy, error, run } = useAsyncAction();
+  const save = (k: string | null) =>
+    run(async () => {
+      await onSave(k);
+      setKey('');
+    });
+  return (
+    <>
+      <div className="key-row">
+        <input
+          type="password"
+          autoComplete="off"
+          aria-label={label}
+          placeholder={placeholder}
+          value={key}
+          onChange={(e) => setKey(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && !busy && key.trim() && void save(key)}
+        />
+        <button className="primary" disabled={busy || !key.trim()} onClick={() => save(key)}>
+          {busy && key.trim() ? 'Checking…' : 'Save'}
+        </button>
+        {saved && (
+          <button className="danger-text" disabled={busy} onClick={() => save(null)}>
+            Delete
+          </button>
+        )}
+      </div>
+      {error && <p className="form-error">{error}</p>}
+    </>
+  );
+}
+
 function ProviderKey({
   p,
   source,
@@ -105,14 +140,6 @@ function ProviderKey({
   source: AiSource | undefined;
   onSaved: (s: Sources) => void;
 }) {
-  const [key, setKey] = useState('');
-  const { busy, error, run } = useAsyncAction();
-  const save = (k: string | null) =>
-    run(async () => {
-      const r = await api.aiSetKey(p.id, k);
-      setKey('');
-      onSaved(r.providers);
-    });
   return (
     <section className="provider-key">
       <h4 className="settings-h">
@@ -124,26 +151,7 @@ function ProviderKey({
       <p className="hint">
         {p.hint} Or set the <code>{p.env}</code> environment variable, or paste a key here.
       </p>
-      <div className="key-row">
-        <input
-          type="password"
-          autoComplete="off"
-          aria-label={`${p.name} API key`}
-          placeholder={p.placeholder}
-          value={key}
-          onChange={(e) => setKey(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && !busy && key.trim() && void save(key)}
-        />
-        <button className="primary" disabled={busy || !key.trim()} onClick={() => save(key)}>
-          {busy && key.trim() ? 'Checking…' : 'Save'}
-        </button>
-        {source === 'settings' && (
-          <button className="danger-text" disabled={busy} onClick={() => save(null)}>
-            Delete
-          </button>
-        )}
-      </div>
-      {error && <p className="form-error">{error}</p>}
+      <KeyRow label={`${p.name} API key`} placeholder={p.placeholder} saved={source === 'settings'} onSave={async (k) => onSaved((await api.aiSetKey(p.id, k)).providers)} />
     </section>
   );
 }
@@ -226,12 +234,34 @@ export function AiSettingsDialog({ onChanged, onClose }: { onChanged: (s: Source
         </>
       )}
 
-      <h4 className="settings-h">PDF translation</h4>
+      <section className="provider-key">
+        <h4 className="settings-h">
+          Paper search <span className="muted">(OpenAlex)</span>{' '}
+          <span className={status?.openAlex ? 'ok-text' : 'muted'}>
+            {!status ? '' : status.openAlex === 'settings' ? '✓ Using the key saved in SynTeX settings.' : status.openAlex === 'env' ? '✓ Using the OPENALEX_API_KEY environment variable.' : '· no key (works, with a small daily limit)'}
+          </span>
+        </h4>
+        <p className="hint">
+          Finds free PDFs and better sources for your citations. A free key from openalex.org/settings/api-key raises the daily
+          limit; only OpenAlex gets it.
+        </p>
+        <KeyRow
+          label="OpenAlex API key"
+          placeholder="OpenAlex API key"
+          saved={status?.openAlex === 'settings'}
+          onSave={async (k) => {
+            const { source } = await api.setOpenAlexKey(k);
+            setStatus((s) => (s ? { ...s, openAlex: source } : s));
+          }}
+        />
+      </section>
+
+      <h4 className="settings-h">Translation</h4>
       <label className="check">
         <input type="checkbox" checked={pdfTranslate} onChange={(e) => setPdfTranslate(e.target.checked)} />
         <span>
-          <b>Translate text on the PDF</b>: drag over a passage, or {keys('Alt+double-click')} a word. When off,
-          dragging only selects the text, to ask AI about it or copy it.
+          <b>Translate text on the PDF and in Citations</b>: drag over a passage, or {keys('Alt+double-click')} a word
+          (in Citations a plain double-click is enough). When off, dragging only selects the text.
         </span>
       </label>
       {pdfTranslate && (
@@ -251,8 +281,9 @@ const SLOTS: { id: AiSlot; label: string; group: string }[] = [
   { id: 'translate', label: 'Translate to English', group: 'Writing assistant (right-click or Ctrl+Shift+A)' },
   { id: 'custom', label: 'Your own instruction', group: 'Writing assistant (right-click or Ctrl+Shift+A)' },
   { id: 'ask', label: 'Questions (without Claude Code or Antigravity)', group: 'Writing assistant (right-click or Ctrl+Shift+A)' },
+  { id: 'cite', label: 'Citations: check them, find sources', group: 'Other' },
   { id: 'fix', label: 'Fix compile errors and warnings', group: 'Other' },
-  { id: 'review', label: 'Journal review (reads the whole paper)', group: 'Other' },
+  { id: 'review', label: 'Journal review, numbers and referee replies (reads the whole paper)', group: 'Other' },
 ];
 
 /** Models an agent lists itself (Antigravity), fetched once per session */

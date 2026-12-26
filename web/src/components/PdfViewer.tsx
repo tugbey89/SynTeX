@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { GlobalWorkerOptions, getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { CiteEntry } from '../lib/bibDisplay';
@@ -50,6 +50,16 @@ interface Props {
   onShowInBib?: (entry: CiteEntry) => void;
   /** Asking AI about text selected in the PDF */
   ask?: PdfAsk;
+  /** At the start of the bar above the pages */
+  lead?: ReactNode;
+  /** A passage to show and mark once the PDF is open; a new object shows it again */
+  start?: PdfStart | null;
+}
+
+export interface PdfStart {
+  /** From 1; null: the page isn't known */
+  page: number | null;
+  text: string;
 }
 
 type PopupPos = { left: number; top: number; above: boolean; width: number };
@@ -190,7 +200,7 @@ function releasePage(slot: PageSlot) {
   }
 }
 
-export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, lookupCite, onShowInBib, ask }: Props) {
+export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, lookupCite, onShowInBib, ask, lead, start }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const pagesHost = useRef<HTMLDivElement>(null);
   const docRef = useRef<PDFDocumentProxy | null>(null);
@@ -227,6 +237,8 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   const [layoutVersion, setLayoutVersion] = useState(0);
   /** The hit to scroll to; zooming or compiling again only draws the marks */
   const scrollToHit = useRef(false);
+  /** The `start` passage already shown */
+  const shownStart = useRef<PdfStart | null>(null);
 
   /** The pages on screen, what draws them as they come into view, and which loading task owns them */
   const shown = useRef<{ slots: PageSlot[]; observer: IntersectionObserver; task: PDFDocumentLoadingTask | null } | null>(null);
@@ -666,6 +678,30 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
     scrollToHit.current = false;
   }, [hits, hit, layoutVersion]);
 
+  // A passage to show: marked like a search for it. Where the page has it in other words, a part of it, else just the page.
+  useEffect(() => {
+    if (!start || !layoutVersion || shownStart.current === start) return;
+    shownStart.current = start;
+    let cancelled = false;
+    void (async () => {
+      const words = start.text.split(/\s+/).filter(Boolean);
+      const tries = [start.text, ...[12, 7, 4].flatMap((n) => (words.length > n ? [0, Math.floor((words.length - n) / 2), words.length - n].map((i) => words.slice(i, i + n).join(' ')) : []))];
+      const gs = start.page ? await glyphsOf(start.page) : null;
+      if (cancelled) return;
+      const wrap = pagesHost.current?.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${start.page}"]`);
+      const sc = scroller.current;
+      if (wrap && sc) sc.scrollTop += wrap.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+      const found = start.text && gs ? tries.find((t) => findInGlyphs(gs, t).length) : undefined;
+      setFinding(!!found);
+      setQuery(found ?? '');
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // glyphsOf only reads refs
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [start, layoutVersion]);
+
   const step = (by: number) => {
     if (!hits.length) return;
     scrollToHit.current = true;
@@ -879,6 +915,7 @@ export const PdfViewer = memo(function PdfViewer({ ref, url, onInverse, onSave, 
   return (
     <div className="pdf-viewer" ref={viewer}>
       <div className="pdf-toolbar">
+        {lead}
         <button className="pane-btn icon-only" onClick={() => setZoom((z) => Math.max(0.3, +(z - 0.1).toFixed(2)))} title="Zoom out">
           <Icon name="minus" size={15} />
         </button>

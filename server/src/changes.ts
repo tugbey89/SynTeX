@@ -44,29 +44,31 @@ export interface ChangesResult {
   level: MarkLevel;
 }
 
-export async function changesPdf(dir: string, project: string, main: string, paths: string[], against: CompareWith): Promise<ChangesResult> {
-  const plan = buildPackage(dir, project, main, paths, { oneFile: true });
-  const read = reader(dir, paths);
-  let old: string;
+/** The earlier version of the whole paper, as one text */
+export async function oldText(dir: string, main: string, read: (path: string) => string | null, against: CompareWith): Promise<string> {
   if ('file' in against) {
     if (read(against.file) === null) throw new HttpError(404, `${against.file} isn't in the project`);
-    old = flatten(against.file, read).text;
-  } else {
-    // Files the earlier version brought in are found while reading it, so go on until nothing new turns up
-    const texts = new Map<string, string>();
-    for (;;) {
-      const wanted = new Set<string>([main]);
-      flatten(main, (p) => {
-        const now = read(p);
-        if (now !== null) wanted.add(p);
-        return texts.get(p) ?? now;
-      });
-      const next = [...wanted].filter((p) => !texts.has(p));
-      if (!next.length) break;
-      for (const p of next) texts.set(p, await textAt(dir, p, against.time, read(p)!));
-    }
-    old = flatten(main, (p) => texts.get(p) ?? null).text;
+    return flatten(against.file, read).text;
   }
+  // Files the earlier version brought in are found while reading it, so go on until nothing new turns up
+  const texts = new Map<string, string>();
+  for (;;) {
+    const wanted = new Set<string>([main]);
+    flatten(main, (p) => {
+      const now = read(p);
+      if (now !== null) wanted.add(p);
+      return texts.get(p) ?? now;
+    });
+    const next = [...wanted].filter((p) => !texts.has(p));
+    if (!next.length) break;
+    for (const p of next) texts.set(p, await textAt(dir, p, against.time, read(p)!));
+  }
+  return flatten(main, (p) => texts.get(p) ?? null).text;
+}
+
+export async function changesPdf(dir: string, project: string, main: string, paths: string[], against: CompareWith): Promise<ChangesResult> {
+  const plan = buildPackage(dir, project, main, paths, { oneFile: true });
+  const old = await oldText(dir, main, reader(dir, paths), against);
   const current = plan.data.find((f) => f.name === plan.main)!.data.toString('utf8');
 
   let first: MarkResult | null = null;

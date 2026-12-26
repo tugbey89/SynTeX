@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { asciiFold, parseBib, type BibEntry } from '../../shared/bibtex.ts';
+import { asciiFold, formatEntry, locateBib, parseBib, setFields, type BibEntry } from '../../shared/bibtex.ts';
 import { bibFilesOf, checkBibliography, removeEntries, type BibIssue } from '../../shared/bibCheck.ts';
-import { lineAt } from '../../shared/latexText.ts';
+import { citations, lineAt } from '../../shared/latexText.ts';
 import { merge3 } from '../../shared/merge.ts';
 import { anchorAt, locateAnchor, noteThreads, type NewNoteEvent, type NoteEvent } from '../../shared/notes.ts';
 import { paragraphAround, type PdfPassage } from '../../shared/pdfPassage.ts';
-import { documentFiles } from '../../shared/project.ts';
+import { documentFiles, type DocFile } from '../../shared/project.ts';
 import { tableAt } from '../../shared/table.ts';
+import { addCite, citePlaces, replaceCite, sentencePlaces, type CitePlace } from '../../shared/citeCheck.ts';
 import { countDocument } from '../../shared/wordCount.ts';
 import {
   ChangedOnDisk,
@@ -32,10 +33,14 @@ import { AiSettingsDialog, FixDialog } from './components/AiDialogs';
 import { AssistDialog, actionLabel } from './components/AssistDialog';
 import { askProject, dropChat, onAssistFinished, renameChat, rewriteText, sendToAgent, useAssistRunning } from './lib/assistChat';
 import { BibCheckDialog } from './components/BibCheckDialog';
+import { CitationPanel, type CitedEntry } from './components/CitationPanel';
 import { ChangesDialog } from './components/ChangesDialog';
 import { ConvertDialog } from './components/ConvertDialog';
 import { passageOf, type PdfAsk, type PdfSelection } from './components/PdfAsk';
 import { NotesPanel, type NoteDraft, type PlacedNote } from './components/NotesPanel';
+import { NumbersDialog } from './components/NumbersDialog';
+import { PaperpalDialog } from './components/PaperpalDialog';
+import { ResponseDialog } from './components/ResponseDialog';
 import { SearchPanel } from './components/SearchPanel';
 import { SubmissionDialog } from './components/SubmissionDialog';
 import { TableDialog } from './components/TableDialog';
@@ -60,7 +65,7 @@ import { LogPanel } from './components/LogPanel';
 import { NewProjectDialog } from './components/NewProjectDialog';
 import { ProjectsDialog } from './components/ProjectsDialog';
 import { UpdateDialog } from './components/UpdateDialog';
-import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
+import { PdfViewer, type PdfStart, type PdfViewerHandle } from './components/PdfViewer';
 import { toCiteEntry, type CiteEntry } from './lib/bibDisplay';
 import { extractLabels, type CompletionData } from './lib/completions';
 import { latexImage } from './lib/pastedImage';
@@ -75,6 +80,34 @@ const PRESENCE_DELAY = 2000;
 const EMPTY_NOTES: { id: string; from: number; to: number; active: boolean }[] = [];
 
 type PaneView = 'tex' | 'both' | 'pdf';
+/** The columns next to the file list; their order and widths are the user's */
+type Pane = 'tex' | 'cites' | 'pdf';
+const PANES: Pane[] = ['tex', 'cites', 'pdf'];
+const PANE_NAMES: Record<Pane, string> = { tex: 'source', cites: 'citations', pdf: 'PDF' };
+/** Narrower than this a column isn't of use */
+const MIN_PANE = 200;
+const NO_PLACES: CitePlace[] = [];
+
+function loadPanes(): { order: Pane[]; sizes: Record<Pane, number> } {
+  // Before there were three columns only the source's share was kept, in percent
+  const split = Number(localStorage.getItem('syntex.split')) || 50;
+  const panes = { order: PANES, sizes: { tex: split, cites: 35, pdf: 100 - split } };
+  try {
+    const p = JSON.parse(localStorage.getItem('syntex.panes') ?? '{}') as Partial<typeof panes>;
+    if (Array.isArray(p.order) && p.order.length === PANES.length && PANES.every((x) => p.order!.includes(x))) panes.order = p.order;
+    for (const x of PANES) if (Number(p.sizes?.[x]) > 0) panes.sizes[x] = Number(p.sizes![x]);
+  } catch {
+    /* damaged: the usual layout */
+  }
+  return panes;
+}
+/** Where a sentence of the text stands now; the nearest one when it's there more than once */
+const sameSentence = (doc: DocFile, place: CitePlace) =>
+  sentencePlaces([doc])
+    .filter((p) => p.sentence === place.sentence)
+    .sort((a, b) => Math.abs(a.from - place.from) - Math.abs(b.from - place.from))[0];
+const paneColumns = (shown: Pane[], sizes: Record<Pane, number>) => shown.map((p) => `minmax(0, ${sizes[p]}fr)`).join(' 6px ');
+
 /** The view switch in the top bar: the source alone, both side by side, or the PDF alone */
 const VIEWS: [PaneView, string, string][] = [
   ['tex', 'TeX', 'Show only the source'],
@@ -97,6 +130,8 @@ const initials = (name: string) =>
     .map((w) => w[0]!.toLocaleUpperCase())
     .join('') || '?';
 
+/** What "Answer the referees" writes: a document, but not a part of the paper */
+const RESPONSE_LETTER = /(?:^|\/)response-to-reviewers(?:-\d+)?\.tex$/i;
 /** A .tex file that compiles on its own: \documentclass outside a comment */
 function isDocument(text: string): boolean {
   return /^(?:[^%\n\\]|\\.)*\\documentclass\b/m.test(text);
@@ -166,7 +201,11 @@ export function App() {
   const [messageAction, setMessageAction] = useState<{ for: string; label: string; run: () => void } | null>(null);
   const [dialog, setDialog] = useState<ReactNode>(null);
   const [pendingInsert, setPendingInsert] = useState<{ path: string; text: string; block: boolean } | null>(null);
-  const [split, setSplit] = useState(() => Number(localStorage.getItem('syntex.split')) || 50);
+  const [panes, setPanesState] = useState(loadPanes);
+  const setPanes = (p: typeof panes) => {
+    setPanesState(p);
+    localStorage.setItem('syntex.panes', JSON.stringify(p));
+  };
   /** Which of the source and the PDF are shown */
   const [view, setViewState] = useState<PaneView>(() => {
     const v = localStorage.getItem('syntex.view');
@@ -176,8 +215,23 @@ export function App() {
     setViewState(v);
     localStorage.setItem('syntex.view', v);
   }, []);
+  /** The citations column: at first shown where there's room for three columns */
+  const [citesOn, setCitesOn] = useState(() => (localStorage.getItem('syntex.citations') ?? (window.innerWidth >= 1400 ? '1' : '0')) === '1');
+  const showCites = useCallback((on: boolean) => {
+    setCitesOn(on);
+    localStorage.setItem('syntex.citations', on ? '1' : '0');
+  }, []);
+  /** Once shown it stays, so that hiding the column doesn't end a check */
+  const citesUsed = useRef(false);
+  if (citesOn) citesUsed.current = true;
+  const shownPanes = panes.order.filter((p) => (p === 'cites' ? citesOn : view === 'both' || view === p));
+  /** A cited paper's PDF shown in place of the project's own */
+  const [sourcePdf, setSourcePdf] = useState<{ path: string; start: PdfStart } | null>(null);
   /** Going to a spot on the side that's hidden shows both sides again. */
-  const showSide = useCallback((side: 'tex' | 'pdf') => setViewState((v) => (v === 'both' || v === side ? v : 'both')), []);
+  const showSide = useCallback((side: 'tex' | 'pdf') => {
+    setViewState((v) => (v === 'both' || v === side ? v : 'both'));
+    if (side === 'pdf') setSourcePdf(null);
+  }, []);
   /** closed: no shell; hidden: the shell keeps running behind the scenes */
   const [terminal, setTerminal] = useState<'closed' | 'open' | 'hidden'>('closed');
   const toggleTerminal = useCallback(() => setTerminal((t) => (t === 'open' ? 'hidden' : 'open')), []);
@@ -394,6 +448,7 @@ export function App() {
     setEditorDoc(null);
     setPendingInsert(null);
     setAgentRequest(null);
+    setSourcePdf(null);
     setMessage(null);
     setMessageAction(null);
     if (!project) {
@@ -1096,6 +1151,30 @@ export function App() {
     );
   };
 
+  /** Adds an entry to a .bib file, which is made when it isn't there. */
+  const addToBib = async (bibPath: string, bibtex: string) => {
+    if (!project) return;
+    // The file may have changed on disk, or not be loaded (it's new, or large): the entry is
+    // added to its current text, never written over it.
+    await serializeWrite(async () => {
+      await syncFromDiskRef.current();
+      if (project !== currentProject.current) return;
+      let old = buffers.current.get(bibPath);
+      if (old === undefined) {
+        const exists = (await api.files(project)).files.some((f) => f.path === bibPath);
+        old = exists ? await api.read(project, bibPath) : '';
+        if (exists) onDisk.current.set(bibPath, old);
+      }
+      const text = `${old.trimEnd() ? `${old.trimEnd()}\n\n` : ''}${bibtex.replace(/\r\n?/g, '\n')}\n`;
+      buffers.current.set(bibPath, text);
+      editor.current?.setText(docId(bibPath), text);
+      await writeFile(project, bibPath, text);
+      markClean([bibPath]);
+    });
+    if (project !== currentProject.current) return;
+    if (!files.some((f) => f.path === bibPath)) await refreshFiles(project);
+  };
+
   const addFromDoi = () => {
     if (!project) return;
     const bibFiles = files.filter((f) => f.path.endsWith('.bib')).map((f) => f.path);
@@ -1107,25 +1186,8 @@ export function App() {
         onClose={closeDialog}
         onCite={(key) => insertIntoTex(`\\cite{${key}}`)}
         onAdd={async (bibPath, bibtex, key, cite) => {
-          // The file may have changed on disk, or not be loaded (it's new, or large): the entry is
-          // added to its current text, never written over it.
-          await serializeWrite(async () => {
-            await syncFromDiskRef.current();
-            if (project !== currentProject.current) return;
-            let old = buffers.current.get(bibPath);
-            if (old === undefined) {
-              const exists = (await api.files(project)).files.some((f) => f.path === bibPath);
-              old = exists ? await api.read(project, bibPath) : '';
-              if (exists) onDisk.current.set(bibPath, old);
-            }
-            const text = `${old.trimEnd() ? `${old.trimEnd()}\n\n` : ''}${bibtex.replace(/\r\n?/g, '\n')}\n`;
-            buffers.current.set(bibPath, text);
-            editor.current?.setText(docId(bibPath), text);
-            await writeFile(project, bibPath, text);
-            markClean([bibPath]);
-          });
+          await addToBib(bibPath, bibtex);
           if (project !== currentProject.current) return;
-          if (!files.some((f) => f.path === bibPath)) await refreshFiles(project);
           if (cite) insertIntoTex(`\\cite{${key}}`);
           setMessage(`Added "${key}" to ${bibPath}.`);
         }}
@@ -1675,7 +1737,7 @@ export function App() {
 
   /** The .tex files that are documents of their own, the main file first */
   const documents = () => {
-    const all = files.filter((f) => f.path.endsWith('.tex') && isDocument(buffers.current.get(f.path) ?? '')).map((f) => f.path);
+    const all = files.filter((f) => f.path.endsWith('.tex') && !RESPONSE_LETTER.test(f.path) && isDocument(buffers.current.get(f.path) ?? '')).map((f) => f.path);
     const first = all.includes(main ?? '') ? main! : null;
     return first ? [first, ...all.filter((p) => p !== first)] : all;
   };
@@ -1710,6 +1772,59 @@ export function App() {
         onClose={closeDialog}
       />,
     );
+  };
+
+  const openResponse = () => {
+    const docs = documents();
+    if (!project || !docs.length) return setMessage('There’s no paper yet (a .tex file with \\documentclass).');
+    setDialog(
+      <ResponseDialog
+        project={project}
+        documents={docs}
+        aiReady={aiConnected}
+        onSetUpAi={openAiSettings}
+        beforeStart={saveAll}
+        onGoTo={(file, line) => {
+          closeDialog();
+          void goTo(file, { line });
+        }}
+        onDone={async (r) => {
+          closeDialog();
+          const list = await refreshFiles(project);
+          const f = list.files.find((x) => x.path === r.path);
+          if (f) await openFile(project, f);
+          showSide('tex');
+          setMessage(`The letter is in ${r.path}.${r.problem ? ` It doesn’t compile yet: ${r.problem}` : r.plain ? ' The changed sentences are plain text in it, as your paper’s own commands didn’t work outside the paper.' : ''}`);
+        }}
+        onClose={closeDialog}
+      />,
+    );
+  };
+
+  const openNumbers = () => {
+    const docs = documents();
+    if (!project || !docs.length) return setMessage('There’s no document to check yet (a .tex file with \\documentclass).');
+    if (!aiConnected) return openAiSettings();
+    setDialog(
+      <NumbersDialog
+        project={project}
+        documents={docs}
+        beforeStart={saveAll}
+        onGoTo={(p) => {
+          closeDialog();
+          // The text may have changed since: then its line is close enough
+          const same = buffers.current.get(p.file)?.slice(p.from, p.to).replace(/\s+/g, ' ') === p.quote;
+          void goTo(p.file, same ? { from: p.from, to: p.to } : { line: p.line });
+        }}
+        onClose={closeDialog}
+      />,
+    );
+  };
+
+  const openPaperpal = () => {
+    const docs = documents();
+    if (!project || !docs.length) return setMessage('There’s no document to check yet (a .tex file with \\documentclass).');
+    setDialog(<PaperpalDialog project={project} documents={docs} beforeStart={saveAll} onClose={closeDialog} />);
   };
 
   const openChanges = () => {
@@ -1785,10 +1900,21 @@ export function App() {
 
   const openBibCheck = () => {
     if (!project || !main) return;
+    /** The main document, and the others that share its .bib files (an SI, say): what only they cite is in use too */
+    const sources = () => {
+      const all = [...buffers.current.keys()].filter((p) => p.endsWith('.bib'));
+      const own = documentFiles(main, readBuffer);
+      const bibs = bibFilesOf(main, own, all);
+      const docs = new Map(own.map((d) => [d.path, d]));
+      for (const other of documents()) {
+        const theirs = documentFiles(other, readBuffer);
+        if (theirs.some((d) => citations(d.masked).length) && bibFilesOf(other, theirs, all).some((b) => bibs.includes(b))) for (const d of theirs) docs.set(d.path, d);
+      }
+      return { docs: [...docs.values()], bibs };
+    };
     const check = () => {
-      const docs = documentFiles(main, readBuffer);
-      const bibs = [...buffers.current.keys()].filter((p) => p.endsWith('.bib'));
-      return checkBibliography(docs, bibFilesOf(main, docs, bibs).map((path) => ({ path, text: buffers.current.get(path) ?? '' })));
+      const { docs, bibs } = sources();
+      return checkBibliography(docs, bibs.map((path) => ({ path, text: buffers.current.get(path) ?? '' })));
     };
     setDialog(
       <BibCheckDialog
@@ -1805,6 +1931,36 @@ export function App() {
           }
           const before = await rewriteFiles(next);
           offerUndo(`Removed ${issues.length} ${issues.length === 1 ? 'entry' : 'entries'} from ${[...next.keys()].join(', ')}.`, before, next);
+        }}
+        toLookUp={() => {
+          const { docs, bibs } = sources();
+          const cited = new Set(docs.flatMap((d) => citations(d.masked).map((c) => c.key)));
+          const seen = new Set<string>();
+          return bibs.flatMap((file) => {
+            const text = buffers.current.get(file) ?? '';
+            return locateBib(text).flatMap((e) => {
+              if ((!cited.has(e.key) && !cited.has('*')) || seen.has(e.key)) return [];
+              seen.add(e.key);
+              const v = (...names: string[]) => names.map((n) => e.fields[n]?.value).find(Boolean) ?? '';
+              const entry = { type: e.type, doi: v('doi'), eprint: v('eprint') || v('url'), title: v('title'), author: v('author'), year: v('year', 'date'), journal: v('journal', 'journaltitle', 'howpublished'), volume: v('volume'), pages: v('pages') };
+              return [{ file, line: lineAt(text, e.from), key: e.key, entry }];
+            });
+          });
+        }}
+        onFix={async (at, issue) => {
+          const published = issue.replaceWith ? parseBib((await api.doi(issue.replaceWith, [])).bibtex)[0] : null;
+          const text = buffers.current.get(at.file) ?? '';
+          const e = locateBib(text).find((x) => x.key === at.key);
+          if (!e) throw new Error(`${at.key} isn’t in ${at.file} any more.`);
+          let entry: string;
+          if (published) {
+            // What only the preprint had (its journal, note, address) goes; the rest of the user's entry stays
+            const own = Object.fromEntries(Object.entries(e.fields).filter(([n]) => !/^(?:journal|journaltitle|howpublished|note|publisher|url|year|date|month|number|pages|volume|doi)$/.test(n)));
+            entry = formatEntry({ type: published.type, key: e.key, fields: { ...published.fields, ...own } });
+          } else entry = setFields(text.slice(e.from, e.to), issue.fields ?? {});
+          const next = new Map([[at.file, text.slice(0, e.from) + entry + text.slice(e.to)]]);
+          const before = await rewriteFiles(next);
+          offerUndo(`Corrected ${at.key} in ${at.file}.`, before, next);
         }}
         onClose={closeDialog}
       />,
@@ -2012,8 +2168,11 @@ export function App() {
   const paperMenu = (): MenuEntry[] => [
     { label: 'Submission package (.zip)…', run: openSubmission },
     { label: 'PDF with marked changes…', run: openChanges },
+    { label: 'Answer the referees…', run: openResponse },
     'separator',
     { label: 'Check the references…', run: openBibCheck },
+    { label: 'Check the numbers…', run: openNumbers },
+    { label: 'Check with Paperpal…', run: openPaperpal },
   ];
   const spellMenu = (): MenuEntry[] => {
     if (!canChooseLanguages) {
@@ -2261,37 +2420,197 @@ export function App() {
     [project, main, files, editorPath, selected, openFile],
   );
 
-  const splitDragCleanup = useRef<(() => void) | null>(null);
-  useEffect(() => () => splitDragCleanup.current?.(), []);
+  // --- The columns: their widths and order ---
 
-  const startDrag = (e: React.MouseEvent) => {
+  const paneDragCleanup = useRef<(() => void) | null>(null);
+  useEffect(() => () => paneDragCleanup.current?.(), []);
+  /** Follows the pointer from a press on `el` until it's released; iframes don't get in the way of a captured pointer. */
+  const followPointer = (e: React.PointerEvent<HTMLElement>, bodyClass: string, onMove: (x: number) => void, onEnd: (done: boolean) => void) => {
+    const el = e.currentTarget;
+    const move = (ev: PointerEvent) => onMove(ev.clientX);
+    const finish = (done: boolean) => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', cancel);
+      document.body.classList.remove(bodyClass);
+      paneDragCleanup.current = null;
+      onEnd(done);
+    };
+    const up = () => finish(true);
+    const cancel = () => finish(false);
+    paneDragCleanup.current?.();
+    paneDragCleanup.current = cancel;
+    document.body.classList.add(bodyClass);
+    el.setPointerCapture(e.pointerId);
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', cancel);
+  };
+  const paneEl = (container: Element, p: Pane) => container.querySelector<HTMLElement>(`:scope > [data-pane="${p}"]`)!;
+
+  /** Moves the border after the i-th column shown: the two columns next to it share their width anew. */
+  const startDrag = (e: React.PointerEvent<HTMLElement>, i: number) => {
+    if (e.button !== 0) return;
     e.preventDefault();
-    const container = (e.currentTarget as HTMLElement).parentElement!;
-    const rect = container.getBoundingClientRect();
-    let pct = split;
-    const move = (ev: MouseEvent) => {
-      pct = Math.min(80, Math.max(20, ((ev.clientX - rect.left) / rect.width) * 100));
-      // Mutate grid directly during drag to avoid re-rendering the entire 2600-line App at 60-120fps.
-      container.style.gridTemplateColumns = `${pct}% 6px 1fr`;
+    const container = e.currentTarget.parentElement!;
+    const [a, b] = [shownPanes[i], shownPanes[i + 1]];
+    const left = paneEl(container, a).getBoundingClientRect();
+    const width = left.width + paneEl(container, b).getBoundingClientRect().width;
+    const share = panes.sizes[a] + panes.sizes[b];
+    const min = Math.min(MIN_PANE / width, 0.4);
+    let sizes = panes.sizes;
+    followPointer(
+      e,
+      'dragging',
+      (x) => {
+        const part = Math.min(1 - min, Math.max(min, (x - left.left) / width));
+        sizes = { ...panes.sizes, [a]: +(share * part).toFixed(2), [b]: +(share * (1 - part)).toFixed(2) };
+        // Mutate the grid directly during the drag to avoid re-rendering the whole App at 60-120fps.
+        container.style.gridTemplateColumns = paneColumns(shownPanes, sizes);
+      },
+      () => setPanes({ ...panes, sizes }),
+    );
+  };
+
+  const placePane = (pane: Pane, at: Pane) => {
+    const to = panes.order.indexOf(at);
+    const order = panes.order.filter((p) => p !== pane);
+    order.splice(to, 0, pane);
+    setPanes({ ...panes, order });
+  };
+  /** The click that ends a drag doesn't open the menu */
+  const paneMoved = useRef(false);
+  const startPaneMove = (e: React.PointerEvent<HTMLElement>, pane: Pane) => {
+    paneMoved.current = false;
+    if (e.button !== 0) return;
+    const container = e.currentTarget.closest('.panes')!;
+    const startX = e.clientX;
+    let over: Pane | null = null;
+    const mark = (p: Pane | null) => {
+      if (p === over) return;
+      if (over) paneEl(container, over).classList.remove('drop-here');
+      if (p) paneEl(container, p).classList.add('drop-here');
+      over = p;
     };
-    const cleanup = () => {
-      window.removeEventListener('mousemove', move);
-      window.removeEventListener('mouseup', up);
-      window.removeEventListener('blur', up);
-      document.body.classList.remove('dragging');
-      if (splitDragCleanup.current === cleanup) splitDragCleanup.current = null;
-    };
-    const up = () => {
-      cleanup();
-      setSplit(pct);
-      localStorage.setItem('syntex.split', String(Math.round(pct)));
-    };
-    splitDragCleanup.current?.();
-    splitDragCleanup.current = cleanup;
-    document.body.classList.add('dragging');
-    window.addEventListener('mousemove', move);
-    window.addEventListener('mouseup', up);
-    window.addEventListener('blur', up);
+    followPointer(
+      e,
+      'moving-pane',
+      (x) => {
+        if (!paneMoved.current && Math.abs(x - startX) < 6) return;
+        paneMoved.current = true;
+        const at = shownPanes.find((p) => {
+          const r = paneEl(container, p).getBoundingClientRect();
+          return x >= r.left && x <= r.right;
+        });
+        mark(at && at !== pane ? at : null);
+      },
+      (done) => {
+        const target = over;
+        mark(null);
+        if (done && target) placePane(pane, target);
+      },
+    );
+  };
+  const paneGrip = (pane: Pane) => {
+    const i = shownPanes.indexOf(pane);
+    const move = (to: number, label: string): MenuEntry[] => (shownPanes[to] ? [{ label, run: () => placePane(pane, shownPanes[to]) }] : []);
+    return (
+      <button
+        className="pane-btn icon-only pane-grip"
+        onPointerDown={(e) => startPaneMove(e, pane)}
+        onClick={(e) => {
+          if (paneMoved.current) return void (paneMoved.current = false);
+          menuBelow(e, [
+            ...move(i - 1, 'Move left'),
+            ...move(i + 1, 'Move right'),
+            ...(pane === 'cites' ? [{ label: 'Hide', run: () => showCites(false) }] : view === 'both' ? [{ label: 'Hide', run: () => setView(pane === 'tex' ? 'pdf' : 'tex') }] : []),
+          ]);
+        }}
+        title={`Drag to put the ${PANE_NAMES[pane]} column somewhere else; click for a menu`}
+        aria-label={`Move the ${PANE_NAMES[pane]} column`}
+        aria-haspopup="menu"
+      >
+        <Icon name="grip" size={14} />
+      </button>
+    );
+  };
+  const paneStyle = (pane: Pane): CSSProperties => {
+    const i = shownPanes.indexOf(pane);
+    return i < 0 ? { display: 'none' } : { order: 2 * i };
+  };
+
+  // --- Citations ---
+
+  const citeDoc = project && citesUsed.current ? compileTarget() : null;
+  const places = useMemo(
+    () => (citeDoc ? citePlaces(documentFiles(citeDoc, (p) => buffers.current.get(p))) : NO_PLACES),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [citeDoc, textsVersion, files, dirty],
+  );
+  const citedEntries = useMemo(() => {
+    const keys = new Set(places.flatMap((p) => p.keys));
+    const m = new Map<string, CitedEntry>();
+    if (keys.size) {
+      for (const { file, entry } of getBibData()) {
+        if (keys.has(entry.key) && !m.has(entry.key)) m.set(entry.key, { ...toCiteEntry(file, entry), eprint: entry.fields.eprint?.value ?? null });
+      }
+    }
+    return m;
+  }, [places, getBibData]);
+  /** The citing sentence the cursor is in, for the column to follow */
+  const [citeCurrent, setCiteCurrent] = useState<CitePlace | null>(null);
+  const cursorPos = useRef(0);
+  const markCite = useCallback(() => {
+    const at = cursorPos.current;
+    setCiteCurrent(places.find((p) => p.file === editorPath && p.from <= at && at <= p.to) ?? null);
+  }, [places, editorPath]);
+  useEffect(markCite, [markCite]);
+  const onCursor = useStable((pos: number) => {
+    cursorPos.current = pos;
+    markCite();
+  });
+  const showSource = (path: string, start: PdfStart) => {
+    showSide('pdf');
+    setSourcePdf({ path, start });
+  };
+  const library = () => getBibData().map(({ file, entry }) => ({ ...toCiteEntry(file, entry), eprint: entry.fields.eprint?.value ?? null }));
+  /** Cites a paper that was found: its entry goes to the .bib file unless it's there, and its key into the sentence. */
+  const useSource = async (place: CitePlace, old: string | null, found: { key: string | null; doi: string | null }, beside: boolean): Promise<string> => {
+    if (!project || !citeDoc) throw new Error('No project is open.');
+    let key = found.key;
+    if (!key) {
+      if (!found.doi) throw new Error('This paper has no DOI to make its entry from.');
+      const all = [...buffers.current.keys()].filter((p) => p.endsWith('.bib'));
+      const entry = await api.doi(found.doi, getBibData().map((b) => b.entry.key));
+      const [bibPath = 'refs.bib'] = bibFilesOf(citeDoc, documentFiles(citeDoc, readBuffer), all);
+      await addToBib(bibPath, entry.bibtex);
+      key = entry.key;
+    }
+    // The text may have moved on since the sentence was read
+    const doc = documentFiles(citeDoc, readBuffer).find((d) => d.path === place.file);
+    const now = doc && sameSentence(doc, place);
+    if (!doc || !now) throw new Error(`The sentence in ${place.file} has changed; its entry "${key}" is in the .bib file.`);
+    const text = old === null ? addCite(doc.text, doc.masked, now, key) : replaceCite(doc.text, doc.masked, now, old, key, beside);
+    const next = new Map([[place.file, text]]);
+    const before = await rewriteFiles(next);
+    offerUndo(old === null || beside ? `Cited ${key} in ${place.file}.` : `Cited ${key} in place of ${old} in ${place.file}.`, before, next);
+    return key;
+  };
+  /** Cited papers' PDFs, into their folder; a name that's taken gets a number */
+  const addSourcePdfs = async (folder: string, picked: File[]): Promise<string[]> => {
+    if (!project) return [];
+    const taken = new Set(files.map((f) => f.path.toLowerCase()));
+    const paths: string[] = [];
+    for (const file of picked) {
+      const name = safeFileName(file.name).replace(/\.pdf$/i, '');
+      let path = `${folder}/${name}.pdf`;
+      for (let n = 2; taken.has(path.toLowerCase()); n++) path = `${folder}/${name}-${n}.pdf`;
+      taken.add(path.toLowerCase());
+      await api.upload(project, path, file);
+      paths.push(path);
+    }
+    await refreshFiles(project);
+    return paths;
   };
 
   const fileDiagnostics = useMemo(() => result?.diagnostics.filter((d) => d.file === editorPath) ?? [], [result, editorPath]);
@@ -2387,7 +2706,7 @@ export function App() {
               <Icon name="convert" />
               <span className="label">Journal</span>
             </button>
-            <button className="tb-btn" onClick={(e) => menuBelow(e, paperMenu())} disabled={!project || !main} aria-haspopup="menu" title="For submitting: the .zip package, a PDF with marked changes, and a check of the references">
+            <button className="tb-btn" onClick={(e) => menuBelow(e, paperMenu())} disabled={!project || !main} aria-haspopup="menu" title="For submitting: the .zip package, a PDF with marked changes, the answer to the referees, and checks of the references and numbers">
               <Icon name="package" />
               <span className="label">Submit</span>
             </button>
@@ -2411,6 +2730,10 @@ export function App() {
               </button>
             ))}
           </div>
+          <button className={`tb-btn cites-toggle${citesOn ? ' on' : ''}`} aria-pressed={citesOn} onClick={() => showCites(!citesOn)} title="Citations column: do the cited papers say what your sentences say?">
+            <Icon name="quote" />
+            <span className="label">Citations</span>
+          </button>
           {tectonic === null && <span className="tb-warn" title="Compiling won't work until Tectonic is installed">Tectonic missing</span>}
           <button
             className={`tb-btn drive-status ${!driveLinked ? 'off' : sync?.state ?? ''}`}
@@ -2616,9 +2939,10 @@ export function App() {
           )}
         </aside>
 
-        <div className={`panes view-${view}`} style={{ gridTemplateColumns: view === 'both' ? `${split}% 6px 1fr` : '1fr' }}>
-          <section className="editor-pane">
+        <div className="panes" style={{ gridTemplateColumns: paneColumns(shownPanes, panes.sizes) }}>
+          <section className="editor-pane" data-pane="tex" style={paneStyle('tex')}>
             <div className="pane-title">
+              {paneGrip('tex')}
               <button
                 className={`pane-btn icon-only files-toggle${filesHidden ? '' : ' on'}`}
                 onClick={toggleFiles}
@@ -2695,6 +3019,7 @@ export function App() {
                 onShowComments={showComments}
                 peers={editorPeers}
                 onCursorLine={onCursorLine}
+                onCursor={onCursor}
                 onContextMenu={editorContextMenu}
                 notes={editorNotes}
                 onNoteClick={onNoteClick}
@@ -2730,18 +3055,58 @@ export function App() {
                 />
               )}
           </section>
-          <div className="divider" onMouseDown={startDrag} />
-          <section className="pdf-pane">
-            <PdfViewer
-              ref={pdfViewer}
-              url={pdfUrl}
-              onInverse={syncFromPdf}
-              onSave={savePdf}
-              lookupCite={lookupCite}
-              onShowInBib={showInBib}
-              ask={pdfAsk}
-            />
+          <section className="cite-pane" data-pane="cites" style={paneStyle('cites')}>
+            {project && citeDoc && (
+              <CitationPanel
+                key={`${project}/${citeDoc}`}
+                project={project}
+                main={citeDoc}
+                places={places}
+                entries={citedEntries}
+                files={files}
+                compiled={pdfVersion}
+                current={citeCurrent}
+                onOpen={(p) => void goTo(p.file, { from: p.from, to: p.to })}
+                onShowSource={showSource}
+                onShowInBib={showInBib}
+                onAddPdfs={addSourcePdfs}
+                library={library}
+                sentences={() => sentencePlaces(documentFiles(citeDoc, readBuffer))}
+                onUseSource={useSource}
+                aiReady={aiConnected}
+                onSetUpAi={openAiSettings}
+                lead={paneGrip('cites')}
+              />
+            )}
           </section>
+          <section className="pdf-pane" data-pane="pdf" style={paneStyle('pdf')}>
+            {sourcePdf && project && (
+              <>
+                <div className="source-bar">
+                  <button className="pane-btn accent" onClick={() => setSourcePdf(null)}>
+                    ← Your paper
+                  </button>
+                  <span title={sourcePdf.path}>{sourcePdf.path.split('/').pop()}</span>
+                </div>
+                <PdfViewer key={sourcePdf.path} url={api.rawUrl(project, sourcePdf.path)} start={sourcePdf.start} lead={paneGrip('pdf')} />
+              </>
+            )}
+            <div className="own-pdf" hidden={!!sourcePdf}>
+              <PdfViewer
+                ref={pdfViewer}
+                url={pdfUrl}
+                onInverse={syncFromPdf}
+                onSave={savePdf}
+                lookupCite={lookupCite}
+                onShowInBib={showInBib}
+                ask={pdfAsk}
+                lead={paneGrip('pdf')}
+              />
+            </div>
+          </section>
+          {shownPanes.slice(1).map((_, i) => (
+            <div key={i} className="divider" style={{ order: 2 * i + 1 }} onPointerDown={(e) => startDrag(e, i)} />
+          ))}
         </div>
       </div>
       {buttonMenu && <ContextMenu {...buttonMenu} onClose={() => setButtonMenu(null)} />}

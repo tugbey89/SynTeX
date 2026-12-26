@@ -219,17 +219,27 @@ export interface Use {
   silent: boolean;
 }
 
-/** The citation keys used in a text (\cite, \citep, \nocite, \cites …), in order. "*" is \nocite{*}. */
-export function citations(masked: string): Use[] {
-  const out: Use[] = [];
+/** A citation command in the text and the keys it cites (\nocite's are marked silent). */
+export interface CiteCommand {
+  name: string;
+  from: number;
+  end: number;
+  uses: Use[];
+}
+
+export function citeCommands(masked: string): CiteCommand[] {
+  const out: CiteCommand[] = [];
   for (const c of commands(masked, CITE_NAME, 12)) {
     if (NOT_CITES.has(c.name) || !c.args[0]) continue;
     // Multi-cite commands (\cites, \parencites, \textcites…) take several {key} groups; single-cite only takes the first.
     const args = /cites$/i.test(c.name) ? c.args : [c.args[0]];
-    for (const arg of args) out.push(...keysIn(arg, c.name === 'nocite'));
+    out.push({ name: c.name, from: c.from, end: args.at(-1)!.to + 1, uses: args.flatMap((arg) => keysIn(arg, c.name === 'nocite')) });
   }
   return out;
 }
+
+/** The citation keys used in a text (\cite, \citep, \nocite, \cites …), in order. "*" is \nocite{*}. */
+export const citations = (masked: string): Use[] => citeCommands(masked).flatMap((c) => c.uses);
 
 const REF_NAMES = ['ref', 'eqref', 'autoref', 'cref', 'Cref', 'pageref', 'nameref', 'vref', 'labelcref'];
 

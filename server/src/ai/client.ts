@@ -139,10 +139,10 @@ export const DEFAULT_MODEL: ModelId = 'claude-opus-5-5';
 
 /**
  * Each AI option the user can route on its own: the writing assistant's actions, questions
- * about the project, fixing compile problems and the journal review.
+ * about the project, checking citations, fixing compile problems and the journal review.
  */
-export type AiSlot = 'polish' | 'grammar' | 'shorten' | 'translate' | 'custom' | 'ask' | 'fix' | 'review';
-export const AI_SLOTS: AiSlot[] = ['polish', 'grammar', 'shorten', 'translate', 'custom', 'ask', 'fix', 'review'];
+export type AiSlot = 'polish' | 'grammar' | 'shorten' | 'translate' | 'custom' | 'ask' | 'cite' | 'fix' | 'review';
+export const AI_SLOTS: AiSlot[] = ['polish', 'grammar', 'shorten', 'translate', 'custom', 'ask', 'cite', 'fix', 'review'];
 export const slotTask = (slot: AiSlot): AiTask => (slot === 'fix' || slot === 'review' ? slot : 'rewrite');
 
 /**
@@ -171,6 +171,8 @@ interface Settings {
   routes?: Partial<Record<AiSlot, AiRoute>>;
   /** Sent to MyMemory with free translations, which raises its daily limit (see dictionary.ts) */
   translationEmail?: string;
+  /** Raises the daily limit of paper searches (see references.ts) */
+  openAlexKey?: string;
 }
 
 const KEY_FIELD = {
@@ -220,6 +222,22 @@ export async function setTranslationEmail(email: string | null): Promise<string 
     else delete s.translationEmail;
   });
   return value;
+}
+
+/** The key for OpenAlex: saved in settings, else from the environment. */
+export async function getOpenAlexKey(): Promise<{ key: string; source: 'settings' | 'env' } | null> {
+  const saved = (await readSettings()).openAlexKey;
+  if (saved) return { key: saved, source: 'settings' };
+  const env = process.env.OPENALEX_API_KEY?.trim();
+  return env ? { key: env, source: 'env' } : null;
+}
+
+/** null removes it. */
+export async function saveOpenAlexKey(key: string | null) {
+  await updateSettings((s) => {
+    if (key) s.openAlexKey = key;
+    else delete s.openAlexKey;
+  });
 }
 
 export type CredentialSource = 'settings' | 'env' | 'profile' | null;
@@ -305,13 +323,14 @@ export async function setModels(models: Partial<Record<AiTask, string>>) {
 
 /**
  * The route of each option: its saved choice, or the API with its task's model. Questions follow
- * the choice for "your own instruction" until they get their own, so they work with it at once.
+ * the choice for "your own instruction" until they get their own, so they work with it at once;
+ * checking citations follows the one for questions.
  */
 export async function getRoutes(): Promise<Record<AiSlot, AiRoute>> {
   const [saved, models] = [(await readSettings()).routes ?? {}, await getModels()];
-  return Object.fromEntries(
-    AI_SLOTS.map((slot) => [slot, validRoute(saved[slot]) ?? (slot === 'ask' ? validRoute(saved.custom) : null) ?? { via: 'api', model: models[slotTask(slot)] }]),
-  ) as Record<AiSlot, AiRoute>;
+  const like: Partial<Record<AiSlot, AiSlot>> = { cite: 'ask', ask: 'custom' };
+  const chosen = (slot: AiSlot): AiRoute | null => validRoute(saved[slot]) ?? (like[slot] ? chosen(like[slot]) : null);
+  return Object.fromEntries(AI_SLOTS.map((slot) => [slot, chosen(slot) ?? { via: 'api', model: models[slotTask(slot)] }])) as Record<AiSlot, AiRoute>;
 }
 
 /** The route if it names a known model, or a known agent with an acceptable model and effort; else null. */

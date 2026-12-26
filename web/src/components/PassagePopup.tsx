@@ -9,7 +9,7 @@ import { LanguageBar } from './TargetLanguage';
 import { ALWAYS_AI, cached, registerFreeCache } from './WordPopup';
 
 interface Props {
-  /** The text selected in the PDF */
+  /** The text selected in the PDF or the citations column */
   text: string;
   /** The text's language, when it could be told from the page; else the translation service detects it */
   source: string | null;
@@ -17,7 +17,7 @@ interface Props {
   pos: { left: number; top: number; above: boolean; width: number };
   /** For asking about it */
   ask?: PdfAsk;
-  selection: PdfSelection;
+  selection?: PdfSelection;
   onClose: () => void;
 }
 
@@ -26,7 +26,7 @@ const explanations = new Map<string, Promise<PassageExplanation>>();
 registerFreeCache(translations);
 
 /**
- * Text dragged over in the PDF: its translation from a free service at once, and on
+ * Text dragged over in the PDF or the citations column: its translation from a free service at once, and on
  * request (or always) an AI translation with a plain-English explanation and the key terms.
  */
 export function PassagePopup({ text, source, pos, ask, selection, onClose }: Props) {
@@ -168,7 +168,7 @@ export function PassagePopup({ text, source, pos, ask, selection, onClose }: Pro
           )}
         </section>
         <FreeLimit onUpdated={() => setRetryTick((n) => n + 1)} />
-        {ask && <PdfAnswers ask={ask} selection={selection} />}
+        {ask && selection && <PdfAnswers ask={ask} selection={selection} />}
       </div>
 
       <div className="cite-actions word-actions">
@@ -181,7 +181,7 @@ export function PassagePopup({ text, source, pos, ask, selection, onClose }: Pro
           <input type="checkbox" checked={alwaysAi} onChange={(e) => toggleAlways(e.target.checked)} /> Always ask AI
         </label>
       </div>
-      {ask && <PdfAskBox ask={ask} selection={selection} />}
+      {ask && selection && <PdfAskBox ask={ask} selection={selection} />}
     </div>
   );
 }

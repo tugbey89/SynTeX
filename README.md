@@ -205,11 +205,12 @@ to different journal formats in one click.
   project's files. It's the AI assistant's conversation: **Open in the assistant** continues it there, for example to
   have something changed; from the PDF, questions are only answered. Pictures aren't sent.
 
-**Translating text on the PDF (optional)**
-- Off by default; turn on **Translate text on the PDF** in AI settings. Then drag over a passage, or
+**Translating text on the PDF and in Citations (optional)**
+- Off by default; turn on **Translate text on the PDF and in Citations** in AI settings. Then drag over a passage, or
   <kbd>Alt</kbd>+double-click a word: its language is detected, and you choose the language to translate into in the popup
   (remembered) or in the settings. The free translation sends the selected text to MyMemory; **AI translation** uses your AI
-  settings. The box for questions is in the same popup.
+  settings. On the PDF, the box for questions is in the same popup. In the **Citations** column a plain double-click on a
+  word is enough.
 
 **Submitting and revising** (**Submit** in the top bar)
 - **Submission package**: a `.zip` with only the files the paper uses, ready for a journal or arXiv. By default sections
@@ -218,8 +219,40 @@ to different journal formats in one click.
   package is compiled on its own to check that nothing is missing.
 - **PDF with marked changes**: compares the paper with an earlier version from its History or with another `.tex` file, and
   saves `<project>-changes.pdf` with added text in blue and deleted text in red, struck through. Your files aren't changed.
+- **Answer the referees**: paste the editor's letter; it is split into its points, in the referees' own words. Choose the
+  version they read, and each point is linked to what you changed since, with a drafted reply to edit. A reply never
+  claims a change that isn't there: what only you can say is left as `[AUTHORS: …]`. **Make the letter** writes
+  `response-to-reviewers.tex` with each comment, your reply and the changed sentences. Your paper isn't changed.
 - **Check the references**: cited but missing entries, entries never cited (removable), incomplete ones, repeated works
-  and keys, and author lists BibTeX would misread. No AI and no internet needed.
+  and keys, and author lists BibTeX would misread; no AI and no internet needed. **Check online** compares the cited
+  entries with Crossref and arXiv: retracted papers, preprints published since, and a wrong DOI, year, volume, page or
+  journal, each with a button to put it right. Only DOIs, arXiv numbers, titles and the first author's name are sent.
+- **Check the numbers**: the AI looks for quantities that the abstract, text, tables, captions or SI give differently, and
+  for percentages that don't follow from their values. Each finding is checked a second time; click a place to go to it.
+- **Check with Paperpal**: for those with a [Paperpal](https://paperpal.com) account. Connect it once in the browser, then
+  choose similarity, references or journal requirements. SynTeX makes the PDF, shows how many words it has and, as far as
+  known, how many you have left; only when you press **Send to Paperpal** does the PDF go to your Paperpal account. The
+  results appear in the window, with links to the full reports. Paperpal's grammar check isn't included: it only takes
+  Word files. The sign-in is kept on this computer, in `paperpal.json` in SynTeX's settings folder.
+- **Citations** (top bar): a column with every sentence that cites something and, for each cited paper, whether it says
+  so, under its number in the PDF's reference list: *Supported*, *Partly*, *Contradicted* or *Not found*, with the
+  reason and the passage it rests on. Click a sentence to go to it, or a passage to see it in the paper's PDF; the arrows open and close each sentence
+  and each source on its own. Papers are
+  read from the PDFs in the folder `pdf_of_references` next to the `.tex` file (spelling variants of the name are
+  recognised); each PDF finds its reference by title, DOI or arXiv number, and you can choose it yourself. Without a PDF
+  the abstract in the `.bib` entry is used. A passage that isn't in the source word for word is never shown. The AI's
+  model is chosen in the **AI** settings (one request per paper); the papers' text and the results stay in the project's
+  `.syntex/` folder.
+  - **Find the other …** looks for free, legal copies of the missing PDFs (arXiv, open-access archives) and puts them in the
+    folder once their text shows they are the right paper. For the others there's a link to the publisher.
+  - **Find a better source** (in an open sentence) searches the literature and your own `.bib` file, reads the most
+    promising papers and shows those that say what the sentence says. Only general search words are sent. *Use instead*
+    or *Add beside it* changes the `\cite` and adds the `.bib` entry; nothing changes before that, and it can be undone.
+  - **Needs a citation** lists statements that need a source and have none; *Find a source* works there too.
+  - The searches use OpenAlex, which allows a limited number a day without a key; then Crossref is searched instead. A free
+    OpenAlex key raises the limit: paste it in the **AI** settings under *Paper search* (or set `OPENALEX_API_KEY`).
+- **Columns**: the source, the citations and the PDF go in any order: drag a column by its **⠿** handle, or click the
+  handle for *Move left / Move right / Hide*. Drag the borders for the widths. SynTeX remembers both.
 
 **Notes**
 - Select text and choose **Add a note…** (right-click) or **+** in the **Notes** tab. The words are marked in the editor;

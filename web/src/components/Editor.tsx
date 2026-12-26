@@ -122,6 +122,8 @@ interface Props {
   peers?: PeerMark[];
   /** The cursor moved to another line (1-based) */
   onCursorLine?: (line: number) => void;
+  /** Every move of the cursor */
+  onCursor?: (pos: number) => void;
   /** Right-click in the text, at these screen coordinates (the cursor has moved there if it was outside the selection) */
   onContextMenu?: (x: number, y: number) => void;
   /** Notes on this document's text, highlighted */
@@ -268,7 +270,7 @@ const theme = EditorView.theme({
 /** Documents whose state (undo history, cursor) is kept; the ones not opened for longest go first. */
 const MAX_STATES = 40;
 
-export const Editor = memo(function Editor({ ref, docId, content, diagnostics, compile, reveal, onChange, getCompletionData, onAssist, onFormula, onSyncToPdf, hideComments: hide = false, onShowComments, peers, onCursorLine, onContextMenu, notes, onNoteClick, onPasteImage, spell = false }: Props) {
+export const Editor = memo(function Editor({ ref, docId, content, diagnostics, compile, reveal, onChange, getCompletionData, onAssist, onFormula, onSyncToPdf, hideComments: hide = false, onShowComments, peers, onCursorLine, onCursor, onContextMenu, notes, onNoteClick, onPasteImage, spell = false }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   // Each document's own state (undo history, cursor) is kept when switching files.
@@ -295,6 +297,8 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
   showRef.current = onShowComments;
   const cursorRef = useRef(onCursorLine);
   cursorRef.current = onCursorLine;
+  const posRef = useRef(onCursor);
+  posRef.current = onCursor;
   const menuRef = useRef(onContextMenu);
   menuRef.current = onContextMenu;
   const noteRef = useRef(onNoteClick);
@@ -654,6 +658,7 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
               const remote = u.transactions.every((t) => t.annotation(Transaction.remote));
               if (u.docChanged && !remote) onChangeRef.current(u.state.doc.toString());
               if (u.selectionSet || u.docChanged) {
+                posRef.current?.(u.state.selection.main.head);
                 const line = u.state.doc.lineAt(u.state.selection.main.head).number;
                 if (line !== lastLine.current) {
                   lastLine.current = line;
@@ -667,6 +672,7 @@ export const Editor = memo(function Editor({ ref, docId, content, diagnostics, c
     current.current = docId;
     lastLine.current = 0; // report the line in the newly opened document
     cursorRef.current?.(v.state.doc.lineAt(v.state.selection.main.head).number);
+    posRef.current?.(v.state.selection.main.head);
     // Let the user type in the opened file right away; don't steal focus from a form field.
     const active = document.activeElement;
     if (!(active instanceof HTMLInputElement || active instanceof HTMLSelectElement || active instanceof HTMLTextAreaElement)) {

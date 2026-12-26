@@ -21,6 +21,8 @@ type AgentRoute = Extract<AiRoute, { via: 'agent' }>;
 
 /** An agent that hasn't answered by then is stopped. */
 const TIMEOUT_MS = 10 * 60_000;
+/** An agent's reason for stopping isn't longer than this */
+const MAX_REASON = 1000;
 
 /** The system prompt and the request as one message, as agents take no separate system prompt. */
 export function agentMessage(prompt: Prompt, answer = 'the answer'): string {
@@ -130,11 +132,14 @@ export async function* agentProcess({ name, args, env, cwd, timeoutMs, signal }:
   try {
     child.stdout.setEncoding('utf8');
     let any = false;
+    /** The start of the answer: an agent may say there why it stopped (Claude Code does when a usage limit is reached) */
+    let said = '';
     try {
       for await (const chunk of child.stdout as AsyncIterable<string>) {
         const text = chunk.replace(ANSI, '').replace(/\r/g, '');
         if (!text) continue;
         any = true;
+        if (said.length <= MAX_REASON) said += text;
         yield text;
       }
     } catch (e) {
@@ -145,7 +150,9 @@ export async function* agentProcess({ name, args, env, cwd, timeoutMs, signal }:
     if (signal?.aborted) return;
     if (timedOut) throw new HttpError(504, `${name} didn't answer within ${timeoutMs / 60_000} minutes.`);
     if (code !== 0 || !any) {
-      const detail = errors.replace(ANSI, '').trim().split('\n').slice(-6).join('\n');
+      // A longer text is a part of the answer, not a reason
+      const reason = errors.replace(ANSI, '').trim() || (said.length <= MAX_REASON ? said.trim() : '');
+      const detail = reason.split('\n').slice(-6).join('\n');
       throw new HttpError(
         502,
         `${name} ${code !== 0 ? `stopped with an error (exit code ${code})` : 'gave no answer'}${detail ? `:\n${detail}` : '.'}` +

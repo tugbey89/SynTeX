@@ -221,7 +221,7 @@ test('AI options: API model or agent per option', async () => {
 // A stand-in "claude" that records how it was run: a shell script on Linux and macOS, a small
 // program on Windows (built with PowerShell's Add-Type), so the prompt goes through the same
 // command line a real agent's does.
-function fakeClaude(bin: string): (mode: 'echo' | 'json' | 'fail') => void {
+function fakeClaude(bin: string): (mode: 'echo' | 'json' | 'fail' | 'limit') => void {
   const setMode = (mode: string) => writeFileSync(join(bin, 'mode.txt'), mode);
   if (process.platform === 'win32') {
     const src = join(bin, 'claude.cs');
@@ -233,6 +233,7 @@ public static class FakeClaude {
     string dir = AppDomain.CurrentDomain.BaseDirectory;
     string mode = File.ReadAllText(Path.Combine(dir, "mode.txt")).Trim();
     if (mode == "fail") { Console.Error.WriteLine("Error: not logged in"); return 1; }
+    if (mode == "limit") { Console.WriteLine("You've hit your limit"); return 1; }
     if (mode == "json") { Console.WriteLine("Here it is:"); Console.WriteLine("\`\`\`json"); Console.WriteLine("{\\"explanation\\":\\"ok\\",\\"n\\":2}"); Console.WriteLine("\`\`\`"); return 0; }
     File.WriteAllText(Path.Combine(dir, "args.txt"), string.Join("\\u0000", a));
     Console.Write("cwd=" + Environment.CurrentDirectory + " model=" + Environment.GetEnvironmentVariable("SYNTEX_AGENT_MODEL") + " items=" + Directory.GetFileSystemEntries(".").Length + " ");
@@ -257,6 +258,7 @@ public static class FakeClaude {
 dir=$(dirname "$0")
 case $(cat "$dir/mode.txt") in
   fail) echo 'Error: not logged in' >&2; exit 1 ;;
+  limit) echo "You've hit your limit"; exit 1 ;;
   json) echo 'Here it is:'; echo '\`\`\`json'; echo '{"explanation":"ok","n":2}'; echo '\`\`\`'; exit 0 ;;
 esac
 for a in "$@"; do printf '%s\\000' "$a"; done > "$dir/args.txt"
@@ -302,7 +304,7 @@ test('AI options through an agent: answer streamed, runs in an empty folder, err
     assert.equal(m[3], '0', 'an empty folder');
     const args = readFileSync(join(bin, 'args.txt'), 'utf8').split('\0');
     if (!win) args.pop(); // the shell script ends every argument with NUL
-    const expected = ['--model', 'haiku', '--output-format', 'text', '--no-session-persistence', '-p', agentMessage(prompt, 'the revised passage')];
+    const expected = ['--model', 'haiku', '--tools', 'Read', '--strict-mcp-config', '--output-format', 'text', '--no-session-persistence', '-p', agentMessage(prompt, 'the revised passage')];
     assert.deepEqual(args, expected, `the whole prompt as one argument, unchanged (${shell})`);
   }
 
@@ -318,4 +320,7 @@ test('AI options through an agent: answer streamed, runs in an empty folder, err
     })(),
     /Claude Code stopped with an error \(exit code 1\):\nError: not logged in\nSign in to Claude Code/,
   );
+  // A reason given as the answer isn't lost
+  mode('limit');
+  await assert.rejects(generateJson('fix', { system: 's', user: 'u' }, z.object({ n: z.number() })), /exit code 1\):\nYou've hit your limit$/);
 });

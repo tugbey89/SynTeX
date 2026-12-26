@@ -4,18 +4,23 @@ import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import { copyFile, cp, mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
-import { AI_SLOTS, DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, getRoutes, getTranslationEmail, normalizeApiKey, setApiKey, setModels, setRoute, setTranslationEmail, settingsFile, type Provider } from './ai/client.ts';
+import { AI_SLOTS, DEFAULT_MODEL, MODELS, PROVIDERS, aiError, credentialSources, getModels, getOpenAlexKey, getRoutes, getTranslationEmail, normalizeApiKey, saveOpenAlexKey, setApiKey, setModels, setRoute, setTranslationEmail, settingsFile, type Provider } from './ai/client.ts';
 import { checkApiKey } from './ai/llm.ts';
 import { ask, explainPassage, explainWord, fixCompileError, recentTurns, reviewForJournal, rewrite, type AskInput, type FixInput, type RewriteInput } from './ai/features.ts';
 import { agentChat, noteSave, stopChat, undoChat, type ChatInput, type Snapshot } from './ai/agentChat.ts';
 import { projectContext, type ProjectContext, type ProjectFile } from './ai/projectContext.ts';
+import { checkCitation, checkClaims, choosePdf, citationState, judgeSource, keepText, markFine, suggestSources, type CheckInput, type SuggestInput } from './citations.ts';
+import { openPdf, type WorkId } from './literature.ts';
+import { checkOnline, type BibWork } from './bibOnline.ts';
+import { draftReplies, makeLetter, paperChanges, saveResponse, savedResponse, splitComments, type LetterItem, type PaperChange, type RefereeComment } from './response.ts';
+import { checkNumbers } from './numbers.ts';
 import { changePoints, changesPdf, type CompareWith } from './changes.ts';
 import { compile, findTectonic, stopCompiles, tectonicVersion, whenCompiled } from './compiler.ts';
 import { analyse, convertInPlace, convertProject, getJournal, previewConversion } from './convert/index.ts';
 import { JOURNALS, type ConvertOptions } from './convert/journals.ts';
 import { FREE_LIMIT, lookupWord, translatePassage, type Languages } from './dictionary.ts';
 import { fetchDoi } from './doi.ts';
-import { referenceDetails } from './references.ts';
+import { checkOpenAlexKey, referenceDetails } from './references.ts';
 import {
   HttpError,
   buildOutput,
@@ -38,6 +43,7 @@ import { applyUpdate, checkForUpdates } from './update.ts';
 import { registerGoogle } from './google/routes.ts';
 import { flushAllEngines, flushBeforeCompile, stopAllEngines } from './google/sync.ts';
 import { startBackup, stopBackup } from './google/backup.ts';
+import { registerPaperpal } from './paperpal.ts';
 import { createHash } from 'node:crypto';
 import type { NewNoteEvent } from '../../shared/notes.ts';
 import { addNote, moveNotes, readNotes } from './notes.ts';
@@ -308,6 +314,7 @@ async function mainFile(dir: string, files?: FileEntry[]): Promise<string | null
 }
 
 registerGoogle(app, (dir) => mainFile(dir));
+registerPaperpal(app, requireTexMain);
 
 app.get<P>('/api/projects/:project/files', async (req) => {
   const dir = projectDir(req.params.project);
@@ -558,6 +565,8 @@ app.get('/api/ai/status', async () => ({
   catalog: MODELS.map(({ id, provider, name, price, note, freeTier }) => ({ id, provider, name, price, note, freeTier })),
   defaultModel: DEFAULT_MODEL,
   routes: await getRoutes(),
+  /** Where the key for paper searches comes from */
+  openAlex: (await getOpenAlexKey())?.source ?? null,
   /** Where the keys are kept (%APPDATA%\SynTeX on Windows, ~/.config/syntex elsewhere) */
   settingsFile: settingsFile(),
   slots: AI_SLOTS,
@@ -581,6 +590,13 @@ app.put<{ Body: { provider?: Provider; key?: string | null } }>('/api/ai/key', a
   if (key && provider !== 'anthropic') await checkApiKey(provider, key);
   await setApiKey(provider, key);
   return { providers: await credentialSources() };
+});
+
+/** The key for paper searches; none removes it */
+app.put<{ Body: { key?: string | null } }>('/api/literature/key', async (req) => {
+  const key = req.body?.key;
+  await saveOpenAlexKey(typeof key === 'string' && key.trim() ? await checkOpenAlexKey(key) : null);
+  return { source: (await getOpenAlexKey())?.source ?? null };
 });
 
 app.post<{ Body: FixInput }>('/api/ai/fix', async (req) => {
@@ -798,6 +814,84 @@ app.post<P & { Body: NewNoteEvent }>('/api/projects/:project/notes', async (req)
   return addNote(projectDir(req.params.project), req.body);
 });
 
+// --- Checking citations against the cited papers ------------------------------------
+
+app.get<P & { Querystring: { main?: string } }>('/api/projects/:project/citations', async (req) => {
+  const dir = projectDir(req.params.project);
+  const { files, folders } = await scanProject(dir);
+  return citationState(dir, requirePath(req.query.main), files, folders);
+});
+
+/** The text of a PDF, as the interface read it */
+app.put<P & { Body: Parameters<typeof keepText>[1] }>('/api/projects/:project/citations/text', async (req) => keepText(projectDir(req.params.project), req.body));
+
+app.put<P & { Body: { key?: string; path?: string | null } }>('/api/projects/:project/citations/pdf', async (req) => {
+  await choosePdf(projectDir(req.params.project), req.body?.key, req.body?.path);
+  return { ok: true };
+});
+
+/** Runs an AI task that ends when the page goes away or its Stop button is pressed. */
+async function untilClosed<T>(reply: FastifyReply, task: (signal: AbortSignal) => Promise<T>): Promise<{ result: T }> {
+  const closed = new AbortController();
+  reply.raw.on('close', () => closed.abort());
+  try {
+    return { result: await task(closed.signal) };
+  } catch (e) {
+    throw aiError(e);
+  }
+}
+
+/** Checks one source at every place it's cited. */
+app.post<P & { Body: CheckInput }>('/api/projects/:project/citations/check', async (req, reply) => {
+  const dir = projectDir(req.params.project);
+  return untilClosed(reply, (signal) => checkCitation(dir, req.body, signal));
+});
+
+/** Statements that need a source and have none */
+app.post<P & { Body: { main?: string; sentences?: string[] } }>('/api/projects/:project/citations/claims', async (req, reply) => {
+  const dir = projectDir(req.params.project);
+  return untilClosed(reply, (signal) => checkClaims(dir, req.body, signal));
+});
+app.put<P & { Body: { sentence?: string; fine?: boolean } }>('/api/projects/:project/citations/fine', async (req) => {
+  await markFine(projectDir(req.params.project), req.body?.sentence, req.body?.fine);
+  return { ok: true };
+});
+
+/** Papers that may be a better source for a citation */
+app.post<P & { Body: SuggestInput }>('/api/projects/:project/citations/suggest', async (req, reply) => untilClosed(reply, (signal) => suggestSources(req.body, signal)));
+
+/** Whether one of them says what the sentence says */
+app.post<P & { Body: Parameters<typeof judgeSource>[1] }>('/api/projects/:project/citations/judge', async (req, reply) => {
+  const dir = projectDir(req.params.project);
+  return untilClosed(reply, (signal) => judgeSource(dir, req.body, signal));
+});
+
+/** A free PDF of a paper from the internet; the interface checks that it's the right one before it's kept. */
+app.post<{ Body: WorkId & { skip?: string[] } }>('/api/literature/pdf', async (req, reply) => {
+  const { doi, eprint, title, skip } = req.body ?? {};
+  const text = (v: unknown) => (typeof v === 'string' ? v.slice(0, 2000) : undefined);
+  const closed = new AbortController();
+  reply.raw.on('close', () => closed.abort());
+  const { data, url } = await openPdf({ doi: text(doi), eprint: text(eprint), title: text(title) }, Array.isArray(skip) ? skip.filter((s) => typeof s === 'string') : [], closed.signal);
+  return reply.header('Content-Type', 'application/pdf').header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff').header('X-Pdf-Url', new URL(url).href).send(data);
+});
+
+/** One reference compared with what its publisher registered */
+app.post<{ Body: Partial<BibWork> }>('/api/literature/check', async (req) => {
+  const names = ['type', 'doi', 'eprint', 'title', 'author', 'year', 'journal', 'volume', 'pages'] as const;
+  return checkOnline(Object.fromEntries(names.map((n) => [n, String(req.body?.[n] ?? '').slice(0, 5000)])) as unknown as BibWork);
+});
+
+/** Quantities given differently in different places of these documents */
+app.post<P & { Body: { documents?: string[] } }>('/api/projects/:project/numbers', async (req, reply) => {
+  const dir = projectDir(req.params.project);
+  const documents = req.body?.documents;
+  if (!Array.isArray(documents) || !documents.length) throw new HttpError(400, 'documents are required');
+  const mains = documents.slice(0, 10).map(requirePath);
+  const paths = await pathsOf(dir);
+  return untilClosed(reply, (signal) => checkNumbers(dir, mains, paths, signal));
+});
+
 // --- Marked changes -------------------------------------------------------------
 
 /** Saved versions of the paper's files, to compare the current text with */
@@ -806,13 +900,55 @@ app.get<P & { Querystring: { main?: string } }>('/api/projects/:project/changes'
   return { points: await changePoints(dir, requirePath(req.query.main), await pathsOf(dir)) };
 });
 
+function compareWith(body: { time?: number; file?: string } | undefined): CompareWith {
+  const { time, file } = body ?? {};
+  if (file) return { file: requirePath(file) };
+  if (typeof time === 'number' && Number.isFinite(time)) return { time };
+  throw new HttpError(400, 'time or file is required');
+}
+
 app.post<P & { Body: { main?: string; time?: number; file?: string } }>('/api/projects/:project/changes', async (req) => {
   const dir = projectDir(req.params.project);
-  const { time, file } = req.body ?? {};
-  const against: CompareWith | null = file ? { file: requirePath(file) } : typeof time === 'number' && Number.isFinite(time) ? { time } : null;
-  if (!against) throw new HttpError(400, 'time or file is required');
+  const against = compareWith(req.body);
   const { tex: _tex, ...result } = await changesPdf(dir, req.params.project, requirePath(req.body?.main), await pathsOf(dir), against);
   return result;
+});
+
+// --- Answering the referees -----------------------------------------------------
+
+/** What was done so far, kept for the next time the dialog opens */
+app.get<P>('/api/projects/:project/response', async (req) => ({ state: await savedResponse(projectDir(req.params.project)) }));
+app.put<P & { Body: { state?: unknown } }>('/api/projects/:project/response', async (req) => {
+  await saveResponse(projectDir(req.params.project), req.body?.state);
+  return { ok: true };
+});
+
+app.post<P & { Body: { text?: string } }>('/api/projects/:project/response/split', async (req, reply) => {
+  projectDir(req.params.project);
+  return untilClosed(reply, (signal) => splitComments(req.body?.text, signal));
+});
+
+/** The paragraphs changed since the version the referees read */
+app.post<P & { Body: { main?: string; time?: number; file?: string } }>('/api/projects/:project/response/changes', async (req) => {
+  const dir = projectDir(req.params.project);
+  return { changes: await paperChanges(dir, requirePath(req.body?.main), await pathsOf(dir), compareWith(req.body)) };
+});
+
+app.post<P & { Body: { main?: string; comments?: RefereeComment[]; changes?: PaperChange[] } }>('/api/projects/:project/response/draft', async (req, reply) => {
+  const dir = projectDir(req.params.project);
+  const main = requirePath(req.body?.main);
+  const paths = await pathsOf(dir);
+  return untilClosed(reply, (signal) => draftReplies(dir, { ...req.body, main }, paths, signal));
+});
+
+app.post<P & { Body: { main?: string; items?: LetterItem[]; changes?: PaperChange[] } }>('/api/projects/:project/response/letter', async (req) => {
+  const dir = projectDir(req.params.project);
+  return makeLetter(dir, requirePath(req.body?.main), await pathsOf(dir), req.body ?? {}, async (path, text) => {
+    checkNewPath(path);
+    writeTextFile(dir, path, text);
+    noteSave(dir, path);
+    await history(() => recordVersion(dir, path, text));
+  });
 });
 
 // --- SyncTeX: PDF ↔ source ------------------------------------------------------

@@ -17,7 +17,7 @@ interface Props {
   pos: { left: number; top: number; above: boolean; width: number };
   /** For asking about it */
   ask?: PdfAsk;
-  selection: PdfSelection;
+  selection?: PdfSelection;
   onClose: () => void;
 }
 
@@ -65,7 +65,7 @@ export function cached<T>(
 export const ALWAYS_AI = 'syntex.wordPopup.alwaysAi';
 
 /**
- * Alt+double-click on a word in the PDF: its translations and (for an English word) definitions from
+ * A word looked up in the PDF or the citations column: its translations and (for an English word) definitions from
  * free dictionaries at once, and on request (or always, if ticked) an AI reading of the word in
  * its sentence.
  */
@@ -237,7 +237,7 @@ export function WordPopup({ word, context, source, pos, ask, selection, onClose 
           </div>
         )}
         <FreeLimit onUpdated={() => setRetryTick((n) => n + 1)} />
-        {ask && <PdfAnswers ask={ask} selection={selection} />}
+        {ask && selection && <PdfAnswers ask={ask} selection={selection} />}
       </div>
 
       <div className="cite-actions word-actions">
@@ -250,7 +250,7 @@ export function WordPopup({ word, context, source, pos, ask, selection, onClose 
           <input type="checkbox" checked={alwaysAi} onChange={(e) => toggleAlways(e.target.checked)} /> Always ask AI
         </label>
       </div>
-      {ask && <PdfAskBox ask={ask} selection={selection} />}
+      {ask && selection && <PdfAskBox ask={ask} selection={selection} />}
     </div>
   );
 }

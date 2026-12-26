@@ -114,7 +114,7 @@ test('Agents in print mode (AI options run through an agent)', () => {
   assert.deepEqual(agentPrintArgs(agentChoice('claude', 'haiku', 'low')!, bash, 'linux'), [
     '-l',
     '-c',
-    'claude --model "$SYNTEX_AGENT_MODEL" --effort "$SYNTEX_AGENT_EFFORT" --output-format text --no-session-persistence -p "$SYNTEX_AGENT_PROMPT"',
+    'claude --model "$SYNTEX_AGENT_MODEL" --effort "$SYNTEX_AGENT_EFFORT" --tools "Read" --strict-mcp-config --output-format text --no-session-persistence -p "$SYNTEX_AGENT_PROMPT"',
   ]);
   assert.equal(
     agentPrintArgs(agentChoice('agy', 'gemini-4-hydrogen', 'medium')!, bash, 'linux')[2],
@@ -124,5 +124,5 @@ test('Agents in print mode (AI options run through an agent)', () => {
   assert.equal(agentPrintArgs(agentChoice('gemini', undefined, undefined)!, bash, 'linux')[2], 'gemini -p "$SYNTEX_AGENT_PROMPT"');
   const pw = agentPrintArgs(agentChoice('claude', undefined, undefined)!, { file: 'powershell.exe', args: ['-NoLogo'] }, 'win32');
   assert.deepEqual(pw.slice(0, 3), ['-NoLogo', '-NonInteractive', '-Command']);
-  assert.match(pw[3], /; & claude --output-format text --no-session-persistence -p \$p \}; exit \$LASTEXITCODE$/);
+  assert.match(pw[3], /; & claude --tools "Read" --strict-mcp-config --output-format text --no-session-persistence -p \$p \}; exit \$LASTEXITCODE$/);
 });

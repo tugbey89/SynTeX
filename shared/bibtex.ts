@@ -133,6 +133,45 @@ function unwrap(raw: string): BibField {
   return { value: raw, bare: true };
 }
 
+/** An entry's text with fields set to new values; its other fields and their layout stay as they are. */
+export function setFields(entry: string, values: Record<string, string>): string {
+  for (const [name, value] of Object.entries(values)) {
+    const spot = fieldSpan(entry, name);
+    if (spot) {
+      entry = `${entry.slice(0, spot.from)}{${value}}${entry.slice(spot.to)}`;
+      continue;
+    }
+    const head = /^@\s*[A-Za-z]+\s*[{(][^,]*,/.exec(entry);
+    if (!head) return entry;
+    const indent = /^[ \t]*\r?\n([ \t]*)/.exec(entry.slice(head[0].length))?.[1] ?? '  ';
+    entry = `${head[0]}\n${indent}${name} = {${value}},${entry.slice(head[0].length)}`;
+  }
+  return entry;
+}
+
+/** Where a field's value stands in an entry, with its braces or quotes */
+function fieldSpan(entry: string, name: string): { from: number; to: number } | null {
+  let depth = 0;
+  let quoted = false;
+  let from = -1;
+  for (let i = entry.search(/[{(]/) + 1; i > 0 && i < entry.length; i++) {
+    const c = entry[i];
+    if (c === '\\') {
+      i++;
+      continue;
+    }
+    if (from >= 0 && depth === 0 && !quoted && /[,})]/.test(c)) return { from, to: from + entry.slice(from, i).trimEnd().length };
+    if (c === '"' && depth === 0) quoted = !quoted;
+    else if (!quoted && c === '{') depth++;
+    else if (!quoted && c === '}') depth--;
+    else if (from < 0 && depth === 0 && !quoted && c === '=' && new RegExp(`[,\\s]${name}\\s*$`, 'i').test(entry.slice(0, i))) {
+      from = i + 1 + /^\s*/.exec(entry.slice(i + 1))![0].length;
+      i = from - 1;
+    }
+  }
+  return null;
+}
+
 const FIELD_ORDER = [
   'author', 'editor', 'title', 'journal', 'booktitle', 'year', 'month', 'volume', 'number',
   'pages', 'publisher', 'address', 'edition', 'doi', 'url', 'issn', 'isbn', 'note',
