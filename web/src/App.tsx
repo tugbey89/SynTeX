@@ -2703,9 +2703,7 @@ export function App() {
             </button>
           </div>
 
-          <span className="tb-divider" />
-
-          <div className="tb-tools">
+          <div className="tb-tools" role="group" aria-label="Add to the paper">
             <button className="tb-btn" onClick={addFromDoi} disabled={!project} title="Add a BibTeX entry from a DOI">
               <Icon name="book" />
               <span className="label">Reference</span>
@@ -2714,10 +2712,12 @@ export function App() {
               <Icon name="sigma" />
               <span className="label">Formula</span>
             </button>
-            <button className="tb-btn tb-extra" onClick={openTable} disabled={!editorDoc || previewing} title="Table editor: type or paste from Excel; with the cursor in a table, edit it">
+            <button className="tb-btn" onClick={openTable} disabled={!editorDoc || previewing} title="Table editor: type or paste from Excel; with the cursor in a table, edit it">
               <Icon name="table" />
               <span className="label">Table</span>
             </button>
+          </div>
+          <div className="tb-tools" role="group" aria-label="Send to a journal">
             <button className="tb-btn" onClick={openConvert} disabled={!project || !main} title="Convert the draft to a journal format">
               <Icon name="convert" />
               <span className="label">Journal</span>
@@ -2725,15 +2725,7 @@ export function App() {
             <button className="tb-btn" onClick={(e) => menuBelow(e, paperMenu())} disabled={!project || !main} aria-haspopup="menu" title="For submitting: the .zip package, a PDF with marked changes, the answer to the referees, and checks of the references and numbers">
               <Icon name="package" />
               <span className="label">Submit</span>
-            </button>
-            <button
-              className={`tb-btn tb-extra${terminal === 'open' ? ' on' : ''}`}
-              onClick={toggleTerminal}
-              disabled={!project}
-              title="Terminal in the project folder (Ctrl+`)"
-            >
-              <Icon name="terminal" />
-              <span className="label">Terminal</span>
+              <Icon name="chevron" size={13} className="tb-more" />
             </button>
           </div>
         </div>
@@ -2749,6 +2741,16 @@ export function App() {
           <button className={`tb-btn cites-toggle${citesOn ? ' on' : ''}`} aria-pressed={citesOn} onClick={() => showCites(!citesOn)} title="Citations column: do the cited papers say what your sentences say?">
             <Icon name="quote" />
             <span className="label">Citations</span>
+          </button>
+          <button
+            className={`tb-btn icon-only${terminal === 'open' ? ' on' : ''}`}
+            aria-pressed={terminal === 'open'}
+            onClick={toggleTerminal}
+            disabled={!project}
+            title="Terminal in the project folder (Ctrl+`)"
+            aria-label="Terminal"
+          >
+            <Icon name="terminal" />
           </button>
           {tectonic === null && <span className="tb-warn" title="Compiling won't work until Tectonic is installed">Tectonic missing</span>}
           <button

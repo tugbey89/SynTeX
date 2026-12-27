@@ -763,7 +763,6 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .wordmark { display: block; flex-shrink: 0; overflow: visible; }
 .wm-syn { fill: var(--text); }
 .wm-tex { fill: var(--brand-tex); }
-.tb-divider { width: 1px; height: 24px; background: var(--border); margin: 0 2px; }
 
 /* Project switcher: a pill that opens the project menu */
 .project-pick { position: relative; display: flex; align-items: center; }
@@ -830,7 +829,12 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 .tb-btn:hover:not(:disabled) { background: var(--hover); border-color: transparent; color: var(--text); }
 .tb-btn.on { background: var(--accent-soft); color: var(--accent); }
 .tb-btn.icon-only { width: var(--control-h); padding: 0; position: relative; }
-.tb-tools { display: flex; gap: 2px; }
+/* Tools that belong together share a frame, like the view switch */
+.tb-tools { display: inline-flex; flex: none; height: var(--control-h); padding: 2px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
+.tb-tools .tb-btn { height: 100%; padding: 0 9px; border-radius: 6px; font-size: 12.5px; }
+.tb-tools .tb-btn .icon-svg { color: var(--muted); }
+.tb-tools .tb-btn:hover:not(:disabled) .icon-svg { color: var(--accent); }
+.tb-tools .tb-more { margin-left: -3px; }
 
 /* Compile: the main action, with the Auto switch attached */
 .compile-group { display: flex; align-items: stretch; height: var(--control-h); border-radius: var(--radius); box-shadow: var(--shadow); }
@@ -912,22 +916,19 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-siz
 
 .topbar kbd { display: none; }
 @media (min-width: 1400px) { .topbar kbd { display: inline; } }
-/* Names go before the buttons get in each other's way: first those known by their icons */
-@media (max-width: 1760px) {
-  .tb-tools .tb-extra .label { display: none; }
-  .tb-tools .tb-extra { width: var(--control-h); padding: 0; }
+/* Names go before the buttons get in each other's way (with a long project name too). Drive's stays while something is wrong. */
+@media (max-width: 1800px) {
+  .cites-toggle .label, .drive-status:is(.off, .synced) .label { display: none; }
+  .cites-toggle, .drive-status:is(.off, .synced) { width: var(--control-h); padding: 0; }
 }
-@media (max-width: 1640px) {
-  .cites-toggle .label { display: none; }
-  .cites-toggle { width: var(--control-h); padding: 0; }
-}
-@media (max-width: 1540px) {
+@media (max-width: 1620px) {
   .tb-tools .label, .drive-status .label { display: none; }
-  .tb-tools .tb-btn, .drive-status { width: var(--control-h); padding: 0; }
+  .drive-status { width: var(--control-h); padding: 0; }
+  .tb-tools .tb-btn { padding: 0 8px; }
 }
 @media (max-width: 1280px) { .wordmark { display: none; } }
-@media (max-width: 1160px) { .ai-btn .label, .compile-btn .label { display: none; } }
-@media (max-width: 1030px) {
+@media (max-width: 1220px) { .ai-btn .label, .compile-btn .label { display: none; } }
+@media (max-width: 1080px) {
   .tb-section, .tb-main { gap: 4px; }
   .project-pill { max-width: 120px; }
 }
