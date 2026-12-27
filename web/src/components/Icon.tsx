@@ -16,14 +16,6 @@ const AI = (
 const PATHS: Record<string, ReactNode> = {
   play: <path d="M8 5.5v13l10.5-6.5z" />,
   sigma: <path d="M17.5 5.5H6.5l6 6.5-6 6.5h11" />,
-  auto: (
-    <>
-      <path d="M19.5 10.5A7.5 7.5 0 0 0 6 7.2L4.5 9" />
-      <path d="M4.5 4.5V9H9" />
-      <path d="M4.5 13.5A7.5 7.5 0 0 0 18 16.8l1.5-1.8" />
-      <path d="M19.5 19.5V15H15" />
-    </>
-  ),
   ai: AI,
   aiLines: (
     <>

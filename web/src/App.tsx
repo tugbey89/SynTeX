@@ -195,7 +195,10 @@ export function App() {
   const compiledFile = useRef<string | null>(null);
   const [fileVersion, setFileVersion] = useState(0);
   const [reveal, setReveal] = useState<{ line: number; nonce: number; from?: number; to?: number } | null>(null);
+  /** On: compiles while typing, after changes made outside, and on opening a paper that changed. Off: only when asked. */
   const [autoCompile, setAutoCompile] = useState(() => localStorage.getItem('syntex.auto') === '1');
+  const autoCompileRef = useRef(autoCompile);
+  autoCompileRef.current = autoCompile;
   const [message, setMessage] = useState<string | null>(null);
   /** A button shown in the banner while it still shows the message it was made for */
   const [messageAction, setMessageAction] = useState<{ for: string; label: string; run: () => void } | null>(null);
@@ -426,7 +429,7 @@ export function App() {
     setEditorDoc({ id: `${proj}/${f.path}`, path: f.path, content: text });
   }, []);
 
-  // On project change: reset all state (including when last project is removed), then load text files and compile.
+  // On project change: reset all state (including when last project is removed), then load text files and show the last PDF.
   useEffect(() => {
     clearTimeout(autoTimer.current);
     clearTimeout(saveTimer.current);
@@ -466,14 +469,18 @@ export function App() {
       if (cancelled) return;
       if (main) {
         setPdfFile(main);
-        // Show the last build's PDF right away; the compile started below replaces it.
+        // Show the last build's PDF. Only with Auto on is it compiled again, and only if something
+        // changed since. That's done from disk while the editor loads; it doesn't need the buffers.
         fetch(api.pdfUrl(project, main, 0), { method: 'HEAD' })
           .then((r) => {
-            if (r.ok && !cancelled) setPdfVersion((v) => (v === 0 ? 1 : v));
+            if (cancelled) return;
+            if (r.ok) setPdfVersion((v) => (v === 0 ? 1 : v));
+            const built = r.ok ? Date.parse(r.headers.get('Last-Modified') ?? '') || 0 : 0;
+            // The header has whole seconds
+            const changed = files.some((f) => Math.floor(f.mtime / 1000) * 1000 > built);
+            if (autoCompileRef.current && changed) void compileNow(project, main);
           })
           .catch(() => {});
-        // Compile from disk while the editor loads; it doesn't need the buffers.
-        compileNow(project, main);
       }
       await Promise.all(
         files
@@ -579,6 +586,16 @@ export function App() {
     const target = compileTarget();
     if (target) await compileNow(project, target);
   }, [project, compileTarget, compileNow, saveAll]);
+
+  /** Turning Auto on compiles at once, so the PDF is up to date from then on. */
+  const toggleAuto = (on: boolean) => {
+    setAutoCompile(on);
+    localStorage.setItem('syntex.auto', on ? '1' : '0');
+    if (on) return void saveAndCompile();
+    clearTimeout(autoTimer.current);
+    // The compile called off would also have saved the text for the co-authors
+    if (driveLinked) saveAll().catch((e) => setMessage(`Couldn't save: ${(e as Error).message}`));
+  };
 
   const toggleComments = useCallback((hide: boolean) => {
     localStorage.setItem('syntex.hideComments', hide ? '1' : '0');
@@ -1331,9 +1348,8 @@ export function App() {
           `${conflicts.join(', ')} changed on disk, but you have unsaved changes to ${conflicts.length === 1 ? 'it' : 'them'} in the editor, so ${conflicts.length === 1 ? 'it was' : 'they were'} not reloaded. Saving keeps your version and overwrites the change on disk.`,
         );
       }
-      // Compile once the changes have settled (no new change at the next check). In a Drive
-      // project co-authors' typing arrives all the time, so only with auto-compile on.
-      if (reloaded.length) changedOutside.current = !driveLinkedRef.current || autoCompile;
+      // With Auto on, compile once the changes have settled (no new change at the next check).
+      if (reloaded.length) changedOutside.current = autoCompile;
       else if (changedOutside.current && compileTarget()) {
         changedOutside.current = false;
         compileNow(project, compileTarget()!);
@@ -2656,17 +2672,17 @@ export function App() {
               <span className="label">{compiling ? 'Compiling…' : 'Compile'}</span>
               <kbd>{keys('Ctrl+S')}</kbd>
             </button>
-            <label className={`auto-toggle${autoCompile ? ' on' : ''}`} title="Compile automatically as you type">
-              <input
-                type="checkbox"
-                checked={autoCompile}
-                onChange={(e) => {
-                  setAutoCompile(e.target.checked);
-                  localStorage.setItem('syntex.auto', e.target.checked ? '1' : '0');
-                }}
-              />
-              <Icon name="auto" size={14} />
+            <label
+              className={`auto-toggle${autoCompile ? ' on' : ''}`}
+              title={
+                autoCompile
+                  ? 'Auto is on: the paper is saved and compiled when you pause typing, when its files change outside SynTeX, and on opening if it changed'
+                  : keys('Auto is off: it compiles only when you press Compile (Ctrl+S). Turn on to compile as you type.')
+              }
+            >
+              <input type="checkbox" role="switch" checked={autoCompile} onChange={(e) => toggleAuto(e.target.checked)} />
               <span>Auto</span>
+              <span className="auto-switch" />
             </label>
           </div>
 

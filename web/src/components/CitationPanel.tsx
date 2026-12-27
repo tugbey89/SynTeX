@@ -405,15 +405,21 @@ export function CitationPanel({ project, main, places, entries, files, compiled,
   const onCard = (e: React.MouseEvent<HTMLElement>, p: CitePlace) => {
     if (!isOpen(p)) onSingleClick(e, translate, () => goTo(p));
   };
+  const numbers = state?.numbers ?? {};
+  /** Its place and the sentence itself, set apart from the sources below */
   const cardHead = (p: CitePlace) => (
-    <div className="check-where">
-      <button className="link" onClick={(e) => (e.stopPropagation(), goTo(p))} title="Go to the sentence in the source">
-        {p.file === main ? '' : `${p.file} · `}line {p.line}
-      </button>
-      <Arrow open={isOpen(p)} what="sentence" onToggle={() => toggleCard(p)} />
+    <div className="check-top">
+      <div className="check-where">
+        <button className="link" onClick={(e) => (e.stopPropagation(), goTo(p))} title="Go to the sentence in the source">
+          {p.file === main ? '' : `${p.file} · `}line {p.line}
+        </button>
+        <Arrow open={isOpen(p)} what="sentence" onToggle={() => toggleCard(p)} />
+      </div>
+      <div className="check-sentence" title={translate ? 'Double-click a word or drag over text: translate it' : undefined}>
+        {readable(p.sentence, (keys) => citeLabel(keys, numbers))}
+      </div>
     </div>
   );
-  const translateTitle = translate ? 'Double-click a word or drag over text: translate it' : undefined;
   useEffect(() => {
     if (!at) return;
     setPicked(null);
@@ -437,7 +443,6 @@ export function CitationPanel({ project, main, places, entries, files, compiled,
   };
 
   const withPdf = cited.filter((k) => pdfOf.has(k)).length;
-  const numbers = state?.numbers ?? {};
   /** Not for author–year citations: those have no numbers */
   const compileFirst = !!state?.numbers && cited.length > 0 && !cited.some((k) => numbers[k]);
 
@@ -562,7 +567,6 @@ export function CitationPanel({ project, main, places, entries, files, compiled,
                   onClick={(e) => onCard(e, place)}
                 >
                   {cardHead(place)}
-                  <div className="check-sentence" title={translateTitle}>{readable(sentence)}</div>
                   <div className="check-source v-partly">
                     <div className="check-reason">{reason}</div>
                     <div className="check-actions" onClick={(e) => e.stopPropagation()}>
@@ -607,7 +611,6 @@ export function CitationPanel({ project, main, places, entries, files, compiled,
               onClick={(e) => onCard(e, p)}
             >
               {cardHead(p)}
-              <div className="check-sentence" title={translateTitle}>{readable(p.sentence, (keys) => citeLabel(keys, numbers))}</div>
               {p.keys.map((key) => (
                 <Source
                   key={key}

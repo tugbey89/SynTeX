@@ -755,7 +755,10 @@ app.get<P & { Querystring: { main?: string; download?: string } }>('/api/project
   await whenCompiled(dir);
   const pdfName = basename(main).replace(/\.tex$/i, '.pdf');
   const full = buildOutput(dir, main, '.pdf');
-  if (!existsSync(full)) throw new HttpError(404, 'No PDF yet; compile first');
+  const built = await stat(full).catch(() => null);
+  if (!built) throw new HttpError(404, 'No PDF yet; compile first');
+  // Tells the interface whether the paper changed since (with Auto on, it then compiles when opened)
+  reply.header('Last-Modified', built.mtime.toUTCString());
   reply.header('Content-Type', 'application/pdf').header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff');
   if (req.query.download) {
     // "main.pdf" says little once saved elsewhere; name it after the project instead.

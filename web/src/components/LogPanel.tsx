@@ -73,7 +73,7 @@ export function LogPanel({ result, compiling, onJump, onAiFix, fixAgent, words }
   const errors = result?.diagnostics.filter((d) => d.severity === 'error') ?? [];
   const warnings = result?.diagnostics.filter((d) => d.severity === 'warning') ?? [];
 
-  let summary = 'Not compiled yet';
+  let summary = 'Not compiled since it was opened';
   if (compiling) summary = 'Compiling…';
   else if (result) {
     summary = result.ok

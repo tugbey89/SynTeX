@@ -7,7 +7,9 @@ to different journal formats in one click.
 
 **Editor and compiling (step 1)**
 - LaTeX editor with syntax highlighting (CodeMirror 6) and line wrapping; undo history is kept when switching files
-- **Ctrl+S** saves and compiles; optional auto-compile as you type
+- **Ctrl+S** saves and compiles. Opening a project shows its last PDF without compiling. The **Auto** switch next to
+  Compile makes it compile by itself: when you pause typing, when files change outside SynTeX (an agent, a co-author),
+  and on opening if something changed since the last PDF
 - PDF preview in a side panel (pdf.js): zoom, and the scroll position is kept on recompile
 - Compile errors and warnings are listed; clicking one jumps to the line, and failing lines are marked in the editor
 - Comments are shown in grey italics. **% Hide comments** (above the editor, remembered) folds runs of comment lines
